@@ -30,7 +30,7 @@ $sc = $Wsh.CreateShortcut($StartMenu)
 $sc.TargetPath = $ExeDst
 $sc.WorkingDirectory = $InstallDir
 $sc.IconLocation = "$ExeDst,0"
-$sc.Description = "Launara — Browser desktop native Windows dari Lau Studio"
+$sc.Description = "Launara - Browser desktop native Windows dari Lau Studio"
 $sc.Save()
 
 if ($DesktopShortcut) {
