@@ -75,7 +75,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const EM_SETSEL: u32 = 0x00B1;
+const EM_GETSEL: u32 = 0x00B0;
 const EM_SETREADONLY: u32 = 0x00CF;
+const WM_CHAR: u32 = 0x0102;
+const WM_CUT: u32 = 0x0300;
+const WM_COPY: u32 = 0x0301;
+const WM_PASTE: u32 = 0x0302;
+const WM_UNDO: u32 = 0x0304;
 const ES_AUTOHSCROLL: u32 = 0x0080;
 const ES_AUTOVSCROLL: u32 = 0x0040;
 const ES_MULTILINE: u32 = 0x0004;
@@ -3833,6 +3839,9 @@ return window.__lnrFindIdx+"/"+count;
                     edit_h,
                     true,
                 );
+                if GetFocus() != self.edit {
+                    SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+                }
                 let hide_single_edit = self.edit_mode.is_multi()
                     || (self.zen_mode
                         && !self.settings_open
@@ -3920,6 +3929,8 @@ return window.__lnrFindIdx+"/"+count;
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
             let _ = SetWindowTextW(self.edit, PCWSTR(wide.as_ptr()));
+            // Reset gulir horizontal EDIT ke awal agar URL tidak terpotong di kiri.
+            SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
         }
         self.suppress_edit_change.set(false);
     }
@@ -6186,43 +6197,108 @@ extern "system" fn edit_proc(
     refdata: usize,
 ) -> LRESULT {
     unsafe {
-        if msg == WM_KEYDOWN && wparam.0 == VK_RETURN.0 as usize {
-            let parent = HWND(refdata as *mut core::ffi::c_void);
-            let shift = if GetKeyState(0x10) < 0 { 1 } else { 0 };
-            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                Some(parent),
-                WM_ADDRESS_ENTER,
-                WPARAM(0),
-                LPARAM(shift),
-            );
-            return LRESULT(0);
-        }
-        if msg == WM_KEYDOWN && (wparam.0 == VK_DOWN_CODE || wparam.0 == VK_UP_CODE) {
-            let parent = HWND(refdata as *mut core::ffi::c_void);
-            if let Some(app_ptr) = app_from_hwnd(parent) {
-                let app = &*app_ptr;
-                if app.edit_mode == EditMode::Address && !app.suggestions.is_empty() {
-                    let down = if wparam.0 == VK_DOWN_CODE { 1 } else { 0 };
-                    let _ = PostMessageW(Some(parent), WM_ADDR_NAV, WPARAM(down), LPARAM(0));
-                    return LRESULT(0);
+        if msg == WM_KEYDOWN {
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let alt = GetKeyState(VK_LMENU.0 as i32) < 0;
+            if ctrl && !alt {
+                match wparam.0 {
+                    // Ctrl+A: blok semua teks (EDIT Win32 bawaan tidak mendukung Ctrl+A).
+                    0x41 => {
+                        SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                        return LRESULT(0);
+                    }
+                    // Ctrl+C / Ctrl+V / Ctrl+X / Ctrl+Z: tangani eksplisit ke clipboard/undo EDIT.
+                    0x43 => {
+                        SendMessageW(hwnd, WM_COPY, None, None);
+                        return LRESULT(0);
+                    }
+                    0x56 => {
+                        SendMessageW(hwnd, WM_PASTE, None, None);
+                        return LRESULT(0);
+                    }
+                    0x58 => {
+                        SendMessageW(hwnd, WM_CUT, None, None);
+                        return LRESULT(0);
+                    }
+                    0x5A => {
+                        SendMessageW(hwnd, WM_UNDO, None, None);
+                        return LRESULT(0);
+                    }
+                    // Ctrl+Backspace: hapus satu kata ke belakang (cegah karakter kotak 0x7F).
+                    0x08 => {
+                        let mut start: u32 = 0;
+                        let mut end: u32 = 0;
+                        SendMessageW(
+                            hwnd,
+                            EM_GETSEL,
+                            Some(WPARAM(&mut start as *mut u32 as usize)),
+                            Some(LPARAM(&mut end as *mut u32 as isize)),
+                        );
+                        if start == end && start > 0 {
+                            let len = GetWindowTextLengthW(hwnd).max(0) as usize;
+                            let mut buf = vec![0u16; len + 1];
+                            let copied = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
+                            let chars = &buf[..copied];
+                            let mut pos = (start as usize).min(chars.len());
+                            while pos > 0 && (chars[pos - 1] == b' ' as u16 || chars[pos - 1] == b'/' as u16) {
+                                pos -= 1;
+                            }
+                            while pos > 0 && chars[pos - 1] != b' ' as u16 && chars[pos - 1] != b'/' as u16 {
+                                pos -= 1;
+                            }
+                            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(pos)), Some(LPARAM(end as isize)));
+                        }
+                        SendMessageW(hwnd, WM_CUT, None, None);
+                        return LRESULT(0);
+                    }
+                    _ => {}
                 }
             }
+            if wparam.0 == VK_RETURN.0 as usize {
+                let parent = HWND(refdata as *mut core::ffi::c_void);
+                let shift = if GetKeyState(0x10) < 0 { 1 } else { 0 };
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(parent),
+                    WM_ADDRESS_ENTER,
+                    WPARAM(0),
+                    LPARAM(shift),
+                );
+                return LRESULT(0);
+            }
+            if wparam.0 == VK_DOWN_CODE || wparam.0 == VK_UP_CODE {
+                let parent = HWND(refdata as *mut core::ffi::c_void);
+                if let Some(app_ptr) = app_from_hwnd(parent) {
+                    let app = &*app_ptr;
+                    if app.edit_mode == EditMode::Address && !app.suggestions.is_empty() {
+                        let down = if wparam.0 == VK_DOWN_CODE { 1 } else { 0 };
+                        let _ = PostMessageW(Some(parent), WM_ADDR_NAV, WPARAM(down), LPARAM(0));
+                        return LRESULT(0);
+                    }
+                }
+            }
+            if wparam.0 == VK_ESCAPE.0 as usize {
+                let parent = HWND(refdata as *mut core::ffi::c_void);
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(parent),
+                    WM_EDIT_CANCEL,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+                return LRESULT(0);
+            }
         }
-        if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE.0 as usize {
-            let parent = HWND(refdata as *mut core::ffi::c_void);
-            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                Some(parent),
-                WM_EDIT_CANCEL,
-                WPARAM(0),
-                LPARAM(0),
-            );
-            return LRESULT(0);
+        // Cegah bunyi "ding" Windows dan karakter kontrol (Ctrl+A/C/V/X/Z/Backspace/Enter/Esc).
+        if msg == WM_CHAR {
+            match wparam.0 {
+                0x01 | 0x03 | 0x0D | 0x16 | 0x18 | 0x1A | 0x1B | 0x7F => return LRESULT(0),
+                _ => {}
+            }
         }
         DefSubclassProc(hwnd, msg, wparam, lparam)
     }
 }
 
-/// Subclass EDIT multiline: Esc batal, Ctrl+Enter simpan; Enter
+/// Subclass EDIT multiline: Esc batal, Ctrl+Enter simpan, Ctrl+A/C/V/X/Z; Enter
 /// biasa membuat baris baru (ES_WANTRETURN).
 extern "system" fn multi_edit_proc(
     hwnd: HWND,
@@ -6233,6 +6309,38 @@ extern "system" fn multi_edit_proc(
     refdata: usize,
 ) -> LRESULT {
     unsafe {
+        if msg == WM_KEYDOWN {
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let alt = GetKeyState(VK_LMENU.0 as i32) < 0;
+            if ctrl && !alt {
+                match wparam.0 {
+                    0x41 => {
+                        SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                        return LRESULT(0);
+                    }
+                    0x43 => {
+                        SendMessageW(hwnd, WM_COPY, None, None);
+                        return LRESULT(0);
+                    }
+                    0x56 => {
+                        SendMessageW(hwnd, WM_PASTE, None, None);
+                        return LRESULT(0);
+                    }
+                    0x58 => {
+                        SendMessageW(hwnd, WM_CUT, None, None);
+                        return LRESULT(0);
+                    }
+                    0x5A => {
+                        SendMessageW(hwnd, WM_UNDO, None, None);
+                        return LRESULT(0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if msg == WM_CHAR && matches!(wparam.0, 0x01 | 0x03 | 0x16 | 0x18 | 0x1A | 0x1B) {
+            return LRESULT(0);
+        }
         if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE.0 as usize {
             let parent = HWND(refdata as *mut core::ffi::c_void);
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
