@@ -36,9 +36,9 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW,
-    InvalidateRect, MonitorFromWindow, ScreenToClient, SetTextColor, FONT_CHARSET,
-    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HDC, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    InvalidateRect, MonitorFromWindow, ScreenToClient, SetBkColor, SetBkMode, SetTextColor,
+    FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HDC, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, OPAQUE, PAINTSTRUCT,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -661,6 +661,17 @@ impl App {
         self.renderer = Some(renderer);
         if recreate {
             self.invalidate();
+        } else {
+            // Direct2D HwndRenderTarget menimpa kontrol anak GDI (EDIT),
+            // jadi minta EDIT menggambar ulang utuh di atas frame D2D.
+            unsafe {
+                if !self.edit_in_popup && !self.edit_mode.is_multi() {
+                    let _ = InvalidateRect(Some(self.edit), None, true);
+                }
+                if self.edit_mode.is_multi() {
+                    let _ = InvalidateRect(Some(self.edit_multi), None, true);
+                }
+            }
         }
     }
 
@@ -1158,6 +1169,9 @@ return window.__lnrFindIdx+"/"+count;
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), Some(&top), false);
             let _ = InvalidateRect(Some(self.hwnd), Some(&left), false);
+            if let Some(fb) = lay.find_bar {
+                let _ = InvalidateRect(Some(self.hwnd), Some(&fb), false);
+            }
         }
     }
 
@@ -6065,10 +6079,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let c = theme::colors(app.theme);
                 let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
                 SetTextColor(hdc, colorref(c.text));
-                windows::Win32::Graphics::Gdi::SetBkMode(
-                    hdc,
-                    windows::Win32::Graphics::Gdi::TRANSPARENT,
-                );
+                SetBkColor(hdc, colorref(c.field));
+                SetBkMode(hdc, OPAQUE);
                 LRESULT(app.edit_brush.0 as isize)
             }
             WM_ADDRESS_ENTER => {
