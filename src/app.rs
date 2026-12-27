@@ -820,25 +820,6 @@ impl App {
                     );
                     self.peek_shown = true;
                 }
-                if !self.edit_in_peek && !self.edit_in_popup && self.edit_mode == EditMode::Address {
-                    let _ = SetParent(self.edit, Some(self.peek_hwnd));
-                    self.edit_in_peek = true;
-                }
-                if self.edit_in_peek {
-                    let s = |v: i32| self.scale(v);
-                    let edit_h = s(20);
-                    let edit_y = lay.address.top
-                        + ((lay.address.bottom - lay.address.top - edit_h) / 2).max(s(2));
-                    let _ = MoveWindow(
-                        self.edit,
-                        lay.address.left + s(34),
-                        edit_y,
-                        (lay.address.right - lay.address.left - s(72)).max(s(40)),
-                        edit_h,
-                        true,
-                    );
-                    let _ = ShowWindow(self.edit, SW_SHOW);
-                }
                 let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
             }
         } else if self.peek_shown {
@@ -846,13 +827,6 @@ impl App {
                 let _ = ShowWindow(self.peek_hwnd, SW_HIDE);
             }
             self.peek_shown = false;
-            if self.edit_in_peek {
-                unsafe {
-                    let _ = SetParent(self.edit, Some(self.hwnd));
-                }
-                self.edit_in_peek = false;
-                self.layout_children();
-            }
         }
     }
 
@@ -6419,6 +6393,21 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 let hit = ui::peek_hit_test(app, x, y);
+                // Klik di kapsul address bar pada overlay peek: keluar FullScreen & fokus EDIT.
+                if hit == Hit::None {
+                    let lay = ui::layout_peek(app);
+                    if x >= lay.address.left
+                        && x < lay.bookmark_star.left
+                        && y >= lay.address.top
+                        && y < lay.address.bottom
+                    {
+                        app.sidebar_open = true;
+                        app.set_zen_mode(false);
+                        let _ = SetFocus(Some(app.edit));
+                        SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                        return LRESULT(0);
+                    }
+                }
                 app.pressed = hit;
                 if let Hit::Tab(i) = hit {
                     app.tab_drag = Some((i, y, false));

@@ -2107,9 +2107,9 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     if lay.rail_rect.right > 0 {
         let peek = force_peek || (app.zen_mode && app.zen_peek);
         if peek {
-            // Hanya background yang transparan ~40% (alpha 0.60) + DWM Acrylic blur;
-            // semua teks, ikon, dan tombol tetap 100% solid tajam.
-            p.fill_alpha(&lay.rail_rect, c.bar, 0.60);
+            // Tint tipis (alpha 0.22) di atas DWM Acrylic blur bawaan Windows 11
+            // agar blur & transparansi ~40% terasa jelas, sementara teks/ikon 100% solid.
+            p.fill_alpha(&lay.rail_rect, c.bar, 0.22);
         } else {
             p.fill(&lay.rail_rect, c.bar);
         }
@@ -2258,8 +2258,8 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         let peek = force_peek || (app.zen_mode && app.zen_peek);
         let sb_bg = theme::lerp(c.bar, c.field, 0.14);
         if peek {
-            // Hanya background sidebar yang transparan ~40% (alpha 0.60) di atas DWM Acrylic blur.
-            p.fill_alpha(&sb, sb_bg, 0.60);
+            // Tint tipis (alpha 0.22) di atas DWM Acrylic blur agar tembus & buram halus.
+            p.fill_alpha(&sb, sb_bg, 0.22);
         } else {
             p.fill(&sb, sb_bg);
         }
@@ -2718,14 +2718,21 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         };
         let cy = (lay.address.top + lay.address.bottom) / 2;
         p.icon(icon, lay.address.left + s(16), cy, 13.0, c.dim);
-        if app.edit_mode != EditMode::Address {
+        if force_peek || app.edit_mode != EditMode::Address {
             let r = rect(
                 lay.address.left + s(32),
                 lay.address.top,
                 lay.bookmark_star.left - s(6),
                 lay.address.bottom,
             );
-            p.text(url, &r, c.dim, 12.5, Weight::Normal, Align::Left);
+            p.text(
+                url,
+                &r,
+                if force_peek { c.text } else { c.dim },
+                12.5,
+                Weight::Normal,
+                Align::Left,
+            );
         }
     }
     if let Some(chip_rect) = lay.purpose_chip {
