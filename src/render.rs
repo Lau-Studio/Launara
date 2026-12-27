@@ -28,10 +28,12 @@ use std::collections::HashMap;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_UNKNOWN, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_ALPHA_MODE_UNKNOWN, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
+    D2D_SIZE_U,
 };
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN};
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1GeometrySink, ID2D1HwndRenderTarget,
     ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
@@ -280,7 +282,7 @@ impl Renderer {
             _ => self.main.is_none(),
         };
         if need {
-            let made = self.create_target(hwnd, w, h);
+            let made = self.create_target(hwnd, w, h, slot_id == 2);
             if made.is_some() {
                 self.brushes.retain(|(p, _, _), _| *p != slot_id);
                 self.favicons.retain(|(p, _), _| *p != slot_id);
@@ -352,7 +354,7 @@ impl Renderer {
         }
     }
 
-    fn create_target(&mut self, hwnd: HWND, w: u32, h: u32) -> Option<Target> {
+    fn create_target(&mut self, hwnd: HWND, w: u32, h: u32, transparent: bool) -> Option<Target> {
         // Jalur utama hardware (DEFAULT), cadangan software/WARP.
         for (kind, software) in [
             (D2D1_RENDER_TARGET_TYPE_DEFAULT, false),
@@ -361,8 +363,16 @@ impl Renderer {
             let props = D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: kind,
                 pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: Default::default(), // DXGI_FORMAT_UNKNOWN
-                    alphaMode: D2D1_ALPHA_MODE_UNKNOWN,
+                    format: if transparent {
+                        DXGI_FORMAT_B8G8R8A8_UNORM
+                    } else {
+                        DXGI_FORMAT_UNKNOWN
+                    },
+                    alphaMode: if transparent {
+                        D2D1_ALPHA_MODE_PREMULTIPLIED
+                    } else {
+                        D2D1_ALPHA_MODE_UNKNOWN
+                    },
                 },
                 // DPI 96: satuan D2D = piksel fisik tata letak.
                 dpiX: 96.0,
@@ -510,6 +520,18 @@ impl Painter<'_> {
     pub fn clear(&mut self, c: u32) {
         unsafe {
             self.rt.Clear(Some(&color_f(c, 1.0)));
+        }
+    }
+
+    /// Bersihkan target ke transparan penuh (alpha = 0) agar DWM Acrylic Blur tembus.
+    pub fn clear_transparent(&mut self) {
+        unsafe {
+            self.rt.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
         }
     }
 

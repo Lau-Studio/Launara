@@ -2097,13 +2097,19 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     };
     let s = |v: i32| app.scale(v);
 
-    p.clear(if force_peek { c.bar } else { c.page });
+    if force_peek {
+        p.clear_transparent();
+    } else {
+        p.clear(c.page);
+    }
 
     // --- 1. Rel Ikon Paling Kiri (46px, gaya Linear) ---
     if lay.rail_rect.right > 0 {
-        let peek = app.zen_mode && app.zen_peek;
+        let peek = force_peek || (app.zen_mode && app.zen_peek);
         if peek {
-            p.fill_alpha(&lay.rail_rect, c.bar, 0.88);
+            // Hanya background yang transparan ~40% (alpha 0.60) + DWM Acrylic blur;
+            // semua teks, ikon, dan tombol tetap 100% solid tajam.
+            p.fill_alpha(&lay.rail_rect, c.bar, 0.60);
         } else {
             p.fill(&lay.rail_rect, c.bar);
         }
@@ -2249,10 +2255,11 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
 
     // --- 2. Sidebar Kiri Gaya Linear (216px, bisa di-collapse) ---
     if let Some(sb) = lay.sidebar_rect {
-        let peek = app.zen_mode && app.zen_peek;
+        let peek = force_peek || (app.zen_mode && app.zen_peek);
         let sb_bg = theme::lerp(c.bar, c.field, 0.14);
         if peek {
-            p.fill_alpha(&sb, sb_bg, 0.84);
+            // Hanya background sidebar yang transparan ~40% (alpha 0.60) di atas DWM Acrylic blur.
+            p.fill_alpha(&sb, sb_bg, 0.60);
         } else {
             p.fill(&sb, sb_bg);
         }
