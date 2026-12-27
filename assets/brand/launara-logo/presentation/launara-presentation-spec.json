@@ -1,0 +1,50 @@
+{
+  "brand": "Launara",
+  "tagline": "Jelajahi dunia, ingat jalan pulangnya.",
+  "brief": "Browser desktop dari Lau Studio dengan estetika monokrom hitam-putih murni (#000000 & #FFFFFF) — tajam di taskbar desktop (16–32 px), mode terang maupun gelap.",
+  "adjectives": [
+    "monokrom",
+    "minimalis",
+    "fokus",
+    "navigasi",
+    "presisi"
+  ],
+  "criteria": "Tajam di 16 px, bekerja murni hitam-putih di dark & light mode, setia pada identitas Roda Orbit & node satelit kanan atas.",
+  "industry": "software",
+  "mockups": [
+    "app-icon",
+    "website",
+    "favicon-tab",
+    "readme",
+    "terminal",
+    "social"
+  ],
+  "nav": [
+    "Fitur",
+    "Privasi",
+    "Unduh"
+  ],
+  "brand_color": "#000000",
+  "greyscale": false,
+  "designer": "Lau Studio",
+  "round": 2,
+  "concepts": [
+    {
+      "name": "AL3 · Roda Orbit",
+      "symbol": "../masters/launara-symbol.svg",
+      "lockup": "../masters/launara-lockup-horizontal.svg",
+      "idea": "Roda minimal di dalam spiral orbit terbuka dengan satu node satelit di kanan atas.",
+      "rationale": [
+        "Monokrom murni #000000 & #FFFFFF untuk kontras maksimal",
+        "Node satelit kanan atas menjadi identitas unik Launara",
+        "Dilengkapi potongan optis -small untuk favicon & taskbar 16–24 px"
+      ]
+    }
+  ],
+  "recommendation": "Launara AL3 · Roda Orbit — versi monokrom hitam-putih murni, siap produksi di desktop dan web.",
+  "next_steps": [
+    "Cek merek dagang & domain sebelum rilis publik",
+    "Pasang favicon.ico multi-size & app icon ke build desktop",
+    "Gunakan LAUNARA-AI-BRAND-BRIEF.md sebagai acuan UI & agen AI"
+  ]
+}

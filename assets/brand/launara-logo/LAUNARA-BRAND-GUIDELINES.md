@@ -1,6 +1,6 @@
 # Launara — Logo Guidelines (Resmi)
 
-> Panduan identitas visual untuk **Launara** (AL3 · Roda Orbit) dari **Lau Studio**. Ditulis ringkas untuk desainer, developer, dan tim produk.
+> Panduan identitas visual monokrom hitam-putih murni untuk **Launara** (AL3 · Roda Orbit) dari **Lau Studio**. Ditulis ringkas untuk desainer, developer, dan tim produk.
 
 ## 1. Identitas & Makna Logo
 - **Nama resmi:** **Launara** — wajib huruf `L` besar dan sisanya kecil (`aunara`). Pelafalan: *lau-NA-ra*.
@@ -13,30 +13,30 @@ launara-logo/
 ├── LAUNARA-BRAND-GUIDELINES.md   # Panduan resmi ini (untuk manusia/desainer)
 ├── LAUNARA-AI-BRAND-BRIEF.md     # Panduan mandiri khusus agen AI (+ kode SVG inline)
 ├── README.md                     # Ringkasan cepat
-├── masters/                      # 13 file SVG sumber (sudah diperbaiki & lengkap)
-│   ├── launara-symbol.svg                  # Utama (#181220)
-│   ├── launara-symbol-white.svg            # Putih (#FFFFFF)
-│   ├── launara-symbol-burgundy.svg         # Burgundy Necca (#7A1E3C)
-│   ├── launara-symbol-small.svg            # Potongan kecil 16–24 px (lubang transparan)
-│   ├── launara-symbol-small-white.svg      # Potongan kecil putih (dark mode)
-│   ├── launara-app-icon.svg                # Container rounded-square #181220
-│   ├── launara-app-icon-burgundy.svg       # Container rounded-square #7A1E3C
-│   ├── launara-lockup-horizontal.svg       # Lockup horizontal utama
+├── masters/                      # 11 file SVG sumber (monokrom murni #000000 & #FFFFFF)
+│   ├── launara-symbol.svg                  # Hitam murni (#000000)
+│   ├── launara-symbol-white.svg            # Putih murni (#FFFFFF)
+│   ├── launara-symbol-small.svg            # Potongan kecil hitam 16–24 px (lubang transparan)
+│   ├── launara-symbol-small-white.svg      # Potongan kecil putih 16–24 px (dark mode)
+│   ├── launara-app-icon.svg                # Container rounded-square #000000 + simbol putih
+│   ├── launara-lockup-horizontal.svg       # Lockup horizontal hitam
 │   ├── launara-lockup-horizontal-white.svg # Lockup horizontal putih
-│   ├── launara-lockup-stacked.svg          # Lockup vertikal (viewBox 488×384, bebas potong)
+│   ├── launara-lockup-stacked.svg          # Lockup vertikal hitam (viewBox 488×384)
 │   ├── launara-lockup-stacked-white.svg    # Lockup vertikal putih
-│   ├── launara-wordmark.svg                # Wordmark saja (outlined paths)
+│   ├── launara-wordmark.svg                # Wordmark hitam (outlined paths)
 │   └── launara-wordmark-white.svg          # Wordmark putih
 ├── exports/
 │   ├── icons/                    # favicon.ico (multi-size 16/32/48/256), favicon.svg,
 │   │                             # icon-16/32/48/64/180/192/256/512/1024.png,
 │   │                             # maskable-512.png, site.webmanifest, head-snippet.html
-│   ├── symbol/                   # PNG 512 px untuk semua varian simbol & app icon
-│   ├── horizontal/               # PNG 1200 px lockup horizontal (ink & white)
-│   ├── stacked/                  # PNG 1200 px lockup stacked (ink & white)
-│   └── wordmark/                 # PNG 1200 px wordmark (ink & white)
+│   ├── symbol/                   # PNG 512×512 untuk seluruh varian simbol & app icon
+│   ├── horizontal/               # PNG 1200×342 lockup horizontal (black & white)
+│   ├── stacked/                  # PNG 1200×944 lockup stacked (black & white)
+│   └── wordmark/                 # PNG 1200×281 wordmark (black & white)
 └── presentation/
-    └── launara-presentation-board.png
+    ├── launara-presentation.html
+    ├── launara-presentation-spec.json
+    └── slides/slide-01..05.png
 ```
 
 ## 3. Zona Aman (Clear Space)
@@ -52,18 +52,15 @@ Jaga ruang kosong minimal **1 × diameter node satelit** (`16` unit pada kanvas 
 
 > Di bawah `25 px` pada layar (taskbar/favicon), **wajib** memakai `launara-symbol-small.svg` (light) atau `launara-symbol-small-white.svg` (dark) agar garis tetap tebal dan terbaca.
 
-## 5. Palet Warna Resmi
+## 5. Palet Warna Resmi (Monokrom Murni)
 | Nama | HEX | RGB | CMYK (Acuan) | Pantone (Acuan) | Peran |
 |---|---|---|---|---|---|
-| **Tinta Launara** | `#181220` | `24, 18, 32` | `78, 82, 54, 72` | Black 7 C / 5255 C | Utama (monokrom gelap) |
-| **Putih** | `#FFFFFF` | `255, 255, 255` | `0, 0, 0, 0` | — | Reversed / dark mode |
-| **Burgundy Necca** | `#7A1E3C` | `122, 30, 60` | `35, 96, 56, 36` | 208 C | Aksen / ikon alternatif |
-| **Kertas Hangat** | `#F7F1E8` | `247, 241, 232` | `3, 4, 8, 0` | Warm Gray 1 C | Latar terang disarankan |
+| **Hitam Murni** | `#000000` | `0, 0, 0` | `0, 0, 0, 100` | Black C | Utama (light mode / cetak) |
+| **Putih Murni** | `#FFFFFF` | `255, 255, 255` | `0, 0, 0, 0` | — | Reversed / dark mode |
 
 **Pasangan disetujui:**
-- Tinta `#181220` di atas Kertas Hangat `#F7F1E8` atau Putih `#FFFFFF`
-- Burgundy `#7A1E3C` di atas Kertas Hangat `#F7F1E8` atau Putih `#FFFFFF`
-- Putih `#FFFFFF` di atas Tinta `#181220` atau Burgundy `#7A1E3C`
+- Hitam `#000000` di atas latar Putih `#FFFFFF` (atau abu sangat terang)
+- Putih `#FFFFFF` di atas latar Hitam `#000000` (atau latar gelap kontras tinggi)
 
 ## 6. Tipografi & Penulisan Nama
 - **Penulisan wajib:** `Launara` (bukan `LAUNARA` atau `launara`). Bunyi: *lau-NA-ra*.
@@ -75,14 +72,10 @@ Jaga ruang kosong minimal **1 × diameter node satelit** (`16` unit pada kanvas 
 - Jangan memutar atau membalik logo — **node satelit wajib di kanan atas**.
 - Jangan meregangkan atau memipihkan proporsi (*stretch/squash*).
 - Jangan menambahkan *drop shadow*, *gradient*, *glow*, atau efek 3D.
-- Jangan mengganti warna logo di luar 4 warna palet resmi.
+- Jangan memberi warna selain hitam (`#000000`) dan putih (`#FFFFFF`).
 - Jangan memakai `launara-symbol.svg` di bawah `24 px` (pakai `-small`).
 - Jangan menempatkan logo langsung di atas foto/latar ramai tanpa container (`launara-app-icon.svg`).
 
 ## 8. Catatan Teknis Produksi & Merek Dagang
 - **Simbol berbasis SVG stroke:** `stroke-width="7"` pada master utama dan `stroke-width="13"` pada `-small`. Untuk cetak skala besar, *vinyl cutting*, atau bordir, jalankan *Expand Stroke / Outline Stroke* di Illustrator/Inkscape.
-- **Perbaikan di kit ini:**
-  - `launara-lockup-stacked.svg` — `viewBox` diperluas ke `488×384` sehingga tidak lagi terpotong.
-  - `launara-symbol-small.svg` — titik tengah `#F7F1E8` diubah menjadi lubang transparan sejati (`fill-rule="evenodd"`).
-  - `favicon.ico` — dibuat ulang sebagai multi-size Windows `.ico` (`16, 32, 48, 256 px`).
 - **Merek dagang:** Nama **Launara** dan logo ini belum melalui pemeriksaan merek dagang resmi. Lakukan cek merek/domain (PDKI DJKI / USPTO) dan *reverse image search* sebelum rilis publik.

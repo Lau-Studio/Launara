@@ -757,55 +757,46 @@ impl SetupState {
     }
 
     fn draw_logo(&self, rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, side: f32) {
-        // Logo resmi Launara AL3 · Roda Orbit (persis geometri render.rs:
-        // busur luar 325° r=82, lingkaran dalam r=54, 4 jari-jari ortogonal,
-        // cincin hub tengah r=12, dan node satelit di kanan atas — solid #FFFFFF).
+        // Logo resmi Launara AL3 · Roda Orbit varian standar >= 25 px
+        // (`launara-symbol-white.svg` / `launara-app-icon.svg`, LAUNARA-AI-BRAND-BRIEF.md §6.2 & §6.5):
+        // - Monokrom murni #FFFFFF di atas tile #000000, stroke 7
+        // - Busur luar r=76 (-35° sapu 325° CW ke -70°)
+        // - Busur dalam terbuka r=54 (120° sapu 330° CW ke 90°)
+        // - 4 jari-jari ortogonal 18..50, hub r=12, satelit kanan atas (+66, -58) r=8
         let u = side / 180.0;
-        let stroke = (13.0 * u).max(1.4);
+        let stroke = (7.0 * u).max(1.4);
         unsafe {
             let Ok(white) = rt.CreateSolidColorBrush(&col(0xFFFFFF, 1.0), None) else {
                 return;
             };
-            // 1. Busur luar r=82 dari -35° sapu 325° searah jarum jam ke -70°.
-            let r_out = 82.0 * u;
-            let a0 = (-35.0f32).to_radians();
-            let a1 = (-70.0f32).to_radians();
-            if let Ok(geo) = self.d2d.CreatePathGeometry() {
-                if let Ok(sink) = geo.Open() {
-                    sink.BeginFigure(
-                        pt(cx + r_out * a0.cos(), cy + r_out * a0.sin()),
-                        D2D1_FIGURE_BEGIN_HOLLOW,
-                    );
-                    sink.AddArc(&D2D1_ARC_SEGMENT {
-                        point: pt(cx + r_out * a1.cos(), cy + r_out * a1.sin()),
-                        size: D2D_SIZE_F {
-                            width: r_out,
-                            height: r_out,
-                        },
-                        rotationAngle: 0.0,
-                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                        arcSize: D2D1_ARC_SIZE_LARGE,
-                    });
-                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                    if sink.Close().is_ok() {
-                        rt.DrawGeometry(&geo, &white, stroke, self.stroke_round.as_ref());
+            let draw_arc = |r: f32, start_deg: f32, sweep_deg: f32| {
+                let a0 = start_deg.to_radians();
+                let a1 = (start_deg + sweep_deg).to_radians();
+                if let Ok(geo) = self.d2d.CreatePathGeometry() {
+                    if let Ok(sink) = geo.Open() {
+                        sink.BeginFigure(
+                            pt(cx + r * a0.cos(), cy + r * a0.sin()),
+                            D2D1_FIGURE_BEGIN_HOLLOW,
+                        );
+                        sink.AddArc(&D2D1_ARC_SEGMENT {
+                            point: pt(cx + r * a1.cos(), cy + r * a1.sin()),
+                            size: D2D_SIZE_F { width: r, height: r },
+                            rotationAngle: 0.0,
+                            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                            arcSize: D2D1_ARC_SIZE_LARGE,
+                        });
+                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                        if sink.Close().is_ok() {
+                            rt.DrawGeometry(&geo, &white, stroke, self.stroke_round.as_ref());
+                        }
                     }
                 }
-            }
-            // 2. Lingkaran dalam r=54.
-            rt.DrawEllipse(
-                &D2D1_ELLIPSE {
-                    point: pt(cx, cy),
-                    radiusX: 54.0 * u,
-                    radiusY: 54.0 * u,
-                },
-                &white,
-                stroke,
-                self.stroke_round.as_ref(),
-            );
-            // 3. Empat jari-jari ortogonal (+).
-            let r_near = 17.0 * u;
-            let r_far = 54.0 * u;
+            };
+            // 1. Busur luar r=76 & busur dalam terbuka r=54.
+            draw_arc(76.0 * u, -35.0, 325.0);
+            draw_arc(54.0 * u, 120.0, 330.0);
+            // 2. Empat jari-jari ortogonal (+): 18..50.
+            let (r_near, r_far) = (18.0 * u, 50.0 * u);
             for (x1, y1, x2, y2) in [
                 (cx, cy - r_far, cx, cy - r_near),
                 (cx, cy + r_near, cx, cy + r_far),
@@ -820,7 +811,7 @@ impl SetupState {
                     self.stroke_round.as_ref(),
                 );
             }
-            // 4. Hub tengah berlubang r=12.
+            // 3. Hub tengah r=12.
             rt.DrawEllipse(
                 &D2D1_ELLIPSE {
                     point: pt(cx, cy),
@@ -828,15 +819,15 @@ impl SetupState {
                     radiusY: 12.0 * u,
                 },
                 &white,
-                (10.0 * u).max(1.2),
+                stroke,
                 self.stroke_round.as_ref(),
             );
-            // 5. Node satelit di kanan atas (+74, -66), r=13.
+            // 4. Node satelit di kanan atas (+66, -58), r=8.
             rt.FillEllipse(
                 &D2D1_ELLIPSE {
-                    point: pt(cx + 74.0 * u, cy - 66.0 * u),
-                    radiusX: (13.0 * u).max(1.4),
-                    radiusY: (13.0 * u).max(1.4),
+                    point: pt(cx + 66.0 * u, cy - 58.0 * u),
+                    radiusX: (8.0 * u).max(1.4),
+                    radiusY: (8.0 * u).max(1.4),
                 },
                 &white,
             );
@@ -960,22 +951,22 @@ impl SetupState {
             // --- Elemen UI halus (Per-Primitive AA) ---
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-            // Tombol bahasa (kiri atas, aksen #7A1E3C saat aktif)
+            // Tombol bahasa (kiri atas, monokrom murni #FFFFFF / #000000)
             for (r, label, active, hhit) in [
                 (lang_en, "English", self.en, Hit::LangEn),
                 (lang_id, "Indonesia", !self.en, Hit::LangId),
             ] {
                 let bg = if active {
-                    col(0x7A1E3C, 1.0)
+                    col(0xFFFFFF, 1.0)
                 } else if self.hover == hhit {
-                    col(0x2E263A, 0.92)
+                    col(0x2E2E32, 0.92)
                 } else {
-                    col(0x221C2C, 0.85)
+                    col(0x1E1E22, 0.85)
                 };
                 let fg = if active {
-                    col(0xFFFFFF, 1.0)
+                    col(0x000000, 1.0)
                 } else {
-                    col(0xD8D0E0, 1.0)
+                    col(0xE0E0E4, 1.0)
                 };
                 if let Ok(b) = rt.CreateSolidColorBrush(&bg, None) {
                     rt.FillRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 6.0), &b);
@@ -1021,9 +1012,9 @@ impl SetupState {
 
             // Tombol tutup '×' (kanan atas)
             let close_bg = if self.hover == Hit::Close {
-                col(0x7A1E3C, 0.95)
+                col(0x3A3A40, 0.95)
             } else {
-                col(0x221C2C, 0.85)
+                col(0x1E1E22, 0.85)
             };
             if let Ok(b) = rt.CreateSolidColorBrush(&close_bg, None) {
                 rt.FillRoundedRectangle(&rr(close.left, close.top, close.right, close.bottom, 6.0), &b);
@@ -1035,16 +1026,16 @@ impl SetupState {
                 rt.DrawLine(pt(cx + 4.5, cy - 4.5), pt(cx - 4.5, cy + 4.5), &xb, 1.4, None);
             }
 
-            // Kotak ikon Launara di tengah atas
+            // Kotak ikon Launara di tengah atas (launara-app-icon.svg: #000000 + simbol #FFFFFF)
             let icon_box = rr(w / 2.0 - 40.0, 68.0, w / 2.0 + 40.0, 148.0, 18.0);
             if let (Ok(bg), Ok(bd)) = (
-                rt.CreateSolidColorBrush(&col(0x181220, 0.96), None),
-                rt.CreateSolidColorBrush(&col(0xFFFFFF, 0.14), None),
+                rt.CreateSolidColorBrush(&col(0x000000, 1.0), None),
+                rt.CreateSolidColorBrush(&col(0xFFFFFF, 0.16), None),
             ) {
                 rt.FillRoundedRectangle(&icon_box, &bg);
                 rt.DrawRoundedRectangle(&icon_box, &bd, 1.0, None);
             }
-            self.draw_logo(&rt, w / 2.0, 108.0, 50.0);
+            self.draw_logo(&rt, w / 2.0, 108.0, 56.0);
 
             // Judul & subjudul
             let (title, sub) = match (self.phase, self.en) {
@@ -1176,16 +1167,16 @@ impl SetupState {
                 ),
             ] {
                 let bg = if on {
-                    col(0x3A192A, 0.92)
+                    col(0x2A2A2F, 0.95)
                 } else if self.hover == hhit {
-                    col(0x2B2338, 0.90)
+                    col(0x25252A, 0.90)
                 } else {
-                    col(0x1D1727, 0.85)
+                    col(0x19191D, 0.85)
                 };
                 let bd_col = if on {
-                    col(0x7A1E3C, 1.0)
+                    col(0xFFFFFF, 0.72)
                 } else {
-                    col(0xFFFFFF, 0.12)
+                    col(0xFFFFFF, 0.14)
                 };
                 if let (Ok(b), Ok(bd)) = (
                     rt.CreateSolidColorBrush(&bg, None),
@@ -1214,21 +1205,21 @@ impl SetupState {
             }
 
             if self.phase == Phase::Installing {
-                // Progress bar halus aksen #7A1E3C
+                // Progress bar halus monokrom murni (#FFFFFF di atas track gelap)
                 let bw = 360.0;
                 let bx = (w - bw) / 2.0;
                 let by = primary.top + 16.0;
                 let bh = 10.0;
                 if let (Ok(track), Ok(fill)) = (
-                    rt.CreateSolidColorBrush(&col(0x2B2238, 0.95), None),
-                    rt.CreateSolidColorBrush(&col(0x7A1E3C, 1.0), None),
+                    rt.CreateSolidColorBrush(&col(0x2A2A30, 0.95), None),
+                    rt.CreateSolidColorBrush(&col(0xFFFFFF, 1.0), None),
                 ) {
                     rt.FillRoundedRectangle(&rr(bx, by, bx + bw, by + bh, 5.0), &track);
                     let fw = (bw * self.progress.clamp(0.08, 1.0)).max(12.0);
                     rt.FillRoundedRectangle(&rr(bx, by, bx + fw, by + bh, 5.0), &fill);
                 }
             } else {
-                // Tombol aksi utama (aksen resmi Launara #7A1E3C) & sekunder (gelap outline)
+                // Tombol aksi utama (monokrom murni #FFFFFF + teks #000000) & sekunder (gelap outline)
                 let (p_label, s_label) = match (self.phase, self.en) {
                     (Phase::Ready, false) => ("Pasang Launara", "Batal"),
                     (Phase::Ready, true) => ("Install Launara", "Cancel"),
@@ -1237,9 +1228,9 @@ impl SetupState {
                 };
 
                 let p_bg = if self.hover == Hit::PrimaryBtn {
-                    col(0x94264A, 1.0)
+                    col(0xE8E8EC, 1.0)
                 } else {
-                    col(0x7A1E3C, 1.0)
+                    col(0xFFFFFF, 1.0)
                 };
                 if let Ok(b) = rt.CreateSolidColorBrush(&p_bg, None) {
                     rt.FillRoundedRectangle(
@@ -1247,7 +1238,7 @@ impl SetupState {
                         &b,
                     );
                 }
-                self.draw_text(&rt, &self.fmt_btn, p_label, primary, col(0xFFFFFF, 1.0));
+                self.draw_text(&rt, &self.fmt_btn, p_label, primary, col(0x000000, 1.0));
 
                 let s_bg = if self.hover == Hit::SecondaryBtn {
                     col(0x2F273B, 0.96)

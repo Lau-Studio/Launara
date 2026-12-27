@@ -808,72 +808,124 @@ impl Painter<'_> {
     /// Logo resmi AL3 Roda Orbit (geometri `launara-symbol-small` §6.4/§6.5
     /// untuk ukuran 16–24px: busur luar -35° sapu 325° celah kanan atas,
     /// lingkaran dalam r=54, 4 jari-jari ortogonal +, cincin hub berlubang,
-    /// dan node satelit di kanan atas; warna solid tanpa gradien).
-    pub fn logo(&mut self, rect: &RECT, _accent: u32, _grad_a: u32, _grad_b: u32) {
+    /// Logo resmi Launara AL3 · Roda Orbit (LAUNARA-AI-BRAND-BRIEF.md §2 & §6):
+    /// - Monokrom murni: `#FFFFFF` di latar gelap, `#000000` di latar terang (§2.5 & §2.8).
+    /// - `< 25 px` logis: varian optis kecil (`launara-symbol-small*.svg`, stroke 13, r=82, lingkaran dalam penuh).
+    /// - `>= 25 px` logis: varian standar (`launara-symbol*.svg`, stroke 7, r=76, busur dalam terbuka 330°).
+    pub fn logo(&mut self, rect: &RECT, bg_hint: u32, _grad_a: u32, _grad_b: u32) {
         let side = (rect.right - rect.left).min(rect.bottom - rect.top) as f32;
         if side <= 6.0 {
             return;
         }
         let cx = (rect.left + rect.right) as f32 / 2.0;
         let cy = (rect.top + rect.bottom) as f32 / 2.0;
+        let logical_side = side / self.scale.max(0.5);
+        // Kontras monokrom murni (§2.8): latar terang -> #000000, latar gelap -> #FFFFFF.
+        let lum = 0.2126 * ((bg_hint >> 16) & 0xff) as f32
+            + 0.7152 * ((bg_hint >> 8) & 0xff) as f32
+            + 0.0722 * (bg_hint & 0xff) as f32;
+        let col: u32 = if lum > 140.0 { 0x000000 } else { 0xffffff };
         // ViewBox 256x256 dengan translate(-54,-54) scale(1.4222) -> rentang 180 unit.
         let u = side / 180.0;
-        let stroke_px = (13.0 * u).max(1.2);
-        let stroke_logis = stroke_px / self.scale.max(0.5);
-        // Aturan brand §2.4 & §2.8: putih solid (#FFFFFF) di latar gelap, tanpa gradien.
-        let col = 0xffffff;
 
-        // 1. Busur luar r=82: mulai -35° (195.17, 80.97) sapu 325° searah jarum jam
-        //    ke -70° (156.05, 50.95), menyisakan celah di kanan atas.
-        self.arc((cx, cy), 82.0 * u, -35.0, 325.0, col, stroke_logis);
-
-        let Some(brush) = self.r.brush(&self.rt, self.popup, col, 1.0) else {
-            return;
-        };
-        unsafe {
-            // 2. Lingkaran dalam r=54.
-            let inner = D2D1_ELLIPSE {
-                point: pt(cx, cy),
-                radiusX: 54.0 * u,
-                radiusY: 54.0 * u,
+        if logical_side < 25.0 {
+            // Varian kecil 16–24 px (launara-symbol-small*.svg)
+            let stroke_px = (13.0 * u).max(1.2);
+            let stroke_logis = stroke_px / self.scale.max(0.5);
+            self.arc((cx, cy), 82.0 * u, -35.0, 325.0, col, stroke_logis);
+            let Some(brush) = self.r.brush(&self.rt, self.popup, col, 1.0) else {
+                return;
             };
-            self.rt
-                .DrawEllipse(&inner, &brush, stroke_px, self.r.stroke_round.as_ref());
-
-            // 3. Empat jari-jari ortogonal (+): 74..111 dan 145..182 dari pusat 128.
-            let r_near = 17.0 * u;
-            let r_far = 54.0 * u;
-            for (x1, y1, x2, y2) in [
-                (cx, cy - r_far, cx, cy - r_near),
-                (cx, cy + r_near, cx, cy + r_far),
-                (cx - r_far, cy, cx - r_near, cy),
-                (cx + r_near, cy, cx + r_far, cy),
-            ] {
-                self.rt.DrawLine(
-                    pt(x1, y1),
-                    pt(x2, y2),
+            unsafe {
+                self.rt.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: pt(cx, cy),
+                        radiusX: 54.0 * u,
+                        radiusY: 54.0 * u,
+                    },
                     &brush,
                     stroke_px,
                     self.r.stroke_round.as_ref(),
                 );
+                let (r_near, r_far) = (17.0 * u, 54.0 * u);
+                for (x1, y1, x2, y2) in [
+                    (cx, cy - r_far, cx, cy - r_near),
+                    (cx, cy + r_near, cx, cy + r_far),
+                    (cx - r_far, cy, cx - r_near, cy),
+                    (cx + r_near, cy, cx + r_far, cy),
+                ] {
+                    self.rt.DrawLine(
+                        pt(x1, y1),
+                        pt(x2, y2),
+                        &brush,
+                        stroke_px,
+                        self.r.stroke_round.as_ref(),
+                    );
+                }
+                self.rt.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: pt(cx, cy),
+                        radiusX: 12.0 * u,
+                        radiusY: 12.0 * u,
+                    },
+                    &brush,
+                    (10.0 * u).max(1.0),
+                    self.r.stroke_round.as_ref(),
+                );
+                self.rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: pt(cx + 74.0 * u, cy - 66.0 * u),
+                        radiusX: (13.0 * u).max(1.2),
+                        radiusY: (13.0 * u).max(1.2),
+                    },
+                    &brush,
+                );
             }
-
-            // 4. Cincin hub tengah berlubang (outer r=17, lubang r=7 -> r=12, stroke=10).
-            let hub = D2D1_ELLIPSE {
-                point: pt(cx, cy),
-                radiusX: 12.0 * u,
-                radiusY: 12.0 * u,
+        } else {
+            // Varian standar >= 25 px (launara-symbol*.svg)
+            let stroke_px = (7.0 * u).max(1.2);
+            let stroke_logis = stroke_px / self.scale.max(0.5);
+            // Busur luar r=76 (-35° sapu 325° CW ke -70°) & busur dalam terbuka r=54 (120° sapu 330° CW ke 90°)
+            self.arc((cx, cy), 76.0 * u, -35.0, 325.0, col, stroke_logis);
+            self.arc((cx, cy), 54.0 * u, 120.0, 330.0, col, stroke_logis);
+            let Some(brush) = self.r.brush(&self.rt, self.popup, col, 1.0) else {
+                return;
             };
-            self.rt
-                .DrawEllipse(&hub, &brush, (10.0 * u).max(1.0), self.r.stroke_round.as_ref());
-
-            // 5. Node satelit di kanan atas: (202, 62) -> (+74, -66), r=13.
-            let sat = D2D1_ELLIPSE {
-                point: pt(cx + 74.0 * u, cy - 66.0 * u),
-                radiusX: (13.0 * u).max(1.2),
-                radiusY: (13.0 * u).max(1.2),
-            };
-            self.rt.FillEllipse(&sat, &brush);
+            unsafe {
+                let (r_near, r_far) = (18.0 * u, 50.0 * u);
+                for (x1, y1, x2, y2) in [
+                    (cx, cy - r_far, cx, cy - r_near),
+                    (cx, cy + r_near, cx, cy + r_far),
+                    (cx - r_far, cy, cx - r_near, cy),
+                    (cx + r_near, cy, cx + r_far, cy),
+                ] {
+                    self.rt.DrawLine(
+                        pt(x1, y1),
+                        pt(x2, y2),
+                        &brush,
+                        stroke_px,
+                        self.r.stroke_round.as_ref(),
+                    );
+                }
+                self.rt.DrawEllipse(
+                    &D2D1_ELLIPSE {
+                        point: pt(cx, cy),
+                        radiusX: 12.0 * u,
+                        radiusY: 12.0 * u,
+                    },
+                    &brush,
+                    stroke_px,
+                    self.r.stroke_round.as_ref(),
+                );
+                self.rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: pt(cx + 66.0 * u, cy - 58.0 * u),
+                        radiusX: (8.0 * u).max(1.2),
+                        radiusY: (8.0 * u).max(1.2),
+                    },
+                    &brush,
+                );
+            }
         }
     }
 

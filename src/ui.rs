@@ -2114,7 +2114,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             1.0,
             0.55,
         );
-        p.logo(&lay.logo, c.accent, c.grad_a, c.grad_b);
+        p.logo(&lay.logo, c.bar, c.grad_a, c.grad_b);
         // Tombol toggle sidebar kiri
         {
             let r = &lay.toggle_sidebar;
@@ -3561,7 +3561,7 @@ fn draw_firstrun(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
     let left = card.left + s(24);
     let right = card.right - s(24);
     let logo = rect(left, card.top + s(18), left + s(30), card.top + s(48));
-    p.logo(&logo, c.accent, c.grad_a, c.grad_b);
+    p.logo(&logo, c.bar, c.grad_a, c.grad_b);
     let title = rect(left + s(40), card.top + s(16), right, card.top + s(46));
     p.text(
         tr(app, "Selamat datang di Launara", "Welcome to Launara"),
