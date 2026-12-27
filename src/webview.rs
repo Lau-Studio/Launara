@@ -14,7 +14,8 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2Environment, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
     ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
-    ICoreWebView2Environment, ICoreWebView2NewWindowRequestedEventArgs,
+    ICoreWebView2Environment, ICoreWebView2Environment10,
+    ICoreWebView2NewWindowRequestedEventArgs,
     ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2_2,
     ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_DOWNLOAD_STATE,
     COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
@@ -57,7 +58,7 @@ pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bo
         return match vk {
             0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0xBC => true, // T (+Shift+T), W, L, R, D, F, J, ','
             0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true,               // Zoom + / - / 0
-            0x4B | 0x41 if shift => true,                                  // Ctrl+Shift+K, Ctrl+Shift+A
+            0x4B | 0x41 | 0x4E if shift => true,                           // Ctrl+Shift+K, Ctrl+Shift+A, Ctrl+Shift+N (InPrivate)
             _ => false,
         };
     }
@@ -652,19 +653,45 @@ pub fn create_environment(
         .map_err(|_| "environment tidak terkirim".to_string())
 }
 
+/// Nama profil WebView2 terisolasi per Ruang (atau `"inprivate"` di jendela Privat).
+pub fn profile_name_for_ruang(ruang_id: usize, is_private: bool) -> String {
+    if is_private {
+        "inprivate".to_string()
+    } else {
+        format!("ruang-{ruang_id}")
+    }
+}
+
 /// Buat controller baru untuk satu tab di dalam jendela `parent`,
-/// daftarkan event, lalu navigasi ke `url`.
+/// dengan isolasi profil per Ruang (`ICoreWebView2Environment10`) atau
+/// mode InPrivate bila `is_private = true`, lalu navigasi ke `url`.
 pub fn create_tab_view(
     env: &ICoreWebView2Environment,
     parent: HWND,
     tab_id: usize,
     url: &str,
+    profile_name: Option<&str>,
+    is_private: bool,
 ) -> Result<TabView, String> {
     let env_for_res = env.clone();
     let env = env.clone();
+    let profile_owned = profile_name.map(|s| s.to_string());
     let (tx, rx) = std::sync::mpsc::channel();
     CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
         Box::new(move |handler| unsafe {
+            use windows::core::Interface;
+            if let Ok(env10) = env.cast::<ICoreWebView2Environment10>() {
+                if let Ok(opts) = env10.CreateCoreWebView2ControllerOptions() {
+                    if let Some(ref pname) = profile_owned {
+                        let wide = CoTaskMemPWSTR::from(pname.as_str());
+                        let _ = opts.SetProfileName(*wide.as_ref().as_pcwstr());
+                    }
+                    let _ = opts.SetIsInPrivateModeEnabled(is_private);
+                    return env10
+                        .CreateCoreWebView2ControllerWithOptions(parent, &opts, &handler)
+                        .map_err(webview2_com::Error::WindowsError);
+                }
+            }
             env.CreateCoreWebView2Controller(parent, &handler)
                 .map_err(webview2_com::Error::WindowsError)
         }),
@@ -1486,6 +1513,9 @@ mod tests {
         assert!(is_browser_accelerator(true, false, false, 0x46)); // Ctrl+F
         assert!(is_browser_accelerator(true, true, false, 0x4B)); // Ctrl+Shift+K
         assert!(is_browser_accelerator(true, true, false, 0x41)); // Ctrl+Shift+A
+        assert!(is_browser_accelerator(true, true, false, 0x4E)); // Ctrl+Shift+N (InPrivate)
+        assert_eq!(super::profile_name_for_ruang(2, false), "ruang-2");
+        assert_eq!(super::profile_name_for_ruang(2, true), "inprivate");
         assert!(is_browser_accelerator(false, false, true, 0x25)); // Alt+Left
         assert!(is_browser_accelerator(false, false, false, 0x75)); // F6
         assert!(is_browser_accelerator(false, false, false, 0x7A)); // F11

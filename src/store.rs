@@ -829,6 +829,108 @@ pub fn parse(content: &str) -> Data {
     data
 }
 
+/// Impor bookmark dari berkas Netscape Bookmark HTML (ekspor Chrome/Edge/Firefox).
+pub fn parse_netscape_bookmarks_html(html: &str) -> Vec<Bookmark> {
+    let mut out = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find("<a ") {
+        let start = pos + rel;
+        let Some(tag_end_rel) = lower[start..].find('>') else {
+            break;
+        };
+        let tag_end = start + tag_end_rel;
+        let tag = &html[start..tag_end];
+        let tag_low = &lower[start..tag_end];
+        if let Some(href_pos) = tag_low.find("href=") {
+            let after = &tag[href_pos + 5..].trim_start();
+            let url = if let Some(rest) = after.strip_prefix('"') {
+                rest.split('"').next().unwrap_or("")
+            } else if let Some(rest) = after.strip_prefix('\'') {
+                rest.split('\'').next().unwrap_or("")
+            } else {
+                after.split_whitespace().next().unwrap_or("")
+            };
+            let title_start = tag_end + 1;
+            let title_end = lower[title_start..]
+                .find("</a>")
+                .map(|r| title_start + r)
+                .unwrap_or(title_start);
+            let title = html_unescape(html[title_start..title_end].trim());
+            let url = html_unescape(url.trim());
+            if url.starts_with("http://") || url.starts_with("https://") {
+                add_bookmark(&mut out, &title, &url);
+            }
+            pos = title_end;
+        } else {
+            pos = tag_end + 1;
+        }
+    }
+    out
+}
+
+/// Impor bookmark langsung dari berkas JSON `Bookmarks` milik Chrome / Edge.
+pub fn parse_chromium_bookmarks_json(json: &str) -> Vec<Bookmark> {
+    let mut out = Vec::new();
+    let mut last_name = String::new();
+    let mut rest = json;
+    while let Some(qpos) = rest.find('"') {
+        rest = &rest[qpos + 1..];
+        let Some(end_key) = rest.find('"') else {
+            break;
+        };
+        let key = &rest[..end_key];
+        rest = &rest[end_key + 1..];
+        let after_colon = rest.trim_start();
+        let Some(after_colon) = after_colon.strip_prefix(':') else {
+            continue;
+        };
+        let val_str = after_colon.trim_start();
+        if (key == "name" || key == "url") && val_str.starts_with('"') {
+            if let Some((val, consumed)) = parse_json_string_lit(&val_str[1..]) {
+                if key == "name" {
+                    last_name = val;
+                } else if key == "url"
+                    && (val.starts_with("http://") || val.starts_with("https://"))
+                {
+                    add_bookmark(&mut out, &last_name, &val);
+                }
+                rest = &val_str[1 + consumed..];
+            }
+        }
+    }
+    out
+}
+
+fn parse_json_string_lit(s: &str) -> Option<(String, usize)> {
+    let mut out = String::new();
+    let mut iter = s.char_indices();
+    while let Some((i, ch)) = iter.next() {
+        match ch {
+            '"' => return Some((out, i + 1)),
+            '\\' => match iter.next()?.1 {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+fn html_unescape(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+}
+
 /// Tulis data secara atomik ke `path`: tulis berkas sementara di
 /// folder yang sama, lalu rename menimpa berkas lama.
 pub fn save_atomic(path: &std::path::Path, data: &Data) -> std::io::Result<()> {
@@ -1189,5 +1291,20 @@ mod tests {
 
         let parsed = parse(&render(&data));
         assert_eq!(parsed.global_history, data.global_history);
+    }
+
+    #[test]
+    fn impor_bookmark_html_dan_chromium_json() {
+        let html = r#"<DL><DT><A HREF="https://rust-lang.org/?a=1&amp;b=2">Rust &amp; Docs</A><DT><A HREF="javascript:void(0)">Skip</A></DL>"#;
+        let b1 = parse_netscape_bookmarks_html(html);
+        assert_eq!(b1.len(), 1);
+        assert_eq!(b1[0].title, "Rust & Docs");
+        assert_eq!(b1[0].url, "https://rust-lang.org/?a=1&b=2");
+
+        let json = r#"{"roots":{"bookmark_bar":{"children":[{"name":"GitHub","type":"url","url":"https://github.com/"},{"name":"Docs","type":"url","url":"https://docs.rs/"}]}}}"#;
+        let b2 = parse_chromium_bookmarks_json(json);
+        assert_eq!(b2.len(), 2);
+        assert_eq!(b2[0].title, "GitHub");
+        assert_eq!(b2[1].url, "https://docs.rs/");
     }
 }

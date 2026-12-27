@@ -112,9 +112,14 @@ const WM_ADDRESS_ENTER: u32 = WM_APP + 2;
 const WM_EDIT_CANCEL: u32 = WM_APP + 3;
 /// Pesan kustom: Panah atas/bawah di address bar saat dropdown autocomplete tampil.
 const WM_ADDR_NAV: u32 = WM_APP + 12;
+/// Pesan kustom: balasan HTTP BYOK AI dari background thread siap diambil.
+const WM_BYOK_DONE: u32 = WM_APP + 13;
 const EN_CHANGE: u32 = 0x0300;
 const VK_UP_CODE: usize = 0x26;
 const VK_DOWN_CODE: usize = 0x28;
+
+static BYOK_RESULTS: std::sync::Mutex<Vec<Result<String, String>>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// Satu saran autocomplete di address bar (bookmark atau riwayat global).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,6 +238,7 @@ pub enum PanelTab {
     Izin,
     Hemat,
     Unduhan,
+    Byok,
 }
 
 impl PanelTab {
@@ -264,6 +270,7 @@ impl PanelTab {
             (PanelTab::Hemat, true) => "RAM",
             (PanelTab::Unduhan, false) => "Unduhan",
             (PanelTab::Unduhan, true) => "Downloads",
+            (PanelTab::Byok, _) => "BYOK AI",
         }
     }
 }
@@ -450,6 +457,14 @@ pub struct App {
     pub suggestion_sel: Option<usize>,
     /// Abaikan EN_CHANGE saat teks EDIT diubah secara programatik.
     suppress_edit_change: std::cell::Cell<bool>,
+    /// Jendela Privat (InPrivate): profil terisolasi, tidak menyimpan sesi/riwayat ke disk.
+    pub is_private: bool,
+    /// State Panel BYOK AI (kunci API disimpan di Windows Credential Manager).
+    pub byok_provider: crate::ai_byok::ByokProvider,
+    pub byok_model: String,
+    pub byok_messages: Vec<(bool, String)>,
+    pub byok_busy: bool,
+    pending_byok_prompt: Option<String>,
     /// Tab aktif terakhir per ruang (id ruang -> id tab).
     last_tab_per_ruang: std::collections::HashMap<usize, usize>,
     pub panel_open: bool,
@@ -1037,6 +1052,182 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
+    /// Buka proses Launara baru dalam mode Privat (InPrivate).
+    fn launch_private_window(&mut self) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg("--private").spawn();
+        }
+    }
+
+    /// Ekspor seluruh Kapsul & Klaim ruang aktif ke berkas Markdown di Downloads.
+    fn export_notes_markdown(&mut self) {
+        let ruang_name = self.active_ruang_name().to_string();
+        let kapsuls: Vec<Kapsul> = self
+            .kapsuls
+            .iter()
+            .filter(|k| k.ruang == self.active_ruang)
+            .cloned()
+            .collect();
+        let klaims: Vec<Klaim> = self
+            .klaims
+            .iter()
+            .filter(|k| k.ruang == self.active_ruang)
+            .cloned()
+            .collect();
+        let md = bukti::export_notes_markdown(&ruang_name, &kapsuls, &klaims);
+        let safe_name: String = ruang_name
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect();
+        let dir = std::env::var_os("USERPROFILE")
+            .map(|p| PathBuf::from(p).join("Downloads"))
+            .or_else(|| data_path().and_then(|p| p.parent().map(|d| d.to_path_buf())))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let _ = std::fs::create_dir_all(&dir);
+        let file_path = dir.join(format!(
+            "Launara-Catatan-{}-{}.md",
+            safe_name,
+            store::now_unix()
+        ));
+        match std::fs::write(&file_path, md) {
+            Ok(()) => {
+                if let Some(s) = file_path.to_str() {
+                    Self::open_path_shell(s, true);
+                }
+                self.toast(
+                    self.tr("Catatan diekspor ke Markdown", "Notes exported to Markdown")
+                        .to_string(),
+                );
+            }
+            Err(e) => self.toast(format!("Gagal ekspor: {e}")),
+        }
+    }
+
+    /// Impor bookmark otomatis dari instalasi lokal Microsoft Edge / Google Chrome.
+    fn import_bookmarks_edge_chrome(&mut self) {
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let base = PathBuf::from(local);
+        let candidates = [
+            base.join("Microsoft\\Edge\\User Data\\Default\\Bookmarks"),
+            base.join("Google\\Chrome\\User Data\\Default\\Bookmarks"),
+        ];
+        let mut added = 0usize;
+        for path in &candidates {
+            if let Ok(content) = std::fs::read_to_string(path) {
+                for b in store::parse_chromium_bookmarks_json(&content) {
+                    if store::add_bookmark(&mut self.bookmarks, &b.title, &b.url) {
+                        added += 1;
+                    }
+                }
+            }
+        }
+        if added > 0 {
+            self.dirty = true;
+            self.save_data();
+            self.invalidate_chrome();
+            self.toast(format!(
+                "{} {added} bookmark",
+                self.tr("Berhasil impor", "Imported")
+            ));
+        } else {
+            self.toast(
+                self.tr(
+                    "Tidak ada bookmark baru dari Chrome/Edge",
+                    "No new bookmarks found from Chrome/Edge",
+                )
+                .to_string(),
+            );
+        }
+    }
+
+    /// Impor bookmark dari berkas HTML (ekspor Chrome/Edge/Firefox) via dialog Windows.
+    fn import_bookmarks_html(&mut self) {
+        use windows::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+        let mut file_buf = vec![0u16; 520];
+        let filter: Vec<u16> = "HTML Bookmarks (*.html;*.htm)\0*.html;*.htm\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: self.hwnd,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
+            ..Default::default()
+        };
+        let ok = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
+        if !ok {
+            return;
+        }
+        let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let path = String::from_utf16_lossy(&file_buf[..end]);
+        let Ok(html) = std::fs::read_to_string(&path) else {
+            self.toast(
+                self.tr("Gagal membaca berkas HTML", "Failed to read HTML file")
+                    .to_string(),
+            );
+            return;
+        };
+        let mut added = 0usize;
+        for b in store::parse_netscape_bookmarks_html(&html) {
+            if store::add_bookmark(&mut self.bookmarks, &b.title, &b.url) {
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.dirty = true;
+            self.save_data();
+            self.invalidate_chrome();
+        }
+        self.toast(format!(
+            "{} {added} bookmark",
+            self.tr("Berhasil impor", "Imported")
+        ));
+    }
+
+    /// Kirim pesan ke API BYOK di background thread menggunakan kunci dari Credential Manager.
+    fn send_byok_chat(&mut self, prompt: String) {
+        if prompt.trim().is_empty() || self.byok_busy {
+            return;
+        }
+        let Some(api_key) = crate::ai_byok::load_api_key() else {
+            self.toast(
+                self.tr(
+                    "Simpan kunci API BYOK terlebih dahulu",
+                    "Save a BYOK API key first",
+                )
+                .to_string(),
+            );
+            return;
+        };
+        self.byok_messages.push((true, prompt.clone()));
+        self.byok_busy = true;
+        self.refresh_panel_ui();
+
+        let provider = self.byok_provider;
+        let model = self.byok_model.clone();
+        let hwnd_raw = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            let res = crate::ai_byok::send_chat(provider, &model, &api_key, &prompt);
+            if let Ok(mut q) = BYOK_RESULTS.lock() {
+                q.push(res);
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(hwnd_raw as *mut core::ffi::c_void)),
+                    WM_BYOK_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
     /// Tutup popover menu Ruang (Esc / klik luar / pilihan).
     fn close_ruang_menu(&mut self) {
         self.ruang_menu_open = false;
@@ -1253,7 +1444,7 @@ return window.__lnrFindIdx+"/"+count;
             PanelTab::Klaim => self.klaim_entries(),
             PanelTab::Pantau => self.pantau_entries(),
             PanelTab::Izin => self.izin_entries(),
-            PanelTab::Hemat | PanelTab::Unduhan => Vec::new(),
+            PanelTab::Hemat | PanelTab::Unduhan | PanelTab::Byok => Vec::new(),
         }
     }
 
@@ -2417,6 +2608,76 @@ return window.__lnrFindIdx+"/"+count;
             self.refresh_panel_ui();
             return;
         }
+        if msg == "catatan:export_md" {
+            self.export_notes_markdown();
+            return;
+        }
+        if let Some(code) = msg.strip_prefix("byok:prov:") {
+            self.byok_provider = crate::ai_byok::ByokProvider::from_code(code);
+            self.byok_model.clear();
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(m) = msg.strip_prefix("byok:model:") {
+            self.byok_model = m.trim().to_string();
+            return;
+        }
+        if let Some(key) = msg.strip_prefix("byok:save_key:") {
+            match crate::ai_byok::save_api_key(key) {
+                Ok(()) => self.toast(
+                    self.tr(
+                        "Kunci API disimpan ke Windows Credential Manager",
+                        "API key saved to Windows Credential Manager",
+                    )
+                    .to_string(),
+                ),
+                Err(e) => self.toast(e),
+            }
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "byok:del_key" {
+            let _ = crate::ai_byok::delete_api_key();
+            self.toast(
+                self.tr("Kunci API dihapus", "API key deleted").to_string(),
+            );
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "byok:clear" {
+            self.byok_messages.clear();
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(prompt) = msg.strip_prefix("byok:send:") {
+            self.send_byok_chat(prompt.trim().to_string());
+            return;
+        }
+        if let Some(prompt) = msg.strip_prefix("byok:send_page:") {
+            let p = prompt.trim().to_string();
+            let ask = if p.is_empty() {
+                self.tr("Ringkas halaman ini.", "Summarize this page.")
+                    .to_string()
+            } else {
+                p
+            };
+            self.pending_byok_prompt = Some(ask);
+            if let Some(tab) = self.tabs.get(self.active) {
+                if let Some(view) = &tab.view {
+                    view.execute_script(
+                        self.hwnd,
+                        tab.id,
+                        webview::SCRIPT_AI_KONTEKS,
+                        "(document.body ? document.body.innerText : '').slice(0, 12000)",
+                    );
+                    return;
+                }
+            }
+            if let Some(p) = self.pending_byok_prompt.take() {
+                self.send_byok_chat(p);
+            }
+            return;
+        }
         if msg == "hemat:discard_sleeping" {
             let mut count = 0usize;
             for i in 0..self.tabs.len() {
@@ -2519,7 +2780,9 @@ return window.__lnrFindIdx+"/"+count;
             return;
         };
         self.creating = true;
-        let result = webview::create_tab_view(&env, self.hwnd, AI_VIEW_ID, &url);
+        let prof = webview::profile_name_for_ruang(self.active_ruang, self.is_private);
+        let result =
+            webview::create_tab_view(&env, self.hwnd, AI_VIEW_ID, &url, Some(&prof), self.is_private);
         self.creating = false;
         match result {
             Ok(view) => {
@@ -3078,7 +3341,7 @@ return window.__lnrFindIdx+"/"+count;
                 return;
             };
             self.creating = true;
-            let result = webview::create_tab_view(&env, self.hwnd, 0, &url);
+            let result = webview::create_tab_view(&env, self.hwnd, 0, &url, None, true);
             self.creating = false;
             match result {
                 Ok(view) => {
@@ -3132,7 +3395,22 @@ return window.__lnrFindIdx+"/"+count;
             webview::SCRIPT_KAPSUL => self.simpan_kapsul(tab_id, text),
             webview::SCRIPT_PANTAU_AWAL => self.simpan_pantau_awal(tab_id, text),
             webview::SCRIPT_PANTAU_CEK => self.pantau_selesai_cek(text),
-            webview::SCRIPT_AI_KONTEKS => self.selesai_kirim_ke_ai(tab_id, text),
+            webview::SCRIPT_AI_KONTEKS => {
+                if let Some(byok_p) = self.pending_byok_prompt.take() {
+                    let (title, url) = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == tab_id)
+                        .map(|t| (t.title.clone(), t.url.clone()))
+                        .unwrap_or_default();
+                    let combined = format!(
+                        "{byok_p}\n\n---\nHalaman: {title}\nURL: {url}\n\n{text}"
+                    );
+                    self.send_byok_chat(combined);
+                } else {
+                    self.selesai_kirim_ke_ai(tab_id, text);
+                }
+            }
             webview::SCRIPT_FIND if self.find_open => {
                 self.find_status = text;
                 self.invalidate_chrome();
@@ -3427,10 +3705,16 @@ return window.__lnrFindIdx+"/"+count;
         if self.creating || index >= self.tabs.len() || self.tabs[index].view.is_some() {
             return;
         }
-        let (id, url) = (self.tabs[index].id, self.tabs[index].url.clone());
+        let (id, ruang, url) = (
+            self.tabs[index].id,
+            self.tabs[index].ruang,
+            self.tabs[index].url.clone(),
+        );
         if let Some(env) = self.env.clone() {
             self.creating = true;
-            let result = webview::create_tab_view(&env, self.hwnd, id, &url);
+            let prof = webview::profile_name_for_ruang(ruang, self.is_private);
+            let result =
+                webview::create_tab_view(&env, self.hwnd, id, &url, Some(&prof), self.is_private);
             self.creating = false;
             match result {
                 Ok(view) => {
@@ -4868,6 +5152,10 @@ return window.__lnrFindIdx+"/"+count;
                 }
             }
             Hit::OpenDataFolder => self.open_data_folder(),
+            Hit::ImportBookmarksEdgeChrome => self.import_bookmarks_edge_chrome(),
+            Hit::ImportBookmarksHtml => self.import_bookmarks_html(),
+            Hit::ExportMarkdown => self.export_notes_markdown(),
+            Hit::OpenPrivateWindow => self.launch_private_window(),
             Hit::AiServiceChoice(i) => {
                 let service = AiService::ALL[i.min(AiService::ALL.len() - 1)];
                 self.set_ai_service(service);
@@ -4882,7 +5170,10 @@ return window.__lnrFindIdx+"/"+count;
                 self.settings_open = false;
                 self.show_panel(PanelTab::Ai);
             }
-            Hit::AiByokNote => {}
+            Hit::AiByokNote => {
+                self.settings_open = false;
+                self.show_panel(PanelTab::Byok);
+            }
             Hit::LanguageChoice(en) => {
                 self.language = if en {
                     Language::English
@@ -5446,7 +5737,11 @@ fn data_path() -> Option<PathBuf> {
 
 impl App {
     /// Simpan ruang/tab/jejak secara atomik (store.rs).
+    /// Jendela Privat (InPrivate) tidak pernah menulis ke `data.txt`.
     fn save_data(&self) {
+        if self.is_private {
+            return;
+        }
         let Some(path) = data_path() else { return };
         let mut data = store::Data {
             ruangs: self.ruangs.clone(),
@@ -6242,6 +6537,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 handle_accelerator(app, wparam.0, lparam.0);
                 LRESULT(0)
             }
+            WM_BYOK_DONE => {
+                let results = match BYOK_RESULTS.lock() {
+                    Ok(mut q) => std::mem::take(&mut *q),
+                    Err(_) => Vec::new(),
+                };
+                app.byok_busy = false;
+                for res in results {
+                    match res {
+                        Ok(reply) => app.byok_messages.push((false, reply)),
+                        Err(err) => app.byok_messages.push((false, format!("Error: {err}"))),
+                    }
+                }
+                if app.panel_open && app.panel_tab == PanelTab::Byok {
+                    app.refresh_panel_ui();
+                }
+                LRESULT(0)
+            }
             WM_TIMER => {
                 app.on_timer();
                 LRESULT(0)
@@ -6313,10 +6625,15 @@ pub fn run() -> Result<(), String> {
         };
         RegisterClassW(&oauth_class);
 
+        let is_private = std::env::args().any(|a| a == "--private");
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("LaunaraMainWindow"),
-            w!("Launara"),
+            if is_private {
+                w!("Launara (Privat)")
+            } else {
+                w!("Launara")
+            },
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -6391,19 +6708,30 @@ pub fn run() -> Result<(), String> {
 
         let cfg = load_config();
         let theme_index = cfg.theme;
-        // First-run hanya bila config.txt belum ada sama sekali.
-        let firstrun = settings::is_first_run(config_path().map(|p| p.exists()).unwrap_or(true));
+        // First-run hanya bila config.txt belum ada sama sekali (tidak di mode Privat).
+        let firstrun =
+            !is_private && settings::is_first_run(config_path().map(|p| p.exists()).unwrap_or(true));
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
 
-        let data_full = match data_path() {
-            Some(path) => store::load(&path),
-            None => store::Data::default(),
+        let data_full = if is_private {
+            let mut d = store::Data::default();
+            d.ruangs = vec![store::Ruang {
+                id: 1,
+                name: "Privat".to_string(),
+            }];
+            d.active_ruang = 1;
+            d
+        } else {
+            match data_path() {
+                Some(path) => store::load(&path),
+                None => store::Data::default(),
+            }
         };
         // Perilaku awal: pulihkan sesi terakhir, atau halaman awal
         // baru di ruang Pribadi tanpa menghapus data lama (data lama
         // dipertahankan di `preserved` dan digabung saat menyimpan).
-        let (data, preserved) = if cfg.startup_restore || firstrun {
+        let (data, preserved) = if is_private || cfg.startup_restore || firstrun {
             (data_full, None)
         } else {
             let pribadi = data_full
@@ -6464,6 +6792,12 @@ pub fn run() -> Result<(), String> {
             suggestions: Vec::new(),
             suggestion_sel: None,
             suppress_edit_change: std::cell::Cell::new(false),
+            is_private,
+            byok_provider: crate::ai_byok::ByokProvider::OpenAi,
+            byok_model: String::new(),
+            byok_messages: Vec::new(),
+            byok_busy: false,
+            pending_byok_prompt: None,
             awake: data.awake.clone(),
             adblock_allow: data.adblock_allow.clone(),
             last_tab_per_ruang: std::collections::HashMap::new(),
@@ -6809,6 +7143,11 @@ fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, 
                 } else {
                     app.show_panel(PanelTab::Ai);
                 }
+                true
+            }
+            (true, _, 0x4E) if shift => {
+                // Ctrl+Shift+N: Jendela Privat (InPrivate) baru
+                app.launch_private_window();
                 true
             }
             (true, _, 0x57) => {

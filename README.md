@@ -6,9 +6,9 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
 
 ---
 
-## Status Terkini (v0.10 — Fase C)
+## Status Terkini (v1.0 — Rilis Penuh Fase A–D)
 
-- **Build & Tes:** `50/50 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
+- **Build & Tes:** `56/56 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
 - **Identitas & Logo:** Ejaan resmi **Launara**, simbol **AL3 · Roda Orbit** solid tanpa gradien/glow (panduan lengkap di [`assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md`](assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md)).
 - **Bawaan Instalasi Segar:** Kosong — tidak ada ruang contoh, bookmark bawaan, kapsul contoh, atau prompt contoh. Ruang awal hanya satu: **Pribadi**.
 
@@ -33,6 +33,11 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
   - **Find-in-Page (`Ctrl+F`):** Bilah pencarian sinkron tema bebas airspace di atas halaman dengan jumlah hasil, navigasi maju/mundur (`Enter` / `Shift+Enter`), dan `Esc` untuk menutup.
   - **Autocomplete Address Bar & Riwayat Global:** Dropdown saran langsung di bawah address bar dari bookmark & riwayat global lintas ruang (`↑`/`↓`/`Enter`/klik), plus pencarian Riwayat Global di panel Jejak (`ghist` persisten di `data.txt`).
   - **OAuth Popup (`window.opener`):** Permintaan popup login OAuth / `window.open` berukuran khusus dibuka di jendela popup Win32 ringan dengan `SetNewWindow` + *deferral* agar `window.opener` tetap hidup (sementara tautan `target="_blank"` biasa tetap membuka tab anak untuk Jejak Tab F2).
+- **Isolasi, Ekosistem & Rilis (Fase D — v1.0):**
+  - **Profil/Cookie Terpisah per Ruang + Jendela Privat (`Ctrl+Shift+N`):** Setiap Ruang memakai profil WebView2 terisolasi (`ruang-<id>` via `ICoreWebView2Environment10`) sehingga sesi login antar Ruang tidak bercampur; `launara.exe --private` membuka jendela InPrivate yang tidak menulis sesi/riwayat ke disk.
+  - **Ekspor Markdown & Import Bookmark:** Ekspor Kapsul Bukti + Buku Klaim ruang aktif ke Markdown (`.md`), serta impor bookmark otomatis dari Chrome/Edge (`Bookmarks` JSON) maupun berkas HTML (`bookmarks.html`).
+  - **BYOK AI Langsung (Windows Credential Manager):** Panel **BYOK AI** mendukung OpenAI, DeepSeek, OpenRouter, dan Gemini via WinHTTP native dengan kunci API tersimpan aman di **Windows Credential Manager** (tidak pernah disimpan di file teks).
+  - **Installer Windows:** Skrip Inno Setup (`installer/launara.iss`) dan installer/uninstaller PowerShell tanpa admin (`installer/install-launara.ps1`, `installer/uninstall-launara.ps1`) lengkap dengan pintasan Start Menu dan registrasi Default Browser Windows.
 
 ### 2. Ruang Launara (F7)
 - Setiap ruang memiliki daftar tab, jejak, catatan, pantauan, dan kotak prompt terpisah.
@@ -78,7 +83,7 @@ Panel samping dirender via HTML/CSS di WebView2 (`src/panel_ui.rs`) yang otomati
 
 ### Perintah Build & Tes
 ```powershell
-# Jalankan seluruh unit test (50/50)
+# Jalankan seluruh unit test (56/56)
 cargo test
 
 # Build rilis

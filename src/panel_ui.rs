@@ -59,6 +59,7 @@ pub fn render_html(app: &App) -> String {
         PanelTab::Izin => render_izin(app, en),
         PanelTab::Hemat => render_hemat(app, en),
         PanelTab::Unduhan => render_unduhan(app, en),
+        PanelTab::Byok => render_byok(app, en),
         PanelTab::Ai => String::new(),
     };
 
@@ -311,6 +312,9 @@ fn render_catatan(app: &App, now: u64, en: bool) -> String {
         r#"<div class="seg">
   <button class="{}" onclick="send('tab:kapsul')">{} ({})</button>
   <button class="{}" onclick="send('tab:klaim')">{} ({})</button>
+</div>
+<div class="btn-row">
+  <button class="btn-sec" onclick="send('catatan:export_md')">⬇ {}</button>
 </div>"#,
         if !is_klaim { "active" } else { "" },
         if en { "Capsules" } else { "Kapsul" },
@@ -318,6 +322,7 @@ fn render_catatan(app: &App, now: u64, en: bool) -> String {
         if is_klaim { "active" } else { "" },
         if en { "Claims" } else { "Klaim" },
         klaims.len(),
+        if en { "Export Markdown" } else { "Ekspor Markdown" },
     );
 
     if !is_klaim {
@@ -1032,5 +1037,114 @@ fn render_unduhan(app: &App, en: bool) -> String {
             esc(d.uri.chars().take(52).collect::<String>().as_str()),
         ));
     }
+    out
+}
+
+fn render_byok(app: &App, en: bool) -> String {
+    let has_key = crate::ai_byok::has_api_key();
+    let prov = app.byok_provider.code();
+    let def_model = app.byok_provider.default_model();
+    let key_badge = if has_key {
+        format!(
+            r#"<span class="badge green">{}</span>"#,
+            if en { "Saved in Windows Credential Manager" } else { "Tersimpan di Windows Credential Manager" }
+        )
+    } else {
+        format!(
+            r#"<span class="badge amber">{}</span>"#,
+            if en { "API key not set" } else { "Kunci API belum diatur" }
+        )
+    };
+    let mut out = format!(
+        r#"<div class="seg">
+  <button onclick="send('tab:ai')">{}</button>
+  <button class="active">BYOK API</button>
+</div>
+<div class="card">
+  <div class="meta">{key_badge}</div>
+  <div class="sec-title">Provider</div>
+  <div class="btn-row">
+    <button class="chip-btn {p_oa}" onclick="send('byok:prov:openai')">OpenAI</button>
+    <button class="chip-btn {p_ds}" onclick="send('byok:prov:deepseek')">DeepSeek</button>
+    <button class="chip-btn {p_or}" onclick="send('byok:prov:openrouter')">OpenRouter</button>
+    <button class="chip-btn {p_gm}" onclick="send('byok:prov:gemini')">Gemini</button>
+  </div>
+  <div class="sec-title">Model</div>
+  <div class="input-row">
+    <input id="byokModel" type="text" value="{model_val}" placeholder="{def_model}" onchange="send('byok:model:'+this.value)">
+  </div>
+  <div class="sec-title">API Key</div>
+  <div class="input-row">
+    <input id="byokKey" type="password" style="width:100%;background:var(--bar);color:var(--text);border:1px solid var(--border-strong);border-radius:8px;padding:7px 10px;font:inherit;font-size:12.5px;outline:none" placeholder="{key_ph}">
+    <button class="btn-sec" style="flex:none" onclick="var el=document.getElementById('byokKey');if(el.value.trim()){{send('byok:save_key:'+el.value);el.value='';}}">{save_lbl}</button>
+  </div>
+  {del_btn}
+</div>"#,
+        if en { "Web AI" } else { "AI Web" },
+        p_oa = if prov == "openai" { "allow" } else { "" },
+        p_ds = if prov == "deepseek" { "allow" } else { "" },
+        p_or = if prov == "openrouter" { "allow" } else { "" },
+        p_gm = if prov == "gemini" { "allow" } else { "" },
+        model_val = esc(&app.byok_model),
+        def_model = esc(def_model),
+        key_ph = if has_key {
+            if en { "Enter new key to replace..." } else { "Masukkan kunci baru untuk ganti..." }
+        } else if en {
+            "Paste API key (stored in Windows Credential Manager)"
+        } else {
+            "Tempel API key (disimpan di Credential Manager)"
+        },
+        save_lbl = if en { "Save" } else { "Simpan" },
+        del_btn = if has_key {
+            format!(
+                r#"<div class="actions"><button class="chip-btn danger" onclick="send('byok:del_key')">{}</button></div>"#,
+                if en { "Delete saved key" } else { "Hapus kunci tersimpan" }
+            )
+        } else {
+            String::new()
+        },
+    );
+
+    // Chat messages
+    if !app.byok_messages.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="sec-title"><span>{}</span><button class="chip-btn" onclick="send('byok:clear')">{}</button></div>"#,
+            if en { "Conversation" } else { "Percakapan" },
+            if en { "Clear" } else { "Bersihkan" }
+        ));
+        for (is_user, text) in &app.byok_messages {
+            let role = if *is_user {
+                if en { "You" } else { "Kamu" }
+            } else {
+                "AI"
+            };
+            let cls = if *is_user { "card" } else { "card current" };
+            out.push_str(&format!(
+                r#"<div class="{cls}">
+  <div class="meta"><span class="badge {bcls}">{role}</span></div>
+  <div style="white-space:pre-wrap;word-break:break-word;user-select:text;font-size:12.5px">{}</div>
+</div>"#,
+                esc(text),
+                bcls = if *is_user { "muted" } else { "ai" },
+            ));
+        }
+    }
+    if app.byok_busy {
+        out.push_str(&format!(
+            r#"<div class="card"><div class="sub">⏳ {}</div></div>"#,
+            if en { "Waiting for API response..." } else { "Menunggu balasan API..." }
+        ));
+    }
+
+    out.push_str(&format!(
+        r#"<textarea id="byokPrompt" placeholder="{}"></textarea>
+<button class="btn-primary" onclick="var p=document.getElementById('byokPrompt').value.trim();if(p)send('byok:send:'+p)">{}</button>
+<div class="btn-row">
+  <button class="btn-sec" onclick="send('byok:send_page:'+document.getElementById('byokPrompt').value)">{}</button>
+</div>"#,
+        if en { "Ask your BYOK AI..." } else { "Tulis pertanyaan ke AI BYOK..." },
+        if en { "Send" } else { "Kirim" },
+        if en { "Send + Active Page Context" } else { "Kirim + Konteks Halaman Aktif" },
+    ));
     out
 }

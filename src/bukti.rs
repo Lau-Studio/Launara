@@ -348,6 +348,51 @@ pub fn decode_script_string(json: &str) -> String {
     out
 }
 
+/// Ekspor seluruh Kapsul Bukti dan Buku Klaim di satu ruang ke format Markdown.
+pub fn export_notes_markdown(ruang_name: &str, kapsuls: &[Kapsul], klaims: &[Klaim]) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("# Catatan Launara — {ruang_name}\n\n"));
+    out.push_str(&format!("## Buku Klaim ({})\n\n", klaims.len()));
+    if klaims.is_empty() {
+        out.push_str("_Belum ada klaim._\n\n");
+    } else {
+        for kl in klaims {
+            let st = claim_status(kl, kapsuls).label(false);
+            out.push_str(&format!("### {} ({st})\n\n", kl.text));
+            for kid in &kl.kapsul_ids {
+                if let Some(k) = kapsuls.iter().find(|k| k.id == *kid) {
+                    out.push_str(&format!("- [{}]({})", k.title, k.url));
+                    if !k.quote.trim().is_empty() {
+                        out.push_str(&format!(" — \"{}\"", k.quote.trim()));
+                    }
+                    out.push('\n');
+                }
+            }
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!("## Kapsul Bukti ({})\n\n", kapsuls.len()));
+    if kapsuls.is_empty() {
+        out.push_str("_Belum ada kapsul._\n");
+    } else {
+        for k in kapsuls {
+            let tag = if k.ai { " [AI]" } else { "" };
+            out.push_str(&format!("### {}{tag}\n", k.title));
+            if !k.url.is_empty() {
+                out.push_str(&format!("- Sumber: <{}>\n", k.url));
+            }
+            if !k.quote.trim().is_empty() {
+                out.push_str(&format!("\n> {}\n", k.quote.trim().replace('\n', "\n> ")));
+            }
+            if k.ai && !k.result.trim().is_empty() {
+                out.push_str(&format!("\n{}\n", k.result.trim()));
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +513,33 @@ mod tests {
             decode_script_string("\"ada \\\"kutip\\\"\""),
             "ada \"kutip\""
         );
+    }
+
+    #[test]
+    fn ekspor_catatan_ke_markdown() {
+        let kapsuls = vec![Kapsul {
+            id: 1,
+            ruang: 1,
+            tab_id: 1,
+            quote: "Kutipan penting".into(),
+            url: "https://example.org/a".into(),
+            title: "Sumber A".into(),
+            unix: 10,
+            ai: false,
+            prompt_title: String::new(),
+            prompt_text: String::new(),
+            result: String::new(),
+        }];
+        let klaims = vec![Klaim {
+            id: 1,
+            ruang: 1,
+            text: "Klaim uji".into(),
+            kapsul_ids: vec![1],
+        }];
+        let md = export_notes_markdown("Riset", &kapsuls, &klaims);
+        assert!(md.contains("# Catatan Launara — Riset"));
+        assert!(md.contains("### Klaim uji (Lemah)"));
+        assert!(md.contains("> Kutipan penting"));
+        assert!(md.contains("<https://example.org/a>"));
     }
 }

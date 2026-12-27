@@ -119,6 +119,10 @@ pub enum Hit {
     FindNext,
     FindClose,
     Suggestion(usize),
+    ImportBookmarksEdgeChrome,
+    ImportBookmarksHtml,
+    ExportMarkdown,
+    OpenPrivateWindow,
 }
 
 /// Geometri chrome untuk lebar jendela dan keadaan saat ini.
@@ -1202,6 +1206,14 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             ));
             y += s(34);
             hits.push((Hit::OpenDataFolder, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::ImportBookmarksEdgeChrome, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::ImportBookmarksHtml, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::ExportMarkdown, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::OpenPrivateWindow, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::SettingsPanel, rect(in_l, y, in_r, y + row_h)));
             y += row_h + s(12);
@@ -2751,6 +2763,7 @@ fn draw_panel(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
         PanelTab::Izin => tr(app, "Izin Situs", "Permissions"),
         PanelTab::Hemat => tr(app, "Mode Hemat & RAM", "Memory & RAM"),
         PanelTab::Unduhan => tr(app, "Unduhan", "Downloads"),
+        PanelTab::Byok => "BYOK AI",
     };
     let title_right = lay
         .panel_ai_send
@@ -3123,6 +3136,42 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 hover,
                 c,
             ),
+            Hit::ImportBookmarksEdgeChrome => setting_row(
+                p,
+                app,
+                r,
+                tr(app, "Import Bookmark Chrome / Edge", "Import Chrome / Edge Bookmarks"),
+                tr(app, "klik untuk impor otomatis", "click to auto-import"),
+                hover,
+                c,
+            ),
+            Hit::ImportBookmarksHtml => setting_row(
+                p,
+                app,
+                r,
+                tr(app, "Import Bookmark HTML", "Import HTML Bookmarks"),
+                tr(app, "pilih berkas bookmarks.html", "choose bookmarks.html file"),
+                hover,
+                c,
+            ),
+            Hit::ExportMarkdown => setting_row(
+                p,
+                app,
+                r,
+                tr(app, "Ekspor Catatan ke Markdown", "Export Notes to Markdown"),
+                tr(app, "Kapsul & Klaim ruang aktif", "Active space Capsules & Claims"),
+                hover,
+                c,
+            ),
+            Hit::OpenPrivateWindow => setting_row(
+                p,
+                app,
+                r,
+                tr(app, "Jendela Privat (InPrivate)", "Private Window (InPrivate)"),
+                "Ctrl+Shift+N",
+                hover,
+                c,
+            ),
             Hit::OpenIzinPanel => {
                 let value = if app.izins.is_empty() {
                     tr(
@@ -3197,14 +3246,23 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 c,
             ),
             Hit::AiByokNote => {
-                let label = rect(r.left + s(10), r.top, r.right - s(10), r.bottom);
-                p.text(
+                let has_key = crate::ai_byok::has_api_key();
+                setting_row(
+                    p,
+                    app,
+                    r,
                     tr(
                         app,
-                        "Kunci API (BYOK) menyusul; fase ini akun layananmu, tanpa langganan AI Launara.",
-                        "API key (BYOK) later; for now your service account, no Launara AI subscription.",
+                        "BYOK API Langsung (Credential Manager)",
+                        "Direct BYOK API (Credential Manager)",
                     ),
-                    &label, c.dim, 12.5, Weight::Normal, Align::Left,
+                    if has_key {
+                        tr(app, "kunci tersimpan · klik untuk buka", "key saved · click to open")
+                    } else {
+                        tr(app, "belum diatur · klik untuk buka", "not set · click to open")
+                    },
+                    hover,
+                    c,
                 );
             }
             Hit::SettingsPanel => {

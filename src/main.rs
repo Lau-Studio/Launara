@@ -7,6 +7,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_byok;
 mod app;
 mod bukti;
 mod hemat;
