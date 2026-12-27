@@ -280,21 +280,26 @@ pub fn panel_tabs_scroll_max(app: &App) -> i32 {
     (total + app.scale(16) - panel_w).max(0)
 }
 
-/// Hitung tata letak. `s` menskalakan piksel logis ke DPI jendela.
+/// Hitung tata letak jendela utama. Saat FullScreen (`zen_mode`), `left_w` selalu 0
+/// sehingga halaman WebView2 tidak pernah bergeser walau sidebar peek melayang di atasnya.
 pub fn layout(app: &App) -> Layout {
+    layout_inner(app, false)
+}
+
+/// Hitung tata letak khusus jendela overlay sidebar peek transparan di mode FullScreen.
+pub fn layout_peek(app: &App) -> Layout {
+    layout_inner(app, true)
+}
+
+fn layout_inner(app: &App, force_peek: bool) -> Layout {
     let s = |v: i32| app.scale(v);
     let full_w = app.client_w.max(s(420));
     let full_h = app.client_h.max(s(260));
 
     // --- Rel ikon paling kiri (46px) + sidebar kiri gaya Linear/Arc (248px) ---
-    // Mode FullScreen (Ctrl+Shift+B) menyembunyikan rel ikon + sidebar + strip atas;
-    // saat kursor diarahkan ke tepi kiri, `zen_peek` memunculkannya sementara.
-    let zen_hidden = app.zen_mode && !app.zen_peek && !app.settings_open && !app.firstrun_open;
+    let zen_hidden = !force_peek && app.zen_mode && !app.settings_open && !app.firstrun_open;
     let rail_w = if zen_hidden { 0 } else { s(RAIL_W) };
-    let side_w = if (app.sidebar_open || (app.zen_mode && app.zen_peek))
-        && !app.settings_open
-        && !zen_hidden
-    {
+    let side_w = if (force_peek || app.sidebar_open) && !app.settings_open && !zen_hidden {
         s(SIDEBAR_W).min((full_w / 3).max(s(210)))
     } else {
         0
@@ -1327,7 +1332,20 @@ fn firstrun_geometry(app: &App, card: RECT) -> Vec<(Hit, RECT)> {
 
 /// Elemen apa di titik (x, y) koordinat klien jendela utama.
 pub fn hit_test(app: &App, x: i32, y: i32) -> Hit {
-    let lay = layout(app);
+    hit_test_inner(app, x, y, false)
+}
+
+/// Elemen apa di titik (x, y) koordinat lokal jendela overlay sidebar peek.
+pub fn peek_hit_test(app: &App, x: i32, y: i32) -> Hit {
+    hit_test_inner(app, x, y, true)
+}
+
+fn hit_test_inner(app: &App, x: i32, y: i32, force_peek: bool) -> Hit {
+    let lay = if force_peek {
+        layout_peek(app)
+    } else {
+        layout(app)
+    };
     for (hit, r) in &lay.firstrun_hits {
         if contains(r, x, y) {
             return *hit;
@@ -2062,11 +2080,24 @@ fn draw_scrollbar(p: &mut Painter, bar: Option<(RECT, RECT)>, hover: bool, c: &C
 
 /// Gambar seluruh chrome jendela utama.
 pub fn draw(p: &mut Painter, app: &App) {
+    draw_inner(p, app, false);
+}
+
+/// Gambar rel ikon + sidebar di jendela overlay peek transparan & blur (FullScreen).
+pub fn draw_peek(p: &mut Painter, app: &App) {
+    draw_inner(p, app, true);
+}
+
+fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     let c: Colors = theme::colors(app.theme);
-    let lay = layout(app);
+    let lay = if force_peek {
+        layout_peek(app)
+    } else {
+        layout(app)
+    };
     let s = |v: i32| app.scale(v);
 
-    p.clear(c.page);
+    p.clear(if force_peek { c.bar } else { c.page });
 
     // --- 1. Rel Ikon Paling Kiri (46px, gaya Linear) ---
     if lay.rail_rect.right > 0 {

@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    COLORREF, GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -58,19 +58,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
     MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
-    SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS,
-    GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
-    HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND,
-    MB_ICONERROR, MB_OK, MF_GRAYED, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, NCCALCSIZE_PARAMS,
-    SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-    WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    SetCursor, SetLayeredWindowAttributes, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CW_USEDEFAULT,
+    EN_KILLFOCUS, EN_SETFOCUS, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW,
+    IDC_HAND, LWA_ALPHA, MB_ICONERROR, MB_OK, MF_GRAYED, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG,
+    NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 const EM_SETSEL: u32 = 0x00B1;
@@ -423,6 +424,11 @@ pub struct App {
     /// Popover sedang tampil; transisi tampil/sembunyi diatur
     /// `sync_popup` dari `layout_children`.
     popup_shown: bool,
+    /// Jendela overlay sidebar peek transparan + DWM Acrylic blur di mode FullScreen
+    /// (melayang di atas halaman WebView2 tanpa menggeser halaman web).
+    peek_hwnd: HWND,
+    peek_shown: bool,
+    edit_in_peek: bool,
     /// EDIT baris tunggal sedang menjadi anak popover (menulis
     /// nama ruang baru di dalam menu Ruang).
     edit_in_popup: bool,
@@ -669,6 +675,37 @@ impl App {
                 );
                 let _ = DwmExtendFrameIntoClientArea(self.popup, &margins);
             }
+            if !self.peek_hwnd.is_invalid() {
+                let _ = DwmSetWindowAttribute(
+                    self.peek_hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    &dark as *const i32 as *const core::ffi::c_void,
+                    4,
+                );
+                let _ = DwmSetWindowAttribute(
+                    self.peek_hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &corner_small as *const i32 as *const core::ffi::c_void,
+                    4,
+                );
+                // DWMWA_SYSTEMBACKDROP_TYPE (38) = DWMSBT_TRANSIENTWINDOW (3 = Acrylic blur) pada Windows 11.
+                let backdrop: i32 = 3;
+                let _ = DwmSetWindowAttribute(
+                    self.peek_hwnd,
+                    windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(38),
+                    &backdrop as *const i32 as *const core::ffi::c_void,
+                    4,
+                );
+                let glass = MARGINS {
+                    cxLeftWidth: -1,
+                    cxRightWidth: -1,
+                    cyTopHeight: -1,
+                    cyBottomHeight: -1,
+                };
+                let _ = DwmExtendFrameIntoClientArea(self.peek_hwnd, &glass);
+                // Transparansi ~40% (alpha 158/255 ≈ 62% solid) agar tembus lihat halaman web di bawahnya.
+                let _ = SetLayeredWindowAttributes(self.peek_hwnd, COLORREF(0), 158, LWA_ALPHA);
+            }
         }
     }
 
@@ -701,6 +738,106 @@ impl App {
                 if self.edit_mode.is_multi() {
                     let _ = InvalidateRect(Some(self.edit_multi), None, true);
                 }
+            }
+        }
+    }
+
+    /// Gambar jendela overlay sidebar peek transparan + blur satu frame Direct2D.
+    fn paint_peek(&mut self) {
+        if !self.peek_shown || self.peek_hwnd.is_invalid() {
+            return;
+        }
+        let lay = ui::layout_peek(self);
+        let pw = lay.left_w.max(1);
+        let ph = self.client_h.max(1);
+        let Some(mut renderer) = self.renderer.take() else {
+            return;
+        };
+        let scale = self.scale_f();
+        let mut recreate = false;
+        if let Some(mut painter) = renderer.begin_slot(self.peek_hwnd, pw, ph, 2, scale) {
+            ui::draw_peek(&mut painter, self);
+            drop(painter);
+            recreate = renderer.end_slot(2);
+        }
+        self.renderer = Some(renderer);
+        if recreate {
+            unsafe {
+                let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
+            }
+        } else if self.edit_in_peek {
+            unsafe {
+                let _ = InvalidateRect(Some(self.edit), None, true);
+            }
+        }
+    }
+
+    /// Sinkronkan jendela overlay sidebar peek transparan + blur di atas WebView2
+    /// tanpa menggeser lebar halaman web sedikit pun.
+    fn sync_peek(&mut self) {
+        if self.peek_hwnd.is_invalid() {
+            return;
+        }
+        let want = self.zen_mode
+            && self.zen_peek
+            && !self.settings_open
+            && !self.firstrun_open
+            && !self.is_fullscreen();
+        if want {
+            let lay = ui::layout_peek(self);
+            let pw = lay.left_w.max(self.scale(46));
+            let ph = self.client_h.max(1);
+            let mut origin = POINT { x: 0, y: 0 };
+            unsafe {
+                let _ = ClientToScreen(self.hwnd, &mut origin);
+                let _ = SetWindowPos(
+                    self.peek_hwnd,
+                    None,
+                    origin.x,
+                    origin.y,
+                    pw,
+                    ph,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                if !self.peek_shown {
+                    let _ = ShowWindow(
+                        self.peek_hwnd,
+                        windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(4),
+                    );
+                    self.peek_shown = true;
+                }
+                if !self.edit_in_peek && !self.edit_in_popup && self.edit_mode == EditMode::Address {
+                    let _ = SetParent(self.edit, Some(self.peek_hwnd));
+                    self.edit_in_peek = true;
+                }
+                if self.edit_in_peek {
+                    let s = |v: i32| self.scale(v);
+                    let edit_h = s(20);
+                    let edit_y = lay.address.top
+                        + ((lay.address.bottom - lay.address.top - edit_h) / 2).max(s(2));
+                    let _ = MoveWindow(
+                        self.edit,
+                        lay.address.left + s(34),
+                        edit_y,
+                        (lay.address.right - lay.address.left - s(72)).max(s(40)),
+                        edit_h,
+                        true,
+                    );
+                    let _ = ShowWindow(self.edit, SW_SHOW);
+                }
+                let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
+            }
+        } else if self.peek_shown {
+            unsafe {
+                let _ = ShowWindow(self.peek_hwnd, SW_HIDE);
+            }
+            self.peek_shown = false;
+            if self.edit_in_peek {
+                unsafe {
+                    let _ = SetParent(self.edit, Some(self.hwnd));
+                }
+                self.edit_in_peek = false;
+                self.layout_children();
             }
         }
     }
@@ -1414,6 +1551,9 @@ return window.__lnrFindIdx+"/"+count;
             if self.popup_shown {
                 let _ = InvalidateRect(Some(self.popup), None, false);
             }
+            if self.peek_shown {
+                let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
+            }
         }
     }
 
@@ -1438,6 +1578,9 @@ return window.__lnrFindIdx+"/"+count;
             let _ = InvalidateRect(Some(self.hwnd), Some(&left), false);
             if let Some(fb) = lay.find_bar {
                 let _ = InvalidateRect(Some(self.hwnd), Some(&fb), false);
+            }
+            if self.peek_shown {
+                let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
             }
         }
     }
@@ -3626,6 +3769,7 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         self.sync_popup();
+        self.sync_peek();
         let lay = ui::layout(self);
         let s = |v: i32| self.scale(v);
         // Kontrol EDIT baris tunggal berpindah mengikuti mode:
@@ -3669,31 +3813,34 @@ return window.__lnrFindIdx+"/"+count;
         } else {
             s(12)
         };
-        let edit_h = s(20);
-        let edit_y = edit_rect.top + ((edit_rect.bottom - edit_rect.top - edit_h) / 2).max(s(2));
+        if !self.edit_in_peek {
+            let edit_h = s(20);
+            let edit_y = edit_rect.top + ((edit_rect.bottom - edit_rect.top - edit_h) / 2).max(s(2));
+            unsafe {
+                let _ = MoveWindow(
+                    self.edit,
+                    edit_rect.left + inset,
+                    edit_y,
+                    (edit_rect.right - edit_rect.left - inset - right_inset).max(s(40)),
+                    edit_h,
+                    true,
+                );
+                let hide_single_edit = self.edit_mode.is_multi()
+                    || (self.zen_mode
+                        && !self.settings_open
+                        && !self.firstrun_open
+                        && self.edit_mode == EditMode::Address);
+                let _ = ShowWindow(
+                    self.edit,
+                    if hide_single_edit {
+                        windows::Win32::UI::WindowsAndMessaging::SW_HIDE
+                    } else {
+                        windows::Win32::UI::WindowsAndMessaging::SW_SHOW
+                    },
+                );
+            }
+        }
         unsafe {
-            let _ = MoveWindow(
-                self.edit,
-                edit_rect.left + inset,
-                edit_y,
-                (edit_rect.right - edit_rect.left - inset - right_inset).max(s(40)),
-                edit_h,
-                true,
-            );
-            let hide_single_edit = self.edit_mode.is_multi()
-                || (self.zen_mode
-                    && !self.zen_peek
-                    && !self.settings_open
-                    && !self.firstrun_open
-                    && self.edit_mode == EditMode::Address);
-            let _ = ShowWindow(
-                self.edit,
-                if hide_single_edit {
-                    windows::Win32::UI::WindowsAndMessaging::SW_HIDE
-                } else {
-                    windows::Win32::UI::WindowsAndMessaging::SW_SHOW
-                },
-            );
             // EDIT multiline hanya tampil di area panel saat
             // menyunting isi prompt / hasil AI / lihat versi.
             match lay.multi_rect {
@@ -3972,7 +4119,8 @@ return window.__lnrFindIdx+"/"+count;
         }
         let mut pt = POINT::default();
         unsafe {
-            if GetForegroundWindow() != self.hwnd {
+            let fg = GetForegroundWindow();
+            if fg != self.hwnd && fg != self.peek_hwnd && fg != self.popup {
                 self.zen_edge_ticks = 0;
                 return;
             }
@@ -3992,8 +4140,7 @@ return window.__lnrFindIdx+"/"+count;
                     self.zen_peek = true;
                     self.zen_edge_ticks = 0;
                     self.zen_leave_ticks = 0;
-                    self.layout_children();
-                    self.invalidate();
+                    self.sync_peek();
                 }
             } else {
                 self.zen_edge_ticks = 0;
@@ -4003,15 +4150,14 @@ return window.__lnrFindIdx+"/"+count;
                 || self.ruang_menu_open
                 || !self.suggestions.is_empty()
                 || self.edit_mode != EditMode::Address;
-            let lay = ui::layout(self);
+            let lay = ui::layout_peek(self);
             if !busy && pt.x > lay.left_w + self.scale(16) {
                 self.zen_leave_ticks = self.zen_leave_ticks.saturating_add(1);
                 if self.zen_leave_ticks >= 4 {
                     self.zen_peek = false;
                     self.zen_leave_ticks = 0;
                     self.hide_tooltip();
-                    self.layout_children();
-                    self.invalidate();
+                    self.sync_peek();
                 }
             } else {
                 self.zen_leave_ticks = 0;
@@ -6106,6 +6252,152 @@ extern "system" fn multi_edit_proc(
     }
 }
 
+/// Wndproc jendela overlay sidebar peek transparan + DWM Acrylic blur (mode FullScreen).
+/// Melayang di atas halaman WebView2 tanpa menggeser lebar halaman web.
+extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        let Some(app_ptr) = app_from_hwnd(hwnd) else {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        };
+        let app = &mut *app_ptr;
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let _hdc = BeginPaint(hwnd, &mut ps);
+                app.paint_peek();
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            WM_CTLCOLOREDIT => {
+                let c = theme::colors(app.theme);
+                let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
+                SetTextColor(hdc, colorref(c.text));
+                SetBkColor(hdc, colorref(c.field));
+                SetBkMode(hdc, OPAQUE);
+                LRESULT(app.edit_brush.0 as isize)
+            }
+            WM_COMMAND => {
+                let notify = ((wparam.0 >> 16) & 0xffff) as u32;
+                if lparam.0 == app.edit.0 as isize {
+                    if notify == EN_SETFOCUS {
+                        app.address_focused = true;
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    } else if notify == EN_KILLFOCUS {
+                        app.address_focused = false;
+                        let fg = GetFocus();
+                        if fg != app.popup {
+                            app.close_suggestions();
+                        }
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    } else if notify == EN_CHANGE && !app.suppress_edit_change.get() {
+                        if app.edit_mode == EditMode::Address {
+                            app.update_suggestions();
+                        }
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                app.hide_tooltip();
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let hit = ui::peek_hit_test(app, x, y);
+                app.pressed = hit;
+                if let Hit::Tab(i) = hit {
+                    app.tab_drag = Some((i, y, false));
+                }
+                app.on_click(hit);
+                app.invalidate();
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                app.pressed = Hit::None;
+                app.tab_drag = None;
+                app.invalidate();
+                LRESULT(0)
+            }
+            WM_MBUTTONDOWN => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                match ui::peek_hit_test(app, x, y) {
+                    Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => app.close_tab(i),
+                    _ => {}
+                }
+                LRESULT(0)
+            }
+            WM_RBUTTONDOWN => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                if let Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) =
+                    ui::peek_hit_test(app, x, y)
+                {
+                    app.show_tab_context_menu(i, x, y);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                if let Some((drag_idx, start_y, mut dragging)) = app.tab_drag {
+                    if !dragging && (y - start_y).abs() >= app.scale(5) {
+                        dragging = true;
+                        app.tab_drag = Some((drag_idx, start_y, true));
+                    }
+                    if dragging {
+                        let lay = ui::layout_peek(app);
+                        if let Some((target_idx, _)) = lay
+                            .tabs
+                            .iter()
+                            .find(|(_, r)| y >= r.top && y < r.bottom)
+                            .copied()
+                        {
+                            if target_idx != drag_idx && app.reorder_tab(drag_idx, target_idx) {
+                                app.tab_drag = Some((target_idx, y, true));
+                                let _ = InvalidateRect(Some(hwnd), None, false);
+                            }
+                        }
+                        return LRESULT(0);
+                    }
+                }
+                let hit = ui::peek_hit_test(app, x, y);
+                if hit != app.hover {
+                    app.hover = hit;
+                    app.hide_tooltip();
+                    if ui::tooltip_text(app, hit).is_some() {
+                        let _ = SetTimer(Some(app.hwnd), TOOLTIP_TIMER_ID, 450, None);
+                    }
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xffff) as i16 as i32;
+                let lay = ui::layout_peek(app);
+                if lay.sidebar_scroll_max > 0 {
+                    app.sidebar_scroll =
+                        (app.sidebar_scroll - delta / 2).clamp(0, lay.sidebar_scroll_max);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_SETCURSOR => {
+                let cur = if app.hover == Hit::None {
+                    IDC_ARROW
+                } else {
+                    IDC_HAND
+                };
+                if let Ok(c) = LoadCursorW(None, cur) {
+                    SetCursor(Some(c));
+                    return LRESULT(1);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
 /// Wndproc popover menu Ruang: jendela popup sendiri supaya
 /// tidak tertutup HWND WebView2 (airspace). Tutup saat klik di
 /// luar (kehilangan aktivasi) atau Esc.
@@ -6856,6 +7148,15 @@ pub fn run() -> Result<(), String> {
             ..Default::default()
         };
         RegisterClassW(&oauth_class);
+        // Kelas jendela overlay sidebar peek transparan + blur (mode FullScreen).
+        let peek_class = WNDCLASSW {
+            lpfnWndProc: Some(peek_proc),
+            hInstance: instance,
+            lpszClassName: w!("LaunaraPeekWindow"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&peek_class);
 
         let is_private = std::env::args().any(|a| a == "--private");
         let hwnd = CreateWindowExW(
@@ -6889,6 +7190,22 @@ pub fn run() -> Result<(), String> {
             0,
             340,
             120,
+            Some(hwnd),
+            None,
+            Some(instance),
+            None,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+
+        let peek_hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            w!("LaunaraPeekWindow"),
+            PCWSTR::null(),
+            WS_POPUP | WS_CLIPCHILDREN,
+            0,
+            0,
+            294,
+            600,
             Some(hwnd),
             None,
             Some(instance),
@@ -7002,6 +7319,9 @@ pub fn run() -> Result<(), String> {
             hwnd,
             popup,
             popup_shown: false,
+            peek_hwnd,
+            peek_shown: false,
+            edit_in_peek: false,
             edit_in_popup: false,
             last_popup_deactivate: None,
             renderer: Renderer::new(),
@@ -7121,6 +7441,7 @@ pub fn run() -> Result<(), String> {
         let app_ptr = Box::into_raw(app);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app_ptr as isize);
         SetWindowLongPtrW(popup, GWLP_USERDATA, app_ptr as isize);
+        SetWindowLongPtrW(peek_hwnd, GWLP_USERDATA, app_ptr as isize);
         let app = &mut *app_ptr;
         // Frameless mulai berlaku: paksa hitung ulang frame
         // (WM_NCCALCSIZE) lalu baca ukuran klien sebenarnya.

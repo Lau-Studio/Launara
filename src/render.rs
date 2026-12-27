@@ -183,16 +183,17 @@ pub struct Renderer {
     /// Geometri ikon per (ikon, ukuran piksel). Geometri milik
     /// factory, tetap sah sesudah target dibuat ulang.
     icons: HashMap<(Icon, i32), ID2D1PathGeometry>,
-    /// Brush solid per (popover?, warna, alpha x255). Brush milik
+    /// Brush solid per (slot target, warna, alpha x255). Brush milik
     /// target; dibersihkan setiap target dibuat ulang.
-    brushes: HashMap<(bool, u32, u8), ID2D1SolidColorBrush>,
+    brushes: HashMap<(u8, u32, u8), ID2D1SolidColorBrush>,
     /// WIC factory untuk decode favicon PNG ke ID2D1Bitmap.
     wic: Option<IWICImagingFactory>,
-    /// Cache bitmap favicon per (popover?, host). Milik target;
+    /// Cache bitmap favicon per (slot target, host). Milik target;
     /// dibersihkan saat target dibuat ulang.
-    favicons: HashMap<(bool, String), ID2D1Bitmap>,
+    favicons: HashMap<(u8, String), ID2D1Bitmap>,
     main: Option<Target>,
     popup: Option<Target>,
+    peek: Option<Target>,
     /// True bila target terakhir dibuat dengan jalur software.
     pub software: bool,
 }
@@ -234,6 +235,7 @@ impl Renderer {
                 favicons: HashMap::new(),
                 main: None,
                 popup: None,
+                peek: None,
                 software: false,
             })
         }
@@ -258,30 +260,41 @@ impl Renderer {
         popup: bool,
         scale: f32,
     ) -> Option<Painter<'_>> {
+        self.begin_slot(hwnd, w, h, if popup { 1 } else { 0 }, scale)
+    }
+
+    /// Mulai frame Direct2D untuk slot target (`0` = main, `1` = popup, `2` = peek overlay).
+    pub fn begin_slot(
+        &mut self,
+        hwnd: HWND,
+        w: i32,
+        h: i32,
+        slot_id: u8,
+        scale: f32,
+    ) -> Option<Painter<'_>> {
         let w = w.max(1) as u32;
         let h = h.max(1) as u32;
-        let need = if popup {
-            self.popup.is_none()
-        } else {
-            self.main.is_none()
+        let need = match slot_id {
+            1 => self.popup.is_none(),
+            2 => self.peek.is_none(),
+            _ => self.main.is_none(),
         };
         if need {
             let made = self.create_target(hwnd, w, h);
             if made.is_some() {
-                // Brush & bitmap lama milik target sebelumnya tidak sah lagi.
-                self.brushes.retain(|(p, _, _), _| *p != popup);
-                self.favicons.retain(|(p, _), _| *p != popup);
+                self.brushes.retain(|(p, _, _), _| *p != slot_id);
+                self.favicons.retain(|(p, _), _| *p != slot_id);
             }
-            if popup {
-                self.popup = made;
-            } else {
-                self.main = made;
+            match slot_id {
+                1 => self.popup = made,
+                2 => self.peek = made,
+                _ => self.main = made,
             }
         }
-        let slot = if popup {
-            &mut self.popup
-        } else {
-            &mut self.main
+        let slot = match slot_id {
+            1 => &mut self.popup,
+            2 => &mut self.peek,
+            _ => &mut self.main,
         };
         let target = slot.as_mut()?;
         if target.w != w || target.h != h {
@@ -291,8 +304,6 @@ impl Renderer {
             };
             unsafe {
                 if target.rt.Resize(&size).is_err() {
-                    // Ukuran gagal diterapkan: buang target, frame
-                    // berikutnya membuat ulang dari nol.
                     *slot = None;
                     return None;
                 }
@@ -309,19 +320,20 @@ impl Renderer {
         Some(Painter {
             r: self,
             rt,
-            popup,
+            popup: slot_id,
             scale,
         })
     }
 
-    /// Akhiri frame. True bila target harus dibuat ulang (device
-    /// loss): target dibuang di sini, pemanggil menginvalidate
-    /// supaya frame berikutnya menggambar ulang.
     pub fn end(&mut self, popup: bool) -> bool {
-        let slot = if popup {
-            &mut self.popup
-        } else {
-            &mut self.main
+        self.end_slot(if popup { 1 } else { 0 })
+    }
+
+    pub fn end_slot(&mut self, slot_id: u8) -> bool {
+        let slot = match slot_id {
+            1 => &mut self.popup,
+            2 => &mut self.peek,
+            _ => &mut self.main,
         };
         let Some(target) = slot.as_ref() else {
             return false;
@@ -332,8 +344,8 @@ impl Renderer {
             Err(e) => {
                 if e.code().0 == D2DERR_RECREATE_TARGET {
                     *slot = None;
-                    self.brushes.retain(|(p, _, _), _| *p != popup);
-                    self.favicons.retain(|(p, _), _| *p != popup);
+                    self.brushes.retain(|(p, _, _), _| *p != slot_id);
+                    self.favicons.retain(|(p, _), _| *p != slot_id);
                 }
                 true
             }
@@ -378,7 +390,7 @@ impl Renderer {
     fn brush(
         &mut self,
         rt: &ID2D1HwndRenderTarget,
-        popup: bool,
+        popup: u8,
         c: u32,
         alpha: f32,
     ) -> Option<ID2D1SolidColorBrush> {
@@ -486,7 +498,7 @@ fn pick_family(dwrite: &IDWriteFactory) -> String {
 pub struct Painter<'a> {
     r: &'a mut Renderer,
     rt: ID2D1HwndRenderTarget,
-    popup: bool,
+    popup: u8,
     scale: f32,
 }
 
