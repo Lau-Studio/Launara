@@ -6,29 +6,59 @@
 //! Itu membuat alur pembuatan tab sinkron dan sederhana; pemanggil
 //! (app.rs) menjaga agar tidak terjadi reentransi saat memompa.
 
-use windows::core::{w, Error as WinError, PWSTR};
+use windows::core::{w, Error as WinError, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_LMENU};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2Environment, ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Deferral,
-    ICoreWebView2Environment, ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_19,
-    ICoreWebView2_2, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    CreateCoreWebView2Environment, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
+    ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment,
+    ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2_2,
+    ICoreWebView2_3, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
 use webview2_com::{
-    CoTaskMemPWSTR, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    ExecuteScriptCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
+    AcceleratorKeyPressedEventHandler, CoTaskMemPWSTR,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
+    GetFaviconCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, SourceChangedEventHandler, TrySuspendCompletedHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 
 /// Pesan kustom saat panel samping HTML/CSS mengirim aksi via postMessage.
 pub const WM_PANEL_MSG: u32 = WM_APP + 10;
+/// Pesan kustom saat pintasan keyboard browser ditekan di dalam WebView2.
+/// `wparam` = virtual key code, `lparam` = bitmask ACCEL_*.
+pub const WM_ACCELERATOR: u32 = WM_APP + 11;
+pub const ACCEL_CTRL: isize = 1;
+pub const ACCEL_SHIFT: isize = 2;
+pub const ACCEL_ALT: isize = 4;
+
+/// Pintasan tingkat browser yang tetap aktif walau fokus di dalam WebView2.
+/// Sengaja tidak mencegat Ctrl+C/V/X/A/Z/F atau tombol ketik halaman.
+pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
+    if !ctrl && !alt && vk == 0x75 {
+        // F6: fokus chrome
+        return true;
+    }
+    if ctrl && !alt {
+        return match vk {
+            0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x4A | 0xBC => true, // T, W, L, R, D, J, ','
+            0x4B | 0x41 if shift => true,                           // Ctrl+Shift+K, Ctrl+Shift+A
+            _ => false,
+        };
+    }
+    if alt && !ctrl {
+        return vk == 0x25 || vk == 0x27; // Alt+Left, Alt+Right
+    }
+    false
+}
 
 static PANEL_MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -60,6 +90,116 @@ pub const EVENT_SCRIPT: isize = 7;
 /// ditahan dengan deferral sampai pengguna memutuskan di panel
 /// Izin. Antre di `take_permission_requests`.
 pub const EVENT_PERMISSION: isize = 8;
+/// Favicon PNG asli situs siap diambil lewat `take_favicons`.
+pub const EVENT_FAVICON: isize = 9;
+
+/// Antrean favicon PNG: (id tab, byte PNG).
+static FAVICONS: std::sync::Mutex<Vec<(usize, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn take_favicons() -> Vec<(usize, Vec<u8>)> {
+    match FAVICONS.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn attach_accelerator_handler(
+    controller: &ICoreWebView2Controller,
+    parent: HWND,
+) -> Result<i64, String> {
+    let mut token = 0i64;
+    unsafe {
+        controller
+            .add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let mut kind = COREWEBVIEW2_KEY_EVENT_KIND(0);
+                    if args.KeyEventKind(&mut kind).is_err() {
+                        return Ok(());
+                    }
+                    if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                        && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                    {
+                        return Ok(());
+                    }
+                    let mut vk = 0u32;
+                    if args.VirtualKey(&mut vk).is_err() {
+                        return Ok(());
+                    }
+                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                    let shift = GetKeyState(0x10) < 0;
+                    let alt = GetKeyState(VK_LMENU.0 as i32) < 0;
+                    if is_browser_accelerator(ctrl, shift, alt, vk as u16) {
+                        let _ = args.SetHandled(true);
+                        let mods = if ctrl { ACCEL_CTRL } else { 0 }
+                            | if shift { ACCEL_SHIFT } else { 0 }
+                            | if alt { ACCEL_ALT } else { 0 };
+                        let _ = PostMessageW(
+                            Some(parent),
+                            WM_ACCELERATOR,
+                            WPARAM(vk as usize),
+                            LPARAM(mods),
+                        );
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    Ok(token)
+}
+
+fn request_favicon_png(wv15: &ICoreWebView2_15, parent: HWND, tab_id: usize) {
+    let handler = GetFaviconCompletedHandler::create(Box::new(move |error_code, stream| {
+        if error_code.is_err() {
+            return Ok(());
+        }
+        let Some(stream) = stream else {
+            return Ok(());
+        };
+        const MAX_FAVICON_BYTES: usize = 256 * 1024;
+        let mut data = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let mut read = 0u32;
+            let hr = unsafe {
+                stream.Read(
+                    buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    buf.len() as u32,
+                    Some(&mut read),
+                )
+            };
+            if hr.is_err() || read == 0 {
+                break;
+            }
+            let take = (read as usize).min(MAX_FAVICON_BYTES.saturating_sub(data.len()));
+            data.extend_from_slice(&buf[..take]);
+            if data.len() >= MAX_FAVICON_BYTES || (read as usize) < buf.len() {
+                break;
+            }
+        }
+        if !data.is_empty() {
+            if let Ok(mut q) = FAVICONS.lock() {
+                q.push((tab_id, data));
+            }
+            let _ = unsafe {
+                PostMessageW(
+                    Some(parent),
+                    WM_TAB_EVENT,
+                    WPARAM(tab_id),
+                    LPARAM(EVENT_FAVICON),
+                )
+            };
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = wv15.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &handler);
+    }
+}
 
 /// Tujuan hasil ExecuteScript.
 pub const SCRIPT_KAPSUL: usize = 1;
@@ -196,15 +336,36 @@ pub struct TabView {
     token_new_window: i64,
     token_permission: i64,
     token_web_resource: i64,
+    token_accel: i64,
+    token_favicon: Option<i64>,
 }
 
 /// Buat environment WebView2 bersama untuk semua tab.
+/// Bila `user_data_folder` diberikan (mis. `%APPDATA%\Launara\WebView2`),
+/// profil WebView2 disimpan di sana alih-alih di samping `launara.exe`.
 /// Gagal bila WebView2 Runtime tidak terpasang di mesin pengguna.
-pub fn create_environment() -> Result<ICoreWebView2Environment, String> {
+pub fn create_environment(
+    user_data_folder: Option<&std::path::Path>,
+) -> Result<ICoreWebView2Environment, String> {
+    let udf = user_data_folder.and_then(|dir| {
+        let _ = std::fs::create_dir_all(dir);
+        dir.to_str().map(|s| s.to_string())
+    });
     let (tx, rx) = std::sync::mpsc::channel();
     CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
-        Box::new(|handler| unsafe {
-            CreateCoreWebView2Environment(&handler).map_err(webview2_com::Error::WindowsError)
+        Box::new(move |handler| unsafe {
+            if let Some(dir) = udf.as_deref() {
+                let wide = CoTaskMemPWSTR::from(dir);
+                CreateCoreWebView2EnvironmentWithOptions(
+                    PCWSTR::null(),
+                    *wide.as_ref().as_pcwstr(),
+                    None,
+                    &handler,
+                )
+                .map_err(webview2_com::Error::WindowsError)
+            } else {
+                CreateCoreWebView2Environment(&handler).map_err(webview2_com::Error::WindowsError)
+            }
         }),
         Box::new(move |error_code, environment| {
             error_code?;
@@ -446,6 +607,31 @@ pub fn create_tab_view(
         );
     }
 
+    let token_accel = attach_accelerator_handler(&controller, parent)?;
+    let mut token_favicon = None;
+    {
+        use windows::core::Interface;
+        if let Ok(wv15) = webview.cast::<ICoreWebView2_15>() {
+            let mut tok = 0i64;
+            let res = unsafe {
+                wv15.add_FaviconChanged(
+                    &FaviconChangedEventHandler::create(Box::new(move |sender, _| {
+                        if let Some(wv) = sender {
+                            if let Ok(wv15) = wv.cast::<ICoreWebView2_15>() {
+                                request_favicon_png(&wv15, parent, tab_id);
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut tok,
+                )
+            };
+            if res.is_ok() {
+                token_favicon = Some(tok);
+            }
+        }
+    }
+
     let view = TabView {
         controller,
         webview,
@@ -455,6 +641,8 @@ pub fn create_tab_view(
         token_new_window,
         token_permission,
         token_web_resource,
+        token_accel,
+        token_favicon,
     };
     view.navigate(url);
     Ok(view)
@@ -629,6 +817,14 @@ impl TabView {
         }
     }
 
+    /// Minta favicon PNG situs saat ini dari WebView2 secara asinkron.
+    pub fn fetch_favicon(&self, parent: HWND, tab_id: usize) {
+        use windows::core::Interface;
+        if let Ok(wv15) = self.webview.cast::<ICoreWebView2_15>() {
+            request_favicon_png(&wv15, parent, tab_id);
+        }
+    }
+
     /// Lepas event dan tutup controller. Dipanggil saat tab ditutup
     /// atau tab di-discard Mode Hemat (view menjadi None).
     pub fn close(self) {
@@ -645,6 +841,15 @@ impl TabView {
             let _ = self
                 .webview
                 .remove_WebResourceRequested(self.token_web_resource);
+            if let Some(tok) = self.token_favicon {
+                use windows::core::Interface;
+                if let Ok(wv15) = self.webview.cast::<ICoreWebView2_15>() {
+                    let _ = wv15.remove_FaviconChanged(tok);
+                }
+            }
+            let _ = self
+                .controller
+                .remove_AcceleratorKeyPressed(self.token_accel);
             let _ = self.controller.Close();
         }
     }
@@ -656,6 +861,7 @@ pub struct PanelView {
     controller: ICoreWebView2Controller,
     webview: ICoreWebView2,
     token_msg: i64,
+    token_accel: i64,
 }
 
 pub fn create_panel_view(
@@ -713,10 +919,12 @@ pub fn create_panel_view(
             )
             .map_err(|e| format!("{e:?}"))?;
     }
+    let token_accel = attach_accelerator_handler(&controller, parent)?;
     Ok(PanelView {
         controller,
         webview,
         token_msg,
+        token_accel,
     })
 }
 
@@ -743,6 +951,9 @@ impl PanelView {
     pub fn close(self) {
         unsafe {
             let _ = self.webview.remove_WebMessageReceived(self.token_msg);
+            let _ = self
+                .controller
+                .remove_AcceleratorKeyPressed(self.token_accel);
             let _ = self.controller.Close();
         }
     }
@@ -751,4 +962,26 @@ impl PanelView {
 /// Pesan ramah bila WebView2 Runtime tidak ada.
 pub fn runtime_missing_message() -> &'static str {
     "WebView2 Runtime tidak ditemukan. Pasang Microsoft Edge WebView2 Runtime, lalu jalankan Launara lagi."
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_browser_accelerator;
+
+    #[test]
+    fn browser_accelerator_filter() {
+        assert!(is_browser_accelerator(true, false, false, 0x54)); // Ctrl+T
+        assert!(is_browser_accelerator(true, false, false, 0x57)); // Ctrl+W
+        assert!(is_browser_accelerator(true, false, false, 0x4C)); // Ctrl+L
+        assert!(is_browser_accelerator(true, false, false, 0x52)); // Ctrl+R
+        assert!(is_browser_accelerator(true, true, false, 0x4B)); // Ctrl+Shift+K
+        assert!(is_browser_accelerator(true, true, false, 0x41)); // Ctrl+Shift+A
+        assert!(is_browser_accelerator(false, false, true, 0x25)); // Alt+Left
+        assert!(is_browser_accelerator(false, false, false, 0x75)); // F6
+        // Tombol milik halaman tidak boleh dicegat
+        assert!(!is_browser_accelerator(true, false, false, 0x43)); // Ctrl+C
+        assert!(!is_browser_accelerator(true, false, false, 0x56)); // Ctrl+V
+        assert!(!is_browser_accelerator(true, false, false, 0x41)); // Ctrl+A
+        assert!(!is_browser_accelerator(false, false, false, 0x41)); // 'a'
+    }
 }

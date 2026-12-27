@@ -17,6 +17,7 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_DirectWrite",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Imaging",
     # Dxgi_Common: tipe DXGI_FORMAT di D2D1_PIXEL_FORMAT.
     "Win32_Graphics_Dxgi_Common",
     # UI_Controls: tipe MARGINS untuk DwmExtendFrameIntoClientArea.

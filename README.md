@@ -8,7 +8,7 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
 
 ## Status Terkini (v0.7)
 
-- **Build & Tes:** `44/44 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
+- **Build & Tes:** `46/46 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
 - **Identitas & Logo:** Ejaan resmi **Launara**, simbol **AL3 · Roda Orbit** solid tanpa gradien/glow (panduan lengkap di [`assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md`](assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md)).
 - **Bawaan Instalasi Segar:** Kosong — tidak ada ruang contoh, bookmark bawaan, kapsul contoh, atau prompt contoh. Ruang awal hanya satu: **Pribadi**.
 
@@ -21,6 +21,8 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
 - **Icon rail 46 px** di sisi kiri + **sidebar kiri *collapsible* 248 px** untuk navigasi tab, ruang, bookmark, dan kontrol cepat.
 - Chrome digambar dengan **Direct2D + DirectWrite** (fallback *software* otomatis + *recreate target* saat *device loss*), dipadukan dengan kontrol `EDIT` native untuk address bar agar caret, seleksi, dan IME Windows tetap akurat.
 - **8 tema resmi Launara:** Monokrom, Gameboy, Piksel Biru, Sakura, Kaset, Batu Bata, Giok, dan Sepia.
+- **Favicon situs asli:** Mengambil favicon PNG langsung dari WebView2 (`ICoreWebView2_15::GetFavicon`) dan merendernya via WIC + Direct2D di daftar tab & bookmark (jatuh ke inisial huruf bila belum tersedia).
+- **Pintasan keyboard dari dalam halaman:** Event `AcceleratorKeyPressed` WebView2 meneruskan `Ctrl+T/W/L/R/D/J/,`, `Ctrl+Shift+K/A`, `Alt+←/→`, dan `F6` meski fokus berada di dalam halaman web.
 
 ### 2. Ruang Launara (F7)
 - Setiap ruang memiliki daftar tab, jejak, catatan, pantauan, dan kotak prompt terpisah.
@@ -50,7 +52,7 @@ Panel samping dirender via HTML/CSS di WebView2 (`src/panel_ui.rs`) yang otomati
 
 ### 6. Full-Page Settings
 - Halaman Pengaturan layar penuh yang bersih mencakup: **Tampilan**, **Awal & Pencarian**, **Mode Hemat & RAM**, **Privasi & Izin**, **AI**, dan **Data & Tentang**.
-- Seluruh konfigurasi disimpan lokal di `%APPDATA%\Launara\config.txt` dan data sesi di `%APPDATA%\Launara\data.txt` (tulis atomik).
+- Seluruh konfigurasi disimpan lokal di `%APPDATA%\Launara\config.txt`, data sesi di `%APPDATA%\Launara\data.txt` (tulis atomik), dan profil/cache WebView2 di `%APPDATA%\Launara\WebView2\`.
 
 ---
 
@@ -66,7 +68,7 @@ Panel samping dirender via HTML/CSS di WebView2 (`src/panel_ui.rs`) yang otomati
 
 ### Perintah Build & Tes
 ```powershell
-# Jalankan seluruh unit test (44/44)
+# Jalankan seluruh unit test (46/46)
 cargo test
 
 # Build rilis

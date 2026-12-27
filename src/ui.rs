@@ -1979,15 +1979,23 @@ pub fn draw(p: &mut Painter, app: &App) {
                     p.round_fill_alpha(r, 6.0, c.hover, 0.55);
                 }
                 let fav = rect(r.left + s(6), r.top + s(5), r.left + s(22), r.top + s(21));
-                p.round_fill(&fav, 4.0, c.field);
-                p.text(
-                    &host_initial(&b.url),
-                    &fav,
-                    c.accent,
-                    10.5,
-                    Weight::SemiBold,
-                    Align::Center,
-                );
+                let b_host = crate::app::favicon_host_key(&b.url);
+                let drew_fav = app
+                    .favicons
+                    .get(&b_host)
+                    .map(|png| p.favicon(&b_host, png, &fav, 1.0))
+                    .unwrap_or(false);
+                if !drew_fav {
+                    p.round_fill(&fav, 4.0, c.field);
+                    p.text(
+                        &host_initial(&b.url),
+                        &fav,
+                        c.accent,
+                        10.5,
+                        Weight::SemiBold,
+                        Align::Center,
+                    );
+                }
                 let label = rect(
                     fav.right + s(7),
                     r.top,
@@ -2044,20 +2052,39 @@ pub fn draw(p: &mut Painter, app: &App) {
                 p.round_fill_alpha(r, 7.0, c.hover, 0.45);
             }
             let fav = rect(r.left + s(9), r.top + s(6), r.left + s(27), r.top + s(24));
-            p.round_fill(&fav, 5.0, if active { c.deep } else { c.hover });
-            let fav_color = if tab.state == TabState::Awake {
-                c.text
+            let t_host = crate::app::favicon_host_key(&tab.url);
+            let fav_alpha = if tab.state == TabState::Awake {
+                1.0
             } else {
-                theme::lerp(c.dim, c.bar, 0.35)
+                0.55
             };
-            p.text(
-                &host_initial(&tab.url),
-                &fav,
-                fav_color,
-                11.0,
-                Weight::SemiBold,
-                Align::Center,
+            let fav_img = rect(
+                fav.left + s(1),
+                fav.top + s(1),
+                fav.right - s(1),
+                fav.bottom - s(1),
             );
+            let drew_fav = app
+                .favicons
+                .get(&t_host)
+                .map(|png| p.favicon(&t_host, png, &fav_img, fav_alpha))
+                .unwrap_or(false);
+            if !drew_fav {
+                p.round_fill(&fav, 5.0, if active { c.deep } else { c.hover });
+                let fav_color = if tab.state == TabState::Awake {
+                    c.text
+                } else {
+                    theme::lerp(c.dim, c.bar, 0.35)
+                };
+                p.text(
+                    &host_initial(&tab.url),
+                    &fav,
+                    fav_color,
+                    11.0,
+                    Weight::SemiBold,
+                    Align::Center,
+                );
+            }
             let title_color = if active {
                 c.text
             } else {

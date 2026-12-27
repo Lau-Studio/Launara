@@ -33,9 +33,10 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1GeometrySink, ID2D1HwndRenderTarget, ID2D1PathGeometry,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
-    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1GeometrySink, ID2D1HwndRenderTarget,
+    ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
@@ -44,6 +45,11 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
     D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
 };
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
@@ -176,6 +182,11 @@ pub struct Renderer {
     /// Brush solid per (popover?, warna, alpha x255). Brush milik
     /// target; dibersihkan setiap target dibuat ulang.
     brushes: HashMap<(bool, u32, u8), ID2D1SolidColorBrush>,
+    /// WIC factory untuk decode favicon PNG ke ID2D1Bitmap.
+    wic: Option<IWICImagingFactory>,
+    /// Cache bitmap favicon per (popover?, host). Milik target;
+    /// dibersihkan saat target dibuat ulang.
+    favicons: HashMap<(bool, String), ID2D1Bitmap>,
     main: Option<Target>,
     popup: Option<Target>,
     /// True bila target terakhir dibuat dengan jalur software.
@@ -205,6 +216,8 @@ impl Renderer {
                     None,
                 )
                 .ok();
+            let wic: Option<IWICImagingFactory> =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
             Some(Renderer {
                 factory,
                 dwrite,
@@ -213,11 +226,17 @@ impl Renderer {
                 stroke_round,
                 icons: HashMap::new(),
                 brushes: HashMap::new(),
+                wic,
+                favicons: HashMap::new(),
                 main: None,
                 popup: None,
                 software: false,
             })
         }
+    }
+
+    pub fn invalidate_favicon(&mut self, host: &str) {
+        self.favicons.retain(|(_, h), _| h != host);
     }
 
     pub fn family(&self) -> &str {
@@ -245,8 +264,9 @@ impl Renderer {
         if need {
             let made = self.create_target(hwnd, w, h);
             if made.is_some() {
-                // Brush lama milik target sebelumnya tidak sah lagi.
+                // Brush & bitmap lama milik target sebelumnya tidak sah lagi.
                 self.brushes.retain(|(p, _, _), _| *p != popup);
+                self.favicons.retain(|(p, _), _| *p != popup);
             }
             if popup {
                 self.popup = made;
@@ -309,6 +329,7 @@ impl Renderer {
                 if e.code().0 == D2DERR_RECREATE_TARGET {
                     *slot = None;
                     self.brushes.retain(|(p, _, _), _| *p != popup);
+                    self.favicons.retain(|(p, _), _| *p != popup);
                 }
                 true
             }
@@ -486,6 +507,64 @@ impl Painter<'_> {
                 self.rt.FillRectangle(&rect_f(rect), &brush);
             }
         }
+    }
+
+    /// Gambar favicon PNG asli situs (di-decode via WIC lalu di-cache
+    /// sebagai `ID2D1Bitmap` per host). Mengembalikan false bila gagal
+    /// agar pemanggil jatuh ke fallback huruf inisial.
+    pub fn favicon(&mut self, host: &str, png: &[u8], rect: &RECT, alpha: f32) -> bool {
+        if host.is_empty() || png.is_empty() {
+            return false;
+        }
+        let key = (self.popup, host.to_string());
+        if !self.r.favicons.contains_key(&key) {
+            let Some(wic) = self.r.wic.as_ref() else {
+                return false;
+            };
+            let decoded = unsafe {
+                (|| -> Option<ID2D1Bitmap> {
+                    let stream = wic.CreateStream().ok()?;
+                    stream.InitializeFromMemory(png).ok()?;
+                    let decoder = wic
+                        .CreateDecoderFromStream(
+                            &stream,
+                            std::ptr::null(),
+                            WICDecodeMetadataCacheOnDemand,
+                        )
+                        .ok()?;
+                    let frame = decoder.GetFrame(0).ok()?;
+                    let converter = wic.CreateFormatConverter().ok()?;
+                    converter
+                        .Initialize(
+                            &frame,
+                            &GUID_WICPixelFormat32bppPBGRA,
+                            WICBitmapDitherTypeNone,
+                            None,
+                            0.0,
+                            WICBitmapPaletteTypeMedianCut,
+                        )
+                        .ok()?;
+                    self.rt.CreateBitmapFromWicBitmap(&converter, None).ok()
+                })()
+            };
+            let Some(bmp) = decoded else {
+                return false;
+            };
+            self.r.favicons.insert(key.clone(), bmp);
+        }
+        if let Some(bmp) = self.r.favicons.get(&key) {
+            unsafe {
+                self.rt.DrawBitmap(
+                    bmp,
+                    Some(&rect_f(rect)),
+                    alpha.clamp(0.0, 1.0),
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            }
+            return true;
+        }
+        false
     }
 
     /// Clamp radius seperti CSS border-radius: maks setengah sisi

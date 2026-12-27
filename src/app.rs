@@ -522,6 +522,8 @@ pub struct App {
     /// Sedang membuat controller (message loop dipompa di dalam);
     /// klik yang masuk selama itu diabaikan supaya tidak reentransi.
     creating: bool,
+    /// Cache PNG favicon situs asli per host (lowercase tanpa `www.`).
+    pub favicons: std::collections::HashMap<String, Vec<u8>>,
     edit_brush: windows::Win32::Graphics::Gdi::HBRUSH,
     edit_font: windows::Win32::Graphics::Gdi::HFONT,
 }
@@ -4480,6 +4482,27 @@ impl App {
             }
             return;
         }
+        if kind == webview::EVENT_FAVICON {
+            let mut changed = false;
+            for (fid, png) in webview::take_favicons() {
+                if let Some(t) = self.tabs.iter().find(|t| t.id == fid) {
+                    let host = favicon_host_key(&t.url);
+                    if !host.is_empty()
+                        && (self.favicons.len() < 256 || self.favicons.contains_key(&host))
+                    {
+                        self.favicons.insert(host.clone(), png);
+                        if let Some(r) = self.renderer.as_mut() {
+                            r.invalidate_favicon(&host);
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.invalidate_chrome();
+            }
+            return;
+        }
         let (source, title) = match &self.tabs[index].view {
             Some(view) => (view.source(), view.title()),
             None => (None, None),
@@ -4488,6 +4511,14 @@ impl App {
             if let Some(url) = source {
                 if !url.is_empty() && url != "about:blank" {
                     self.tabs[index].url = url;
+                }
+            }
+        }
+        if kind == webview::EVENT_NAV_DONE {
+            let host = favicon_host_key(&self.tabs[index].url);
+            if !host.is_empty() && !self.favicons.contains_key(&host) {
+                if let Some(view) = &self.tabs[index].view {
+                    view.fetch_favicon(self.hwnd, tab_id);
                 }
             }
         }
@@ -4536,6 +4567,19 @@ pub fn resolve_address(input: &str) -> String {
 // (theme, hemat, idle_menit). Logika baca/tulis murni di hemat.rs;
 // file lama v0.1 yang hanya berisi theme=N tetap terbaca.
 // ---------------------------------------------------------------------------
+
+/// Kunci host ternormalisasi untuk cache favicon (lowercase tanpa `www.`).
+pub fn favicon_host_key(url: &str) -> String {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = host_port.split(':').next().unwrap_or("");
+    host.trim_start_matches("www.").to_ascii_lowercase()
+}
+
+fn webview_data_dir() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(appdata).join("Launara").join("WebView2"))
+}
 
 fn config_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
@@ -5269,6 +5313,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 LRESULT(0)
             }
+            webview::WM_ACCELERATOR => {
+                handle_accelerator(app, wparam.0, lparam.0);
+                LRESULT(0)
+            }
             WM_TIMER => {
                 app.on_timer();
                 LRESULT(0)
@@ -5544,6 +5592,7 @@ pub fn run() -> Result<(), String> {
             client_h: client.bottom - client.top,
             dpi: GetDpiForWindow(hwnd).max(96),
             creating: false,
+            favicons: std::collections::HashMap::new(),
             edit_brush: CreateSolidBrush(colorref(theme::colors(theme_index).field)),
             edit_font: Default::default(),
         });
@@ -5568,9 +5617,10 @@ pub fn run() -> Result<(), String> {
         app.client_w = client2.right - client2.left;
         app.client_h = client2.bottom - client2.top;
 
-        // Environment WebView2; gagal di sini hampir selalu berarti
-        // Runtime belum terpasang.
-        match webview::create_environment() {
+        // Environment WebView2 di %APPDATA%\Launara\WebView2; gagal di sini
+        // hampir selalu berarti WebView2 Runtime belum terpasang.
+        let wv_dir = webview_data_dir();
+        match webview::create_environment(wv_dir.as_deref()) {
             Ok(env) => app.env = Some(env),
             Err(e) => {
                 eprintln!("WebView2 environment gagal: {e}");
@@ -5710,7 +5760,29 @@ fn handle_shortcut(app: &mut App, vk: usize) -> bool {
             app.invalidate();
             return true;
         }
-        match (ctrl, alt, vk as u16) {
+        dispatch_browser_shortcut(app, ctrl, shift, alt, vk as u16)
+    }
+}
+
+/// Tangani pintasan keyboard tingkat browser yang diteruskan dari dalam WebView2.
+fn handle_accelerator(app: &mut App, vk: usize, mods: isize) {
+    let ctrl = (mods & webview::ACCEL_CTRL) != 0;
+    let shift = (mods & webview::ACCEL_SHIFT) != 0;
+    let alt = (mods & webview::ACCEL_ALT) != 0;
+    if !ctrl && !alt && vk as u16 == 0x75 {
+        // F6 dari dalam halaman web: pindahkan fokus ke address bar chrome.
+        unsafe {
+            let _ = SetFocus(Some(app.edit));
+            SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+        return;
+    }
+    let _ = dispatch_browser_shortcut(app, ctrl, shift, alt, vk as u16);
+}
+
+fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
+    unsafe {
+        match (ctrl, alt, vk) {
             (true, _, 0x54) => {
                 // Ctrl+T
                 app.refresh_edit_font();
@@ -5802,5 +5874,12 @@ mod tests {
             "https://duckduckgo.com/?q=harga%20prop%20pack"
         );
         assert_eq!(resolve_address("  "), HOME_URL);
+    }
+
+    #[test]
+    fn favicon_host_normalization() {
+        assert_eq!(favicon_host_key("https://www.GitHub.com/Lau-Studio"), "github.com");
+        assert_eq!(favicon_host_key("http://localhost:8080/app"), "localhost");
+        assert_eq!(favicon_host_key("https://docs.rs/windows"), "docs.rs");
     }
 }
