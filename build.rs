@@ -22,4 +22,17 @@ fn main() {
             println!("cargo:rustc-link-arg={}", obj.display());
         }
     }
+
+    // Tanam target/release/launara.exe ke OUT_DIR agar launara-setup.exe
+    // menjadi installer tunggal (single-file). Bila belum ada saat cargo test,
+    // buat file kosong supaya kompilasi tetap mulus.
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let release_exe = manifest_dir.join("target").join("release").join("launara.exe");
+    println!("cargo:rerun-if-changed={}", release_exe.display());
+    let embedded = out_dir.join("embedded_launara.exe");
+    if release_exe.exists() {
+        let _ = std::fs::copy(&release_exe, &embedded);
+    } else {
+        let _ = std::fs::write(&embedded, b"");
+    }
 }
