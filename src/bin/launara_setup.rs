@@ -1,22 +1,36 @@
 //! Launara Setup — installer & uninstaller single-file native Windows (Lau Studio).
 //!
-//! - Menanam `launara.exe` langsung di dalam binary (tanpa Inno Setup / PowerShell).
-//! - Memasang ke `%LOCALAPPDATA%\Programs\Launara\` (per-user, tanpa butuh Admin).
-//! - Membuat pintasan Start Menu & Desktop via COM `IShellLinkW`.
-//! - Mendaftarkan Launara di Windows Default Apps & Settings > Installed Apps.
+//! Tampilan frameless Direct2D/DirectWrite dengan langit malam piksel,
+//! bulan dither, siluet kota, logo resmi AL3 Roda Orbit, toggle bahasa
+//! Indonesia/English, dan pemasangan 1-klik tanpa Admin / Inno Setup.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
 
 use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Graphics::Gdi::{
-    CreateFontW, CreateSolidBrush, DeleteObject, GetStockObject, SetBkColor, SetBkMode,
-    SetTextColor, DEFAULT_GUI_FONT, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
-    FONT_QUALITY, FW_BOLD, FW_NORMAL, HBRUSH, HDC, HFONT, OPAQUE,
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_ROUNDED_RECT,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+};
+use windows::Win32::Graphics::Dwm::{
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
@@ -26,40 +40,107 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
-use windows::Win32::UI::HiDpi::{SetProcessDpiAwareness, PROCESS_PER_MONITOR_DPI_AWARE};
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwareness, PROCESS_PER_MONITOR_DPI_AWARE,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, LoadCursorW, LoadIconW, MessageBoxW, PostQuitMessage,
-    RegisterClassW, SendMessageW, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
-    BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, GWLP_USERDATA,
-    IDC_ARROW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MSG,
-    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLORSTATIC, WM_DESTROY, WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD,
-    WS_MINIMIZEBOX, WS_SYSMENU, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
+    GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, LoadIconW, MessageBoxW,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetTimer, SetWindowLongPtrW,
+    ShowWindow, TranslateMessage, GWLP_USERDATA, HTCAPTION, IDC_ARROW, IDC_HAND, IDYES,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MSG, SM_CXSCREEN,
+    SM_CYSCREEN, SW_SHOW, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSW,
+    WS_CLIPCHILDREN, WS_POPUP, WS_VISIBLE,
 };
 
 const EMBEDDED_EXE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded_launara.exe"));
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER_TWINKLE: usize = 1;
 
-const ID_BTN_INSTALL: usize = 101;
-const ID_BTN_UNINSTALL: usize = 102;
-const ID_CHK_DESKTOP: usize = 103;
-const BST_CHECKED: usize = 1;
+const LOGICAL_W: i32 = 640;
+const LOGICAL_H: i32 = 420;
 
-const BG_COLOR: u32 = 0x0020_1218; // #181220 (BGR)
-const TEXT_COLOR: u32 = 0x00FF_FFFF; // #FFFFFF
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    None,
+    LangEn,
+    LangId,
+    Close,
+    PrimaryBtn,
+    SecondaryBtn,
+    UninstallLink,
+}
 
-struct SetupUi {
-    chk_desktop: HWND,
-    lbl_status: HWND,
-    bg_brush: HBRUSH,
-    font_title: HFONT,
-    font_body: HFONT,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Ready,
+    Installed,
+    Done,
+}
+
+struct SetupState {
+    hwnd: HWND,
+    dpi: u32,
+    w: i32,
+    h: i32,
+    en: bool,
+    desktop_shortcut: bool,
+    phase: Phase,
+    hover: Hit,
+    tick: u32,
+    error_msg: Option<String>,
+    d2d: ID2D1Factory,
+    dwrite: IDWriteFactory,
+    rt: Option<ID2D1HwndRenderTarget>,
+    fmt_title: IDWriteTextFormat,
+    fmt_sub: IDWriteTextFormat,
+    fmt_btn: IDWriteTextFormat,
+    fmt_small: IDWriteTextFormat,
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn col(rgb: u32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: ((rgb >> 16) & 0xff) as f32 / 255.0,
+        g: ((rgb >> 8) & 0xff) as f32 / 255.0,
+        b: (rgb & 0xff) as f32 / 255.0,
+        a,
+    }
+}
+
+fn rf(l: f32, t: f32, r: f32, b: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: l,
+        top: t,
+        right: r,
+        bottom: b,
+    }
+}
+
+fn rr(l: f32, t: f32, r: f32, b: f32, rad: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT {
+        rect: rf(l, t, r, b),
+        radiusX: rad,
+        radiusY: rad,
+    }
+}
+
+fn pt<T>(x: f32, y: f32) -> T {
+    unsafe { std::mem::transmute_copy(&[x, y]) }
+}
+
+fn in_rect(r: D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
 fn install_dir() -> Result<PathBuf, String> {
@@ -78,6 +159,12 @@ fn start_menu_lnk() -> Option<PathBuf> {
 
 fn desktop_lnk() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("Desktop").join("Launara.lnk"))
+}
+
+fn is_installed() -> bool {
+    install_dir()
+        .map(|d| d.join("launara.exe").exists())
+        .unwrap_or(false)
 }
 
 fn reg_set_sz(subkey: &str, name: Option<&str>, value: &str) -> Result<(), String> {
@@ -134,7 +221,13 @@ fn reg_set_dword(subkey: &str, name: &str, value: u32) -> Result<(), String> {
         }
         let name_w = to_wide(name);
         let bytes = value.to_le_bytes();
-        let rc2 = RegSetValueExW(hkey, PCWSTR(name_w.as_ptr()), Some(0), REG_DWORD, Some(&bytes));
+        let rc2 = RegSetValueExW(
+            hkey,
+            PCWSTR(name_w.as_ptr()),
+            Some(0),
+            REG_DWORD,
+            Some(&bytes),
+        );
         let _ = RegCloseKey(hkey);
         if rc2.0 != 0 {
             return Err(format!("RegSetValueExW gagal ({subkey}): {}", rc2.0));
@@ -177,20 +270,43 @@ fn register_windows(exe_path: &Path, uninst_path: &Path, dir: &Path) -> Result<(
     let open_cmd = format!("\"{exe}\" \"%1\"");
     let uninst_cmd = format!("\"{}\" --uninstall", uninst_path.to_string_lossy());
 
-    // Registrasi Default Browser (HKCU)
     let base = r"Software\Clients\StartMenuInternet\Launara";
     reg_set_sz(base, None, "Launara")?;
-    reg_set_sz(&format!(r"{base}\Capabilities"), Some("ApplicationName"), "Launara")?;
+    reg_set_sz(
+        &format!(r"{base}\Capabilities"),
+        Some("ApplicationName"),
+        "Launara",
+    )?;
     reg_set_sz(
         &format!(r"{base}\Capabilities"),
         Some("ApplicationDescription"),
         "Browser desktop native Windows dari Lau Studio.",
     )?;
-    reg_set_sz(&format!(r"{base}\Capabilities"), Some("ApplicationIcon"), &icon)?;
-    reg_set_sz(&format!(r"{base}\Capabilities\URLAssociations"), Some("http"), "LaunaraURL")?;
-    reg_set_sz(&format!(r"{base}\Capabilities\URLAssociations"), Some("https"), "LaunaraURL")?;
-    reg_set_sz(&format!(r"{base}\Capabilities\FileAssociations"), Some(".html"), "LaunaraHTML")?;
-    reg_set_sz(&format!(r"{base}\Capabilities\FileAssociations"), Some(".htm"), "LaunaraHTML")?;
+    reg_set_sz(
+        &format!(r"{base}\Capabilities"),
+        Some("ApplicationIcon"),
+        &icon,
+    )?;
+    reg_set_sz(
+        &format!(r"{base}\Capabilities\URLAssociations"),
+        Some("http"),
+        "LaunaraURL",
+    )?;
+    reg_set_sz(
+        &format!(r"{base}\Capabilities\URLAssociations"),
+        Some("https"),
+        "LaunaraURL",
+    )?;
+    reg_set_sz(
+        &format!(r"{base}\Capabilities\FileAssociations"),
+        Some(".html"),
+        "LaunaraHTML",
+    )?;
+    reg_set_sz(
+        &format!(r"{base}\Capabilities\FileAssociations"),
+        Some(".htm"),
+        "LaunaraHTML",
+    )?;
     reg_set_sz(&format!(r"{base}\DefaultIcon"), None, &icon)?;
     reg_set_sz(&format!(r"{base}\shell\open\command"), None, &open_cmd)?;
 
@@ -209,7 +325,6 @@ fn register_windows(exe_path: &Path, uninst_path: &Path, dir: &Path) -> Result<(
         r"Software\Clients\StartMenuInternet\Launara\Capabilities",
     )?;
 
-    // Registrasi Settings > Installed Apps / Add or Remove Programs (HKCU)
     let uninst = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Launara";
     reg_set_sz(uninst, Some("DisplayName"), "Launara")?;
     reg_set_sz(uninst, Some("DisplayVersion"), APP_VERSION)?;
@@ -229,7 +344,7 @@ fn do_install(make_desktop: bool) -> Result<PathBuf, String> {
 
     if EMBEDDED_EXE.len() > 2 && &EMBEDDED_EXE[..2] == b"MZ" {
         std::fs::write(&exe_dst, EMBEDDED_EXE).map_err(|e| {
-            format!("Gagal menulis launara.exe (pastikan Launara tidak sedang terbuka): {e}")
+            format!("Tutup jendela Launara yang sedang aktif terlebih dahulu ({e})")
         })?;
     } else if let Ok(cur) = std::env::current_exe() {
         let sibling = cur.with_file_name("launara.exe");
@@ -241,7 +356,6 @@ fn do_install(make_desktop: bool) -> Result<PathBuf, String> {
         }
     }
 
-    // Salin setup ini sebagai uninstaller permanen di folder instalasi.
     let uninst_dst = dir.join("launara-uninstall.exe");
     if let Ok(cur) = std::env::current_exe() {
         if cur != uninst_dst {
@@ -262,7 +376,7 @@ fn do_install(make_desktop: bool) -> Result<PathBuf, String> {
     Ok(exe_dst)
 }
 
-fn do_uninstall() -> Result<(), String> {
+fn do_uninstall() {
     if let Some(lnk) = start_menu_lnk() {
         let _ = std::fs::remove_file(lnk);
     }
@@ -301,90 +415,643 @@ fn do_uninstall() -> Result<(), String> {
         let _ = std::fs::remove_file(dir.join("README.md"));
         let _ = std::fs::remove_dir(&dir);
     }
-    Ok(())
 }
 
-fn show_msg(parent: Option<HWND>, title: &str, text: &str, flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) -> i32 {
+fn show_msg(
+    parent: Option<HWND>,
+    title: &str,
+    text: &str,
+    flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE,
+) -> i32 {
     let t = to_wide(title);
     let b = to_wide(text);
     unsafe { MessageBoxW(parent, PCWSTR(b.as_ptr()), PCWSTR(t.as_ptr()), flags).0 }
 }
 
+impl SetupState {
+    fn scale(&self) -> f32 {
+        self.dpi as f32 / 96.0
+    }
+
+    fn rects(&self) -> (D2D_RECT_F, D2D_RECT_F, D2D_RECT_F, D2D_RECT_F, D2D_RECT_F, D2D_RECT_F) {
+        let w = self.w as f32 / self.scale();
+        let h = self.h as f32 / self.scale();
+        let lang_en = rf(14.0, 14.0, 78.0, 40.0);
+        let lang_id = rf(84.0, 14.0, 162.0, 40.0);
+        let close = rf(w - 42.0, 14.0, w - 14.0, 42.0);
+        let btn_w = 174.0;
+        let btn_h = 42.0;
+        let gap = 12.0;
+        let bx0 = (w - (btn_w * 2.0 + gap)) / 2.0;
+        let by = h - 102.0;
+        let primary = rf(bx0, by, bx0 + btn_w, by + btn_h);
+        let secondary = rf(bx0 + btn_w + gap, by, bx0 + btn_w * 2.0 + gap, by + btn_h);
+        let uninst = rf(w / 2.0 - 70.0, by + btn_h + 10.0, w / 2.0 + 70.0, by + btn_h + 30.0);
+        (lang_en, lang_id, close, primary, secondary, uninst)
+    }
+
+    fn hit_test(&self, px: i32, py: i32) -> Hit {
+        let x = px as f32 / self.scale();
+        let y = py as f32 / self.scale();
+        let (lang_en, lang_id, close, primary, secondary, uninst) = self.rects();
+        if in_rect(close, x, y) {
+            return Hit::Close;
+        }
+        if in_rect(lang_en, x, y) {
+            return Hit::LangEn;
+        }
+        if in_rect(lang_id, x, y) {
+            return Hit::LangId;
+        }
+        if in_rect(primary, x, y) {
+            return Hit::PrimaryBtn;
+        }
+        if in_rect(secondary, x, y) {
+            return Hit::SecondaryBtn;
+        }
+        if self.phase != Phase::Ready && in_rect(uninst, x, y) {
+            return Hit::UninstallLink;
+        }
+        Hit::None
+    }
+
+    fn ensure_rt(&mut self) -> Option<ID2D1HwndRenderTarget> {
+        if let Some(rt) = &self.rt {
+            return Some(rt.clone());
+        }
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: self.dpi as f32,
+            dpiY: self.dpi as f32,
+            ..Default::default()
+        };
+        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+            hwnd: self.hwnd,
+            pixelSize: D2D_SIZE_U {
+                width: self.w.max(1) as u32,
+                height: self.h.max(1) as u32,
+            },
+            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+        };
+        let rt = unsafe { self.d2d.CreateHwndRenderTarget(&props, &hwnd_props).ok()? };
+        self.rt = Some(rt.clone());
+        Some(rt)
+    }
+
+    fn draw_text(
+        &self,
+        rt: &ID2D1HwndRenderTarget,
+        fmt: &IDWriteTextFormat,
+        text: &str,
+        rect: D2D_RECT_F,
+        color: D2D1_COLOR_F,
+    ) {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            if let Ok(brush) = rt.CreateSolidColorBrush(&color, None) {
+                rt.DrawText(
+                    &wide,
+                    fmt,
+                    &rect,
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+        }
+    }
+
+    fn draw_logo(&self, rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, radius: f32) {
+        // Logo resmi Launara AL3 · Roda Orbit (solid, tanpa gradien/glow).
+        unsafe {
+            let Ok(white) = rt.CreateSolidColorBrush(&col(0xFFFFFF, 1.0), None) else {
+                return;
+            };
+            let Ok(accent) = rt.CreateSolidColorBrush(&col(0x7A1E3C, 1.0), None) else {
+                return;
+            };
+            // Cincin orbit luar
+            rt.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: pt(cx, cy),
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &white,
+                radius * 0.22,
+                None,
+            );
+            // Garis poros miring + inti solid
+            let dx = radius * 0.52;
+            let dy = radius * 0.52;
+            rt.DrawLine(pt(cx - dx, cy + dy), pt(cx + dx, cy - dy), &white, radius * 0.18, None);
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: pt(cx, cy),
+                    radiusX: radius * 0.30,
+                    radiusY: radius * 0.30,
+                },
+                &white,
+            );
+            // Satelit aksen merah marun Launara di kanan atas orbit
+            rt.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: pt(cx + radius * 0.74, cy - radius * 0.68),
+                    radiusX: radius * 0.20,
+                    radiusY: radius * 0.20,
+                },
+                &accent,
+            );
+        }
+    }
+
+    fn paint(&mut self) {
+        let Some(rt) = self.ensure_rt() else {
+            return;
+        };
+        let w = self.w as f32 / self.scale();
+        let h = self.h as f32 / self.scale();
+        let (lang_en, lang_id, close, primary, secondary, uninst) = self.rects();
+
+        unsafe {
+            rt.BeginDraw();
+            rt.Clear(Some(&col(0x14101B, 1.0)));
+
+            // --- Langit malam piksel (deterministik, tajam tanpa blur) ---
+            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+
+            // 1. Bintang piksel berkelip halus
+            if let (Ok(b_hi), Ok(b_mid), Ok(b_lo)) = (
+                rt.CreateSolidColorBrush(&col(0xF7F1E8, 0.85), None),
+                rt.CreateSolidColorBrush(&col(0xB8AEBE, 0.45), None),
+                rt.CreateSolidColorBrush(&col(0x7A7088, 0.26), None),
+            ) {
+                for i in 0..170u32 {
+                    let hx = (i.wrapping_mul(2654435761) ^ (i << 7)) % 640;
+                    let hy = (i.wrapping_mul(1597334677) ^ (i >> 3)) % 390;
+                    let sz = if i % 9 == 0 { 3.0 } else { 2.0 };
+                    let phase = (self.tick / 3 + i) % 12;
+                    let brush = if phase == 0 {
+                        &b_hi
+                    } else if i % 3 == 0 {
+                        &b_mid
+                    } else {
+                        &b_lo
+                    };
+                    rt.FillRectangle(&rf(hx as f32, hy as f32, hx as f32 + sz, hy as f32 + sz), brush);
+                }
+            }
+
+            // 2. Bulan piksel dengan halo dither di kanan atas
+            let mx = w - 150.0;
+            let my = 104.0;
+            if let (Ok(b_halo), Ok(b_moon)) = (
+                rt.CreateSolidColorBrush(&col(0xD8D0DC, 0.22), None),
+                rt.CreateSolidColorBrush(&col(0xA9A1B2, 0.92), None),
+            ) {
+                let mut dy = -56i32;
+                while dy <= 56 {
+                    let mut dx = -56i32;
+                    while dx <= 56 {
+                        let d2 = dx * dx + dy * dy;
+                        if d2 <= 36 * 36 {
+                            let x = mx + dx as f32;
+                            let y = my + dy as f32;
+                            rt.FillRectangle(&rf(x, y, x + 4.0, y + 4.0), &b_moon);
+                        } else if d2 <= 54 * 54 && ((dx / 4 + dy / 4) & 1) == 0 {
+                            let x = mx + dx as f32;
+                            let y = my + dy as f32;
+                            rt.FillRectangle(&rf(x, y, x + 3.0, y + 3.0), &b_halo);
+                        }
+                        dx += 4;
+                    }
+                    dy += 4;
+                }
+            }
+
+            // 3. Bukit dither + siluet kota malam di bagian bawah
+            if let (Ok(b_hill), Ok(b_city), Ok(b_dith)) = (
+                rt.CreateSolidColorBrush(&col(0x1D1726, 0.96), None),
+                rt.CreateSolidColorBrush(&col(0x100C16, 1.0), None),
+                rt.CreateSolidColorBrush(&col(0x30273D, 0.55), None),
+            ) {
+                let mut x = 0i32;
+                while x < w as i32 {
+                    let xf = x as f32;
+                    let wave = ((xf * 0.014).sin() * 18.0 + (xf * 0.031).cos() * 8.0) as i32;
+                    let hill_y = (h as i32 - 148 + wave) as f32;
+                    rt.FillRectangle(&rf(xf, hill_y, xf + 4.0, h), &b_hill);
+                    // Pita dither di punggung bukit
+                    if ((x / 4) & 1) == 0 {
+                        rt.FillRectangle(&rf(xf, hill_y - 4.0, xf + 4.0, hill_y), &b_dith);
+                    }
+                    x += 4;
+                }
+                // Siluet gedung kota
+                let buildings: [(f32, f32, f32); 16] = [
+                    (0.0, 42.0, 86.0),
+                    (46.0, 28.0, 118.0),
+                    (78.0, 34.0, 94.0),
+                    (118.0, 52.0, 76.0),
+                    (174.0, 26.0, 106.0),
+                    (206.0, 44.0, 82.0),
+                    (256.0, 38.0, 92.0),
+                    (300.0, 48.0, 74.0),
+                    (356.0, 34.0, 98.0),
+                    (396.0, 46.0, 80.0),
+                    (448.0, 30.0, 114.0),
+                    (484.0, 50.0, 88.0),
+                    (540.0, 36.0, 102.0),
+                    (580.0, 32.0, 84.0),
+                    (614.0, 30.0, 96.0),
+                    (150.0, 20.0, 90.0),
+                ];
+                for (bx, bw, bh) in buildings {
+                    rt.FillRectangle(&rf(bx, h - bh, bx + bw, h), &b_city);
+                }
+            }
+
+            // --- Elemen UI halus (Per-Primitive AA) ---
+            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+            // Tombol bahasa (kiri atas)
+            for (r, label, active, hhit) in [
+                (lang_en, "English", self.en, Hit::LangEn),
+                (lang_id, "Indonesia", !self.en, Hit::LangId),
+            ] {
+                let bg = if active {
+                    col(0xFFFFFF, 1.0)
+                } else if self.hover == hhit {
+                    col(0x2E263A, 0.92)
+                } else {
+                    col(0x221C2C, 0.85)
+                };
+                let fg = if active {
+                    col(0x14101B, 1.0)
+                } else {
+                    col(0xE8E2EE, 1.0)
+                };
+                if let Ok(b) = rt.CreateSolidColorBrush(&bg, None) {
+                    rt.FillRoundedRectangle(&rr(r.left, r.top, r.right, r.bottom, 6.0), &b);
+                }
+                self.draw_text(&rt, &self.fmt_small, label, r, fg);
+            }
+
+            // Tombol tutup '×' (kanan atas)
+            let close_bg = if self.hover == Hit::Close {
+                col(0x7A1E3C, 0.95)
+            } else {
+                col(0x221C2C, 0.85)
+            };
+            if let Ok(b) = rt.CreateSolidColorBrush(&close_bg, None) {
+                rt.FillRoundedRectangle(&rr(close.left, close.top, close.right, close.bottom, 6.0), &b);
+            }
+            if let Ok(xb) = rt.CreateSolidColorBrush(&col(0xFFFFFF, 0.92), None) {
+                let cx = (close.left + close.right) / 2.0;
+                let cy = (close.top + close.bottom) / 2.0;
+                rt.DrawLine(pt(cx - 4.5, cy - 4.5), pt(cx + 4.5, cy + 4.5), &xb, 1.4, None);
+                rt.DrawLine(pt(cx + 4.5, cy - 4.5), pt(cx - 4.5, cy + 4.5), &xb, 1.4, None);
+            }
+
+            // Kotak ikon Launara di tengah atas
+            let icon_box = rr(w / 2.0 - 40.0, 68.0, w / 2.0 + 40.0, 148.0, 18.0);
+            if let (Ok(bg), Ok(bd)) = (
+                rt.CreateSolidColorBrush(&col(0x181220, 0.96), None),
+                rt.CreateSolidColorBrush(&col(0xFFFFFF, 0.14), None),
+            ) {
+                rt.FillRoundedRectangle(&icon_box, &bg);
+                rt.DrawRoundedRectangle(&icon_box, &bd, 1.0, None);
+            }
+            self.draw_logo(&rt, w / 2.0, 108.0, 21.0);
+
+            // Judul & subjudul
+            let (title, sub) = match (self.phase, self.en) {
+                (Phase::Installed, false) => (
+                    "Launara sudah terpasang",
+                    format!("Versi {APP_VERSION}, sama dengan installer ini"),
+                ),
+                (Phase::Installed, true) => (
+                    "Launara is already installed",
+                    format!("Version {APP_VERSION}, the same as this installer"),
+                ),
+                (Phase::Done, false) => (
+                    "Launara siap dipakai",
+                    format!("Berhasil dipasang · Versi {APP_VERSION}"),
+                ),
+                (Phase::Done, true) => (
+                    "Launara is ready",
+                    format!("Installed successfully · Version {APP_VERSION}"),
+                ),
+                (Phase::Ready, false) => (
+                    "Pasang Launara",
+                    format!("Versi {APP_VERSION} · Browser desktop native dari Lau Studio"),
+                ),
+                (Phase::Ready, true) => (
+                    "Install Launara",
+                    format!("Version {APP_VERSION} · Native desktop browser by Lau Studio"),
+                ),
+            };
+            self.draw_text(
+                &rt,
+                &self.fmt_title,
+                title,
+                rf(32.0, 186.0, w - 32.0, 226.0),
+                col(0xFFFFFF, 1.0),
+            );
+            let sub_text = self.error_msg.as_deref().unwrap_or(&sub);
+            let sub_col = if self.error_msg.is_some() {
+                col(0xFCA5A5, 1.0)
+            } else {
+                col(0xC8C0D2, 0.92)
+            };
+            self.draw_text(
+                &rt,
+                &self.fmt_sub,
+                sub_text,
+                rf(32.0, 228.0, w - 32.0, 254.0),
+                sub_col,
+            );
+
+            // Tombol aksi utama (putih solid) & sekunder (gelap outline)
+            let (p_label, s_label) = match (self.phase, self.en) {
+                (Phase::Ready, false) => (
+                    "Pasang Launara",
+                    if self.desktop_shortcut {
+                        "Pintasan Desktop ✓"
+                    } else {
+                        "Tanpa Pintasan Desktop"
+                    },
+                ),
+                (Phase::Ready, true) => (
+                    "Install Launara",
+                    if self.desktop_shortcut {
+                        "Desktop Shortcut ✓"
+                    } else {
+                        "No Desktop Shortcut"
+                    },
+                ),
+                (_, false) => ("Buka Launara", "Pasang Ulang"),
+                (_, true) => ("Open Launara", "Reinstall"),
+            };
+
+            let p_bg = if self.hover == Hit::PrimaryBtn {
+                col(0xF7F1E8, 1.0)
+            } else {
+                col(0xFFFFFF, 1.0)
+            };
+            if let Ok(b) = rt.CreateSolidColorBrush(&p_bg, None) {
+                rt.FillRoundedRectangle(&rr(primary.left, primary.top, primary.right, primary.bottom, 8.0), &b);
+            }
+            self.draw_text(&rt, &self.fmt_btn, p_label, primary, col(0x14101B, 1.0));
+
+            let s_bg = if self.hover == Hit::SecondaryBtn {
+                col(0x2F273B, 0.96)
+            } else {
+                col(0x211B2B, 0.90)
+            };
+            if let (Ok(b), Ok(bd)) = (
+                rt.CreateSolidColorBrush(&s_bg, None),
+                rt.CreateSolidColorBrush(&col(0xFFFFFF, 0.16), None),
+            ) {
+                let srr = rr(secondary.left, secondary.top, secondary.right, secondary.bottom, 8.0);
+                rt.FillRoundedRectangle(&srr, &b);
+                rt.DrawRoundedRectangle(&srr, &bd, 1.0, None);
+            }
+            self.draw_text(&rt, &self.fmt_btn, s_label, secondary, col(0xFFFFFF, 0.96));
+
+            // Tautan Uninstall halus bila sudah terpasang
+            if self.phase != Phase::Ready {
+                let u_col = if self.hover == Hit::UninstallLink {
+                    col(0xFCA5A5, 1.0)
+                } else {
+                    col(0x9E95AA, 0.85)
+                };
+                self.draw_text(
+                    &rt,
+                    &self.fmt_small,
+                    if self.en { "Uninstall Launara" } else { "Hapus Launara" },
+                    uninst,
+                    u_col,
+                );
+            }
+
+            // Footer versi
+            self.draw_text(
+                &rt,
+                &self.fmt_small,
+                &format!("Launara {APP_VERSION}"),
+                rf(0.0, h - 28.0, w, h - 8.0),
+                col(0x9E95AA, 0.78),
+            );
+
+            // Bingkai luar halus 1px
+            if let Ok(bd) = rt.CreateSolidColorBrush(&col(0xFFFFFF, 0.10), None) {
+                rt.DrawRoundedRectangle(&rr(0.5, 0.5, w - 0.5, h - 0.5, 8.0), &bd, 1.0, None);
+            }
+
+            if rt.EndDraw(None, None).is_err() {
+                self.rt = None;
+            }
+        }
+    }
+
+    fn on_click(&mut self, hit: Hit) {
+        self.error_msg = None;
+        match hit {
+            Hit::Close => unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            },
+            Hit::LangEn => {
+                self.en = true;
+                self.invalidate();
+            }
+            Hit::LangId => {
+                self.en = false;
+                self.invalidate();
+            }
+            Hit::PrimaryBtn => match self.phase {
+                Phase::Ready => match do_install(self.desktop_shortcut) {
+                    Ok(exe) => {
+                        self.phase = Phase::Done;
+                        let _ = std::process::Command::new(&exe).spawn();
+                        unsafe {
+                            let _ = DestroyWindow(self.hwnd);
+                        }
+                    }
+                    Err(e) => {
+                        self.error_msg = Some(e);
+                        self.invalidate();
+                    }
+                },
+                Phase::Installed | Phase::Done => {
+                    if let Ok(dir) = install_dir() {
+                        let _ = std::process::Command::new(dir.join("launara.exe")).spawn();
+                    }
+                    unsafe {
+                        let _ = DestroyWindow(self.hwnd);
+                    }
+                }
+            },
+            Hit::SecondaryBtn => match self.phase {
+                Phase::Ready => {
+                    self.desktop_shortcut = !self.desktop_shortcut;
+                    self.invalidate();
+                }
+                Phase::Installed | Phase::Done => match do_install(self.desktop_shortcut) {
+                    Ok(_) => {
+                        self.phase = Phase::Done;
+                        self.invalidate();
+                    }
+                    Err(e) => {
+                        self.error_msg = Some(e);
+                        self.invalidate();
+                    }
+                },
+            },
+            Hit::UninstallLink => {
+                let ans = show_msg(
+                    Some(self.hwnd),
+                    "Uninstall Launara",
+                    if self.en {
+                        "Uninstall Launara from this PC?\n(Your profile & notes in %APPDATA%\\Launara stay safe.)"
+                    } else {
+                        "Hapus aplikasi Launara dari PC ini?\n(Data profil & catatan di %APPDATA%\\Launara tetap aman.)"
+                    },
+                    MB_YESNO | MB_ICONQUESTION,
+                );
+                if ans == IDYES.0 {
+                    do_uninstall();
+                    self.phase = Phase::Ready;
+                    self.invalidate();
+                }
+            }
+            Hit::None => {}
+        }
+    }
+
+    fn invalidate(&self) {
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+}
+
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SetupUi;
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SetupState;
+        if ptr.is_null() {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let st = &mut *ptr;
         match msg {
-            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
-                if !ptr.is_null() {
-                    let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
-                    SetTextColor(hdc, COLORREF(TEXT_COLOR));
-                    SetBkColor(hdc, COLORREF(BG_COLOR));
-                    SetBkMode(hdc, OPAQUE);
-                    return LRESULT((*ptr).bg_brush.0 as isize);
-                }
-                DefWindowProcW(hwnd, msg, wparam, lparam)
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let _ = BeginPaint(hwnd, &mut ps);
+                st.paint();
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
             }
-            WM_COMMAND => {
-                let id = wparam.0 & 0xffff;
-                if id == ID_BTN_INSTALL && !ptr.is_null() {
-                    let ui = &*ptr;
-                    let checked = SendMessageW(ui.chk_desktop, BM_GETCHECK, None, None).0 as usize
-                        == BST_CHECKED;
-                    let busy = to_wide("Memasang Launara...");
-                    let _ = SetWindowTextW(ui.lbl_status, PCWSTR(busy.as_ptr()));
-                    match do_install(checked) {
-                        Ok(exe) => {
-                            let done = to_wide("Launara berhasil dipasang!");
-                            let _ = SetWindowTextW(ui.lbl_status, PCWSTR(done.as_ptr()));
-                            let _ = std::process::Command::new(&exe).spawn();
-                            let _ = DestroyWindow(hwnd);
-                        }
-                        Err(e) => {
-                            let err = to_wide("Instalasi gagal.");
-                            let _ = SetWindowTextW(ui.lbl_status, PCWSTR(err.as_ptr()));
-                            show_msg(Some(hwnd), "Launara Setup", &e, MB_OK | MB_ICONERROR);
-                        }
-                    }
-                    return LRESULT(0);
+            WM_ERASEBKGND => LRESULT(1),
+            WM_TIMER => {
+                st.tick = st.tick.wrapping_add(1);
+                st.invalidate();
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let h = st.hit_test(x, y);
+                if h != st.hover {
+                    st.hover = h;
+                    st.invalidate();
                 }
-                if id == ID_BTN_UNINSTALL {
-                    let ans = show_msg(
-                        Some(hwnd),
-                        "Uninstall Launara",
-                        "Hapus aplikasi Launara dari PC ini?\n(Data profil & catatan di %APPDATA%\\Launara tetap aman.)",
-                        MB_YESNO | MB_ICONQUESTION,
-                    );
-                    if ans == IDYES.0 {
-                        let _ = do_uninstall();
-                        show_msg(
-                            Some(hwnd),
-                            "Uninstall Launara",
-                            "Launara berhasil dihapus.",
-                            MB_OK | MB_ICONINFORMATION,
-                        );
-                        let _ = DestroyWindow(hwnd);
-                    }
-                    return LRESULT(0);
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                if st.hover != Hit::None {
+                    st.hover = Hit::None;
+                    st.invalidate();
                 }
                 LRESULT(0)
             }
+            WM_SETCURSOR => {
+                let cur = if st.hover != Hit::None {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                };
+                if let Ok(c) = LoadCursorW(None, cur) {
+                    SetCursor(Some(c));
+                    return LRESULT(1);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let h = st.hit_test(x, y);
+                if h == Hit::None {
+                    // Seret jendela dari area latar mana pun.
+                    let _ = ReleaseCapture();
+                    SendMessageW(
+                        hwnd,
+                        WM_NCLBUTTONDOWN,
+                        Some(WPARAM(HTCAPTION as usize)),
+                        Some(LPARAM(0)),
+                    );
+                } else {
+                    st.on_click(h);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => LRESULT(0),
             WM_CLOSE => {
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
             WM_DESTROY => {
-                if !ptr.is_null() {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                    let ui = Box::from_raw(ptr);
-                    let _ = DeleteObject(ui.bg_brush.into());
-                    let _ = DeleteObject(ui.font_title.into());
-                    let _ = DeleteObject(ui.font_body.into());
-                }
+                let _ = KillTimer(Some(hwnd), TIMER_TWINKLE);
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                let _ = Box::from_raw(ptr);
                 PostQuitMessage(0);
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
+    }
+}
+
+fn make_fmt(dwrite: &IDWriteFactory, size: f32, bold: bool) -> Result<IDWriteTextFormat, String> {
+    unsafe {
+        let fmt = dwrite
+            .CreateTextFormat(
+                w!("Segoe UI"),
+                None,
+                if bold {
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD
+                } else {
+                    DWRITE_FONT_WEIGHT_NORMAL
+                },
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("en-us"),
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        let _ = fmt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        Ok(fmt)
     }
 }
 
@@ -403,7 +1070,7 @@ fn main() {
             MB_YESNO | MB_ICONQUESTION,
         );
         if ans == IDYES.0 {
-            let _ = do_uninstall();
+            do_uninstall();
             show_msg(
                 None,
                 "Uninstall Launara",
@@ -422,38 +1089,56 @@ fn main() {
     }
 
     unsafe {
+        let Ok(d2d) = D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+        else {
+            show_msg(None, "Launara Setup", "Direct2D gagal diinisialisasi.", MB_OK | MB_ICONERROR);
+            CoUninitialize();
+            return;
+        };
+        let Ok(dwrite) = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) else {
+            CoUninitialize();
+            return;
+        };
+        let (Ok(fmt_title), Ok(fmt_sub), Ok(fmt_btn), Ok(fmt_small)) = (
+            make_fmt(&dwrite, 26.0, true),
+            make_fmt(&dwrite, 13.5, false),
+            make_fmt(&dwrite, 14.0, true),
+            make_fmt(&dwrite, 12.0, false),
+        ) else {
+            CoUninitialize();
+            return;
+        };
+
         let instance = GetModuleHandleW(None)
             .map(|h| HINSTANCE(h.0))
             .unwrap_or_default();
         let icon = LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1)))
             .unwrap_or_default();
-        let bg_brush = CreateSolidBrush(COLORREF(BG_COLOR));
 
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
             hIcon: icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: bg_brush,
             lpszClassName: w!("LaunaraSetupWindow"),
             ..Default::default()
         };
         RegisterClassW(&wc);
 
-        let win_w = 460;
-        let win_h = 270;
-        let sx = (GetSystemMetrics(SM_CXSCREEN) - win_w) / 2;
-        let sy = (GetSystemMetrics(SM_CYSCREEN) - win_h) / 2;
+        let tmp_w = LOGICAL_W;
+        let tmp_h = LOGICAL_H;
+        let sx = (GetSystemMetrics(SM_CXSCREEN) - tmp_w) / 2;
+        let sy = (GetSystemMetrics(SM_CYSCREEN) - tmp_h) / 2;
 
         let Ok(hwnd) = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("LaunaraSetupWindow"),
             w!("Launara Setup"),
-            WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VISIBLE,
+            WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE,
             sx.max(0),
             sy.max(0),
-            win_w,
-            win_h,
+            tmp_w,
+            tmp_h,
             None,
             None,
             Some(instance),
@@ -463,211 +1148,72 @@ fn main() {
             return;
         };
 
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let phys_w = (LOGICAL_W as f32 * dpi as f32 / 96.0).round() as i32;
+        let phys_h = (LOGICAL_H as f32 * dpi as f32 / 96.0).round() as i32;
+        let cx = (GetSystemMetrics(SM_CXSCREEN) - phys_w) / 2;
+        let cy = (GetSystemMetrics(SM_CYSCREEN) - phys_h) / 2;
+        let _ = windows::Win32::UI::WindowsAndMessaging::MoveWindow(
+            hwnd,
+            cx.max(0),
+            cy.max(0),
+            phys_w,
+            phys_h,
+            false,
+        );
+
         let dark: i32 = 1;
+        let corner: i32 = DWMWCP_ROUND.0;
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             &dark as *const i32 as *const core::ffi::c_void,
-            std::mem::size_of::<i32>() as u32,
+            4,
         );
-
-        let font_title = CreateFontW(
-            -22,
-            0,
-            0,
-            0,
-            FW_BOLD.0 as i32,
-            0,
-            0,
-            0,
-            FONT_CHARSET(0),
-            FONT_OUTPUT_PRECISION(0),
-            FONT_CLIP_PRECISION(0),
-            FONT_QUALITY(5),
-            0,
-            w!("Segoe UI"),
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &corner as *const i32 as *const core::ffi::c_void,
+            4,
         );
-        let font_body = CreateFontW(
-            -14,
-            0,
-            0,
-            0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
-            0,
-            FONT_CHARSET(0),
-            FONT_OUTPUT_PRECISION(0),
-            FONT_CLIP_PRECISION(0),
-            FONT_QUALITY(5),
-            0,
-            w!("Segoe UI"),
-        );
-        let fallback_font = GetStockObject(DEFAULT_GUI_FONT);
-        let ft = if font_title.is_invalid() {
-            fallback_font.0 as usize
-        } else {
-            font_title.0 as usize
+        let margins = MARGINS {
+            cxLeftWidth: 0,
+            cxRightWidth: 0,
+            cyTopHeight: 1,
+            cyBottomHeight: 0,
         };
-        let fb = if font_body.is_invalid() {
-            fallback_font.0 as usize
-        } else {
-            font_body.0 as usize
-        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-        let installed = install_dir().map(|d| d.join("launara.exe").exists()).unwrap_or(false);
-        let title_str = to_wide(&format!("Launara v{APP_VERSION}"));
-        let sub_str = to_wide("Browser desktop native Windows dari Lau Studio");
-        let dir_str = to_wide(&format!(
-            "Lokasi: {}",
-            install_dir()
-                .map(|d| d.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        ));
-        let btn_str = to_wide(if installed {
-            "Perbarui Launara"
-        } else {
-            "Pasang Launara"
+        let mut rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
+
+        let state = Box::new(SetupState {
+            hwnd,
+            dpi,
+            w: rc.right - rc.left,
+            h: rc.bottom - rc.top,
+            en: false,
+            desktop_shortcut: true,
+            phase: if is_installed() {
+                Phase::Installed
+            } else {
+                Phase::Ready
+            },
+            hover: Hit::None,
+            tick: 0,
+            error_msg: None,
+            d2d,
+            dwrite,
+            rt: None,
+            fmt_title,
+            fmt_sub,
+            fmt_btn,
+            fmt_small,
         });
-
-        let lbl_title = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("STATIC"),
-            PCWSTR(title_str.as_ptr()),
-            WS_CHILD | WS_VISIBLE,
-            28,
-            22,
-            390,
-            32,
-            Some(hwnd),
-            None,
-            Some(instance),
-            None,
-        )
-        .unwrap_or_default();
-        SendMessageW(lbl_title, WM_SETFONT, Some(WPARAM(ft)), Some(LPARAM(1)));
-
-        let lbl_sub = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("STATIC"),
-            PCWSTR(sub_str.as_ptr()),
-            WS_CHILD | WS_VISIBLE,
-            28,
-            56,
-            390,
-            22,
-            Some(hwnd),
-            None,
-            Some(instance),
-            None,
-        )
-        .unwrap_or_default();
-        SendMessageW(lbl_sub, WM_SETFONT, Some(WPARAM(fb)), Some(LPARAM(1)));
-
-        let lbl_dir = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("STATIC"),
-            PCWSTR(dir_str.as_ptr()),
-            WS_CHILD | WS_VISIBLE,
-            28,
-            84,
-            395,
-            22,
-            Some(hwnd),
-            None,
-            Some(instance),
-            None,
-        )
-        .unwrap_or_default();
-        SendMessageW(lbl_dir, WM_SETFONT, Some(WPARAM(fb)), Some(LPARAM(1)));
-
-        let chk_desktop = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("BUTTON"),
-            w!("Buat pintasan di Desktop"),
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
-            28,
-            116,
-            260,
-            24,
-            Some(hwnd),
-            Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
-                ID_CHK_DESKTOP as *mut core::ffi::c_void,
-            )),
-            Some(instance),
-            None,
-        )
-        .unwrap_or_default();
-        SendMessageW(chk_desktop, WM_SETFONT, Some(WPARAM(fb)), Some(LPARAM(1)));
-        SendMessageW(chk_desktop, BM_SETCHECK, Some(WPARAM(BST_CHECKED)), None);
-
-        let lbl_status = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("STATIC"),
-            w!("Siap dipasang tanpa hak Administrator."),
-            WS_CHILD | WS_VISIBLE,
-            28,
-            148,
-            395,
-            20,
-            Some(hwnd),
-            None,
-            Some(instance),
-            None,
-        )
-        .unwrap_or_default();
-        SendMessageW(lbl_status, WM_SETFONT, Some(WPARAM(fb)), Some(LPARAM(1)));
-
-        let btn_install = CreateWindowExW(
-            WINDOW_EX_STYLE::default(),
-            w!("BUTTON"),
-            PCWSTR(btn_str.as_ptr()),
-            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_DEFPUSHBUTTON as u32),
-            28,
-            182,
-            170,
-            36,
-            Some(hwnd),
-            Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
-                ID_BTN_INSTALL as *mut core::ffi::c_void,
-            )),
-            Some(instance),
-            None,
-        )
-        .unwrap_or_default();
-        SendMessageW(btn_install, WM_SETFONT, Some(WPARAM(fb)), Some(LPARAM(1)));
-
-        if installed {
-            let btn_uninst = CreateWindowExW(
-                WINDOW_EX_STYLE::default(),
-                w!("BUTTON"),
-                w!("Uninstall"),
-                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_PUSHBUTTON as u32),
-                212,
-                182,
-                110,
-                36,
-                Some(hwnd),
-                Some(windows::Win32::UI::WindowsAndMessaging::HMENU(
-                    ID_BTN_UNINSTALL as *mut core::ffi::c_void,
-                )),
-                Some(instance),
-                None,
-            )
-            .unwrap_or_default();
-            SendMessageW(btn_uninst, WM_SETFONT, Some(WPARAM(fb)), Some(LPARAM(1)));
-        }
-
-        let _ = RECT::default();
-        let ui = Box::new(SetupUi {
-            chk_desktop,
-            lbl_status,
-            bg_brush,
-            font_title,
-            font_body,
-        });
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(ui) as isize);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+        let _ = SetTimer(Some(hwnd), TIMER_TWINKLE, 320, None);
         let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = InvalidateRect(Some(hwnd), None, false);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
