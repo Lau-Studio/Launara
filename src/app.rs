@@ -5161,6 +5161,16 @@ return window.__lnrFindIdx+"/"+count;
                 self.save_config();
                 self.invalidate_chrome();
             }
+            Hit::ToggleFullScreen => {
+                self.zen_mode = !self.zen_mode;
+                if self.zen_mode {
+                    self.settings_open = false;
+                }
+                self.ruang_menu_open = false;
+                self.layout_children();
+                self.invalidate();
+            }
+            Hit::ShortcutRow(_) => {}
             Hit::SearchEngine(i) => {
                 self.search = SearchEngine::ALL[i.min(SearchEngine::ALL.len() - 1)];
                 if !self.firstrun_open {

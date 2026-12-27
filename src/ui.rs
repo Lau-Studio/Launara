@@ -123,6 +123,8 @@ pub enum Hit {
     ImportBookmarksHtml,
     ExportMarkdown,
     OpenPrivateWindow,
+    ToggleFullScreen,
+    ShortcutRow(usize),
 }
 
 /// Geometri chrome untuk lebar jendela dan keadaan saat ini.
@@ -1030,6 +1032,8 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             hits.push((Hit::ToggleBookmarks, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::ToggleMeter, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::ToggleFullScreen, rect(in_l, y, in_r, y + row_h)));
             y += row_h + s(10);
             cards.push(rect(left, card2_top, right, y));
             y += s(20);
@@ -1222,6 +1226,22 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             hits.push((Hit::SettingsPanel, rect(in_l, y, in_r, y + row_h)));
             y += row_h + s(12);
             cards.push(rect(left, card_top, right, y));
+            y += s(16);
+
+            // Kartu Pintasan Keyboard
+            let card_sc = y;
+            y += s(16);
+            headers.push((
+                tr(app, "Pintasan Keyboard", "Keyboard Shortcuts").to_string(),
+                rect(in_l, y, in_r, y + s(28)),
+            ));
+            y += s(34);
+            for i in 0..8usize {
+                hits.push((Hit::ShortcutRow(i), rect(in_l, y, in_r, y + row_h)));
+                y += row_h;
+            }
+            y += s(10);
+            cards.push(rect(left, card_sc, right, y));
             y += s(20);
         }
     }
@@ -1560,14 +1580,14 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
             if app.sidebar_open {
                 tr(
                     app,
-                    "Sembunyikan sidebar (Ctrl+B · Mode Zen: Ctrl+Shift+B)",
-                    "Hide sidebar (Ctrl+B · Zen Mode: Ctrl+Shift+B)",
+                    "Sembunyikan sidebar (Ctrl+B · FullScreen: Ctrl+Shift+B)",
+                    "Hide sidebar (Ctrl+B · FullScreen: Ctrl+Shift+B)",
                 )
             } else {
                 tr(
                     app,
-                    "Tampilkan sidebar (Ctrl+B · Mode Zen: Ctrl+Shift+B)",
-                    "Show sidebar (Ctrl+B · Zen Mode: Ctrl+Shift+B)",
+                    "Tampilkan sidebar (Ctrl+B · FullScreen: Ctrl+Shift+B)",
+                    "Show sidebar (Ctrl+B · FullScreen: Ctrl+Shift+B)",
                 )
             }
         }
@@ -3071,6 +3091,35 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 hover,
                 c,
             ),
+            Hit::ToggleFullScreen => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "FullScreen (sembunyikan rel kiri · Ctrl+Shift+B)",
+                    "FullScreen (hide left rail · Ctrl+Shift+B)",
+                ),
+                app.zen_mode,
+                hover,
+                c,
+            ),
+            Hit::ShortcutRow(i) => {
+                let (label, key) = match i {
+                    0 => (tr(app, "Buka / tutup sidebar kiri", "Toggle left sidebar"), "Ctrl+B"),
+                    1 => (
+                        tr(app, "FullScreen (sembunyikan rel kiri)", "FullScreen (hide left rail)"),
+                        "Ctrl+Shift+B",
+                    ),
+                    2 => (tr(app, "FullScreen layar penuh monitor", "Monitor fullscreen"), "F11"),
+                    3 => (tr(app, "Cari di halaman", "Find in page"), "Ctrl+F"),
+                    4 => (tr(app, "Buka kembali tab tertutup", "Reopen closed tab"), "Ctrl+Shift+T"),
+                    5 => (tr(app, "Jendela Privat (InPrivate)", "Private Window (InPrivate)"), "Ctrl+Shift+N"),
+                    6 => (tr(app, "Tangkap Kapsul Bukti", "Capture Evidence Capsule"), "Ctrl+Shift+K"),
+                    _ => (tr(app, "Panel AI", "AI Panel"), "Ctrl+Shift+A"),
+                };
+                setting_row(p, app, r, label, key, false, c);
+            }
             Hit::SearchEngine(i) => chip(
                 p,
                 app,
