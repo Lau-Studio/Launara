@@ -35,9 +35,10 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, InvalidateRect,
-    ScreenToClient, SetTextColor, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
-    FONT_QUALITY, HDC, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW,
+    InvalidateRect, MonitorFromWindow, ScreenToClient, SetTextColor, FONT_CHARSET,
+    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HDC, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -53,17 +54,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsZoomed, KillTimer, LoadCursorW,
-    LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
-    SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TranslateMessage, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS, GWLP_USERDATA,
-    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, MB_ICONERROR, MB_OK, MINMAXINFO, MSG,
-    NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsZoomed, KillTimer,
+    LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
+    SendMessageW, SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TranslateMessage, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS,
+    GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
+    HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND,
+    MB_ICONERROR, MB_OK, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER,
+    SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
     WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER,
     WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP,
     WS_VISIBLE,
@@ -135,6 +137,12 @@ pub struct Tab {
     pub parent_url: String,
     pub parent_title: String,
     pub history: Vec<HistEntry>,
+    /// Faktor zoom halaman (1.0 = 100%).
+    pub zoom: f64,
+    /// Sedang memutar audio di halaman ini.
+    pub playing_audio: bool,
+    /// Tab di-mute oleh pengguna.
+    pub muted: bool,
 }
 
 impl Tab {
@@ -524,6 +532,12 @@ pub struct App {
     creating: bool,
     /// Cache PNG favicon situs asli per host (lowercase tanpa `www.`).
     pub favicons: std::collections::HashMap<String, Vec<u8>>,
+    /// Fullscreen dari elemen web (mis. video YouTube).
+    pub html_fullscreen: bool,
+    /// Fullscreen browser via F11.
+    pub browser_fullscreen: bool,
+    /// State jendela sebelum masuk fullscreen agar bisa dipulihkan utuh.
+    pre_fs_state: Option<(bool, RECT)>,
     edit_brush: windows::Win32::Graphics::Gdi::HBRUSH,
     edit_font: windows::Win32::Graphics::Gdi::HFONT,
 }
@@ -2874,6 +2888,32 @@ impl App {
     /// WebView tab aktif, dan batas WebView Panel AI dengan tata
     /// letak chrome saat ini.
     fn layout_children(&mut self) {
+        if self.is_fullscreen() {
+            unsafe {
+                let _ = ShowWindow(self.edit, SW_HIDE);
+                let _ = ShowWindow(self.edit_multi, SW_HIDE);
+                let _ = ShowWindow(self.popup, SW_HIDE);
+            }
+            if let Some(view) = &self.ai_view {
+                view.set_visible(false);
+            }
+            if let Some(view) = &self.panel_view {
+                view.set_visible(false);
+            }
+            let full = RECT {
+                left: 0,
+                top: 0,
+                right: self.client_w.max(1),
+                bottom: self.client_h.max(1),
+            };
+            for (i, tab) in self.tabs.iter().enumerate() {
+                if let Some(view) = &tab.view {
+                    view.set_bounds(full);
+                    view.set_visible(i == self.active);
+                }
+            }
+            return;
+        }
         self.sync_popup();
         let lay = ui::layout(self);
         let s = |v: i32| self.scale(v);
@@ -3031,6 +3071,12 @@ impl App {
             match result {
                 Ok(view) => {
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                        if (tab.zoom - 1.0).abs() > 0.001 {
+                            view.set_zoom(tab.zoom);
+                        }
+                        if tab.muted {
+                            view.set_muted(true);
+                        }
                         tab.view = Some(view);
                         tab.state = TabState::Awake;
                         tab.slept_at = None;
@@ -3081,6 +3127,9 @@ impl App {
             parent_url,
             parent_title,
             history: Vec::new(),
+            zoom: 1.0,
+            playing_audio: false,
+            muted: false,
         });
         self.active = self.tabs.len() - 1;
         self.last_tab_per_ruang.insert(self.active_ruang, id);
@@ -3089,6 +3138,112 @@ impl App {
         self.set_address_text(url);
         self.layout_children();
         self.invalidate();
+    }
+
+    pub fn is_fullscreen(&self) -> bool {
+        self.html_fullscreen || self.browser_fullscreen
+    }
+
+    /// Terapkan ukuran jendela monitor penuh saat masuk fullscreen, atau
+    /// pulihkan posisi/maximized sebelumnya saat keluar fullscreen.
+    fn apply_fullscreen_window(&mut self) {
+        let want = self.is_fullscreen();
+        unsafe {
+            if want && self.pre_fs_state.is_none() {
+                let mut rc = RECT::default();
+                let _ = GetWindowRect(self.hwnd, &mut rc);
+                self.pre_fs_state = Some((self.is_maximized, rc));
+                let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    let r = mi.rcMonitor;
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        Some(HWND_TOP),
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
+                    );
+                }
+            } else if !want {
+                if let Some((was_max, rc)) = self.pre_fs_state.take() {
+                    if was_max {
+                        let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
+                    } else {
+                        let _ = SetWindowPos(
+                            self.hwnd,
+                            None,
+                            rc.left,
+                            rc.top,
+                            rc.right - rc.left,
+                            rc.bottom - rc.top,
+                            SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOOWNERZORDER,
+                        );
+                    }
+                }
+            }
+            let mut client = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut client);
+            self.client_w = client.right - client.left;
+            self.client_h = client.bottom - client.top;
+        }
+        self.layout_children();
+        self.invalidate();
+    }
+
+    /// Ubah zoom tab aktif: `dir > 0` perbesar, `dir < 0` perkecil, `0` reset 100%.
+    fn adjust_zoom(&mut self, dir: i32) {
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let next = next_zoom(tab.zoom, dir);
+        tab.zoom = next;
+        if let Some(view) = &tab.view {
+            view.set_zoom(next);
+        }
+        let pct = (next * 100.0).round() as i32;
+        self.toast(format!("Zoom {pct}%"));
+    }
+
+    /// Buka kembali tab terakhir yang baru ditutup (Ctrl+Shift+T).
+    fn reopen_closed_tab(&mut self) {
+        let Some(rec) = self.arsip.pop() else {
+            self.toast(
+                self.tr("Tidak ada tab tertutup", "No closed tabs")
+                    .to_string(),
+            );
+            return;
+        };
+        if rec.ruang != self.active_ruang && self.ruangs.iter().any(|r| r.id == rec.ruang) {
+            self.switch_ruang(rec.ruang);
+        }
+        self.new_tab(&rec.url, rec.origin, rec.parent);
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            if !rec.title.is_empty() {
+                tab.title = rec.title;
+            }
+            tab.purpose = rec.purpose;
+        }
+        self.dirty = true;
+        self.invalidate_chrome();
+    }
+
+    /// Mute atau unmute audio tab tertentu.
+    fn toggle_mute_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        let next = !tab.muted;
+        tab.muted = next;
+        if let Some(view) = &tab.view {
+            view.set_muted(next);
+        }
+        self.invalidate_chrome();
     }
 
     fn close_tab(&mut self, index: usize) {
@@ -3848,6 +4003,7 @@ impl App {
         match hit {
             Hit::Tab(i) => self.switch_tab(i),
             Hit::CloseTab(i) => self.close_tab(i),
+            Hit::MuteTab(i) => self.toggle_mute_tab(i),
             Hit::NewTab => {
                 let home = self.home_url();
                 self.new_tab(&home, Origin::Manual, 0);
@@ -4482,6 +4638,32 @@ impl App {
             }
             return;
         }
+        if kind == webview::EVENT_FULLSCREEN {
+            if index == self.active {
+                let fs = self.tabs[index]
+                    .view
+                    .as_ref()
+                    .map(|v| v.contains_fullscreen())
+                    .unwrap_or(false);
+                if fs != self.html_fullscreen {
+                    self.html_fullscreen = fs;
+                    self.apply_fullscreen_window();
+                }
+            }
+            return;
+        }
+        if kind == webview::EVENT_AUDIO {
+            if let Some((playing, muted)) = self.tabs[index]
+                .view
+                .as_ref()
+                .map(|v| (v.is_playing_audio(), v.is_muted()))
+            {
+                self.tabs[index].playing_audio = playing;
+                self.tabs[index].muted = muted;
+                self.invalidate_chrome();
+            }
+            return;
+        }
         if kind == webview::EVENT_FAVICON {
             let mut changed = false;
             for (fid, png) in webview::take_favicons() {
@@ -5072,6 +5254,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 LRESULT(0)
             }
+            WM_MBUTTONDOWN => {
+                // Klik tengah (middle-click) pada tab menutupnya.
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                if let Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) = ui::hit_test(app, x, y) {
+                    app.close_tab(i);
+                }
+                LRESULT(0)
+            }
             WM_MOUSEMOVE => {
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
@@ -5593,6 +5784,9 @@ pub fn run() -> Result<(), String> {
             dpi: GetDpiForWindow(hwnd).max(96),
             creating: false,
             favicons: std::collections::HashMap::new(),
+            html_fullscreen: false,
+            browser_fullscreen: false,
+            pre_fs_state: None,
             edit_brush: CreateSolidBrush(colorref(theme::colors(theme_index).field)),
             edit_font: Default::default(),
         });
@@ -5658,6 +5852,9 @@ pub fn run() -> Result<(), String> {
                 parent_url: rec.parent_url.clone(),
                 parent_title: rec.parent_title.clone(),
                 history: rec.history.clone(),
+                zoom: 1.0,
+                playing_audio: false,
+                muted: false,
             });
         }
         let visible = app.visible_tabs();
@@ -5712,8 +5909,12 @@ fn handle_shortcut(app: &mut App, vk: usize) -> bool {
         let shift = GetKeyState(0x10) < 0; // VK_SHIFT
         let alt = GetKeyState(VK_LMENU.0 as i32) < 0;
         let focus = GetFocus();
-        // Esc menutup Pengaturan/fokus chrome; Esc di EDIT dan
-        // popover ditangani subclass/wndproc masing-masing.
+        // Esc menutup fullscreen browser / Pengaturan / fokus chrome.
+        if vk == VK_ESCAPE.0 as usize && app.browser_fullscreen {
+            app.browser_fullscreen = false;
+            app.apply_fullscreen_window();
+            return true;
+        }
         if vk == VK_ESCAPE.0 as usize && focus == app.hwnd {
             if app.settings_open {
                 app.settings_open = false;
@@ -5783,11 +5984,37 @@ fn handle_accelerator(app: &mut App, vk: usize, mods: isize) {
 fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
     unsafe {
         match (ctrl, alt, vk) {
+            (false, false, 0x7A) => {
+                // F11: toggle fullscreen browser.
+                app.browser_fullscreen = !app.browser_fullscreen;
+                app.apply_fullscreen_window();
+                true
+            }
+            (true, _, 0x54) if shift => {
+                // Ctrl+Shift+T: buka kembali tab tertutup terakhir.
+                app.reopen_closed_tab();
+                true
+            }
             (true, _, 0x54) => {
                 // Ctrl+T
                 app.refresh_edit_font();
                 let home = app.home_url();
                 app.new_tab(&home, Origin::Manual, 0);
+                true
+            }
+            (true, _, 0xBB | 0x6B) => {
+                // Ctrl++ / Ctrl+Numpad+
+                app.adjust_zoom(1);
+                true
+            }
+            (true, _, 0xBD | 0x6D) => {
+                // Ctrl+- / Ctrl+Numpad-
+                app.adjust_zoom(-1);
+                true
+            }
+            (true, _, 0x30 | 0x60) => {
+                // Ctrl+0 / Ctrl+Numpad0
+                app.adjust_zoom(0);
                 true
             }
             (true, _, 0xBC) => {
@@ -5857,9 +6084,45 @@ fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, 
     }
 }
 
+/// Langkah zoom standar browser (50% - 300%).
+const ZOOM_STEPS: &[f64] = &[
+    0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+];
+
+pub fn next_zoom(current: f64, dir: i32) -> f64 {
+    if dir == 0 {
+        return 1.0;
+    }
+    if dir > 0 {
+        for &step in ZOOM_STEPS {
+            if step > current + 0.005 {
+                return step;
+            }
+        }
+        *ZOOM_STEPS.last().unwrap()
+    } else {
+        for &step in ZOOM_STEPS.iter().rev() {
+            if step < current - 0.005 {
+                return step;
+            }
+        }
+        ZOOM_STEPS[0]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_steps_clamp_and_reset() {
+        assert_eq!(next_zoom(1.0, 1), 1.1);
+        assert_eq!(next_zoom(1.1, 1), 1.25);
+        assert_eq!(next_zoom(3.0, 1), 3.0);
+        assert_eq!(next_zoom(1.0, -1), 0.9);
+        assert_eq!(next_zoom(0.5, -1), 0.5);
+        assert_eq!(next_zoom(1.75, 0), 1.0);
+    }
 
     #[test]
     fn alamat_vs_pencarian() {

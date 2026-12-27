@@ -1,8 +1,8 @@
 [package]
 name = "launara"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
-description = "Launara — browser desktop Windows dari Lau Studio (v0.7: rombak UI Direct2D/DirectWrite frameless)"
+description = "Launara — browser desktop Windows dari Lau Studio (v0.8: Fase A fullscreen, zoom, reopen/middle-click, audio mute)"
 license = "MIT"
 
 # Dependensi sengaja ramping: hanya binding Win32 dan WebView2.

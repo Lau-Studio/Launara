@@ -52,6 +52,7 @@ pub enum Hit {
     RailPanel(usize),
     Tab(usize),
     CloseTab(usize),
+    MuteTab(usize),
     NewTab,
     Back,
     Forward,
@@ -1291,13 +1292,26 @@ pub fn hit_test(app: &App, x: i32, y: i32) -> Hit {
     }
     for (idx, r) in &lay.tabs {
         if contains(r, x, y) {
-            if (*idx == app.active
+            let show_close = *idx == app.active
                 || app.hover == Hit::Tab(*idx)
                 || app.hover == Hit::CloseTab(*idx)
-                || r.right - r.left > app.scale(150))
-                && x >= r.right - app.scale(26)
-            {
+                || app.hover == Hit::MuteTab(*idx)
+                || r.right - r.left > app.scale(150);
+            if show_close && x >= r.right - app.scale(26) {
                 return Hit::CloseTab(*idx);
+            }
+            if let Some(t) = app.tabs.get(*idx) {
+                if t.playing_audio || t.muted {
+                    let mute_right = if show_close {
+                        r.right - app.scale(26)
+                    } else {
+                        r.right - app.scale(4)
+                    };
+                    let mute_left = mute_right - app.scale(20);
+                    if x >= mute_left && x < mute_right {
+                        return Hit::MuteTab(*idx);
+                    }
+                }
             }
             return Hit::Tab(*idx);
         }
@@ -1391,7 +1405,7 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
         Hit::SleepOthers => Some(lay.sleep_button),
         Hit::PanelButton => Some(lay.panel_button),
         Hit::BookmarkStar => Some(lay.bookmark_star),
-        Hit::Tab(i) | Hit::CloseTab(i) => {
+        Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => {
             lay.tabs.iter().find(|(idx, _)| *idx == i).map(|(_, r)| *r)
         }
         Hit::Bookmark(i) | Hit::BookmarkDelete(i) => lay.bookmarks.get(i).copied(),
@@ -2042,7 +2056,9 @@ pub fn draw(p: &mut Painter, app: &App) {
             let i = *i;
             let tab = &app.tabs[i];
             let active = i == app.active;
-            let hover = app.hover == Hit::Tab(i) || app.hover == Hit::CloseTab(i);
+            let hover = app.hover == Hit::Tab(i)
+                || app.hover == Hit::CloseTab(i)
+                || app.hover == Hit::MuteTab(i);
             if active {
                 p.round_fill(r, 7.0, c.field);
                 p.round_outline(r, 7.0, c.hover, 1.0);
@@ -2095,11 +2111,13 @@ pub fn draw(p: &mut Painter, app: &App) {
                     TabState::Discarded => theme::lerp(c.dim, c.bar, 0.6),
                 }
             };
+            let has_audio = tab.playing_audio || tab.muted;
+            let audio_w = if has_audio { s(20) } else { 0 };
             let mark_w = if tab.state == TabState::Awake { 0 } else { s(16) };
             let title_rect = rect(
                 fav.right + s(8),
                 r.top,
-                r.right - if active || hover { s(24) } else { s(8) } - mark_w,
+                r.right - if active || hover { s(24) } else { s(8) } - audio_w - mark_w,
                 r.bottom,
             );
             p.text(
@@ -2110,8 +2128,33 @@ pub fn draw(p: &mut Painter, app: &App) {
                 if active { Weight::SemiBold } else { Weight::Normal },
                 Align::Left,
             );
-            let mark_cx = r.right - if active || hover { s(30) } else { s(14) };
-            let mark_cy = (r.top + r.bottom) / 2;
+            let cy = (r.top + r.bottom) / 2;
+            let mut right_edge = r.right - if active || hover { s(26) } else { s(6) };
+            if has_audio {
+                let ax = right_edge - s(9);
+                if app.hover == Hit::MuteTab(i) {
+                    p.round_fill_alpha(
+                        &rect(ax - s(8), cy - s(8), ax + s(8), cy + s(8)),
+                        999.0,
+                        c.hover,
+                        0.9,
+                    );
+                }
+                p.icon(
+                    if tab.muted {
+                        Icon::VolumeMuted
+                    } else {
+                        Icon::Volume
+                    },
+                    ax,
+                    cy,
+                    11.5,
+                    if tab.muted { c.dim } else { c.accent },
+                );
+                right_edge -= s(20);
+            }
+            let mark_cx = right_edge - s(6);
+            let mark_cy = cy;
             match tab.state {
                 TabState::Sleeping => p.icon_filled(Icon::Moon, mark_cx, mark_cy, 12.0, c.dim),
                 TabState::Discarded => {

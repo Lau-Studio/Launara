@@ -126,6 +126,8 @@ pub enum Icon {
     #[allow(dead_code)]
     ChevronDown,
     Check,
+    Volume,
+    VolumeMuted,
 }
 
 /// Warna tema `0xRRGGBB` + alpha 0..1 menjadi D2D1_COLOR_F.
@@ -1205,6 +1207,36 @@ fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1Path
                 p.begin(3.2, 8.6, false);
                 p.line(6.6, 12.0);
                 p.line(12.8, 4.4);
+                p.end(false);
+            }
+            Icon::Volume => {
+                p.begin(2.4, 6.2, false);
+                p.line(5.2, 6.2);
+                p.line(8.6, 3.4);
+                p.line(8.6, 12.6);
+                p.line(5.2, 9.8);
+                p.line(2.4, 9.8);
+                p.end(true);
+                p.begin(11.0, 5.8, false);
+                p.bezier(12.4, 7.0, 12.4, 9.0, 11.0, 10.2);
+                p.end(false);
+                p.begin(12.8, 4.0, false);
+                p.bezier(14.8, 6.2, 14.8, 9.8, 12.8, 12.0);
+                p.end(false);
+            }
+            Icon::VolumeMuted => {
+                p.begin(2.4, 6.2, false);
+                p.line(5.2, 6.2);
+                p.line(8.6, 3.4);
+                p.line(8.6, 12.6);
+                p.line(5.2, 9.8);
+                p.line(2.4, 9.8);
+                p.end(true);
+                p.begin(10.8, 6.0, false);
+                p.line(14.2, 10.0);
+                p.end(false);
+                p.begin(14.2, 6.0, false);
+                p.line(10.8, 10.0);
                 p.end(false);
             }
         }

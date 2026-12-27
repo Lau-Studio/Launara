@@ -15,18 +15,21 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2Environment, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
     ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment,
     ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2_2,
-    ICoreWebView2_3, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, CoTaskMemPWSTR,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    DocumentTitleChangedEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
-    GetFaviconCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
+    ContainsFullScreenElementChangedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
+    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
+    IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
+    NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
     PermissionRequestedEventHandler, SourceChangedEventHandler, TrySuspendCompletedHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
@@ -43,13 +46,14 @@ pub const ACCEL_ALT: isize = 4;
 /// Pintasan tingkat browser yang tetap aktif walau fokus di dalam WebView2.
 /// Sengaja tidak mencegat Ctrl+C/V/X/A/Z/F atau tombol ketik halaman.
 pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
-    if !ctrl && !alt && vk == 0x75 {
-        // F6: fokus chrome
+    if !ctrl && !alt && (vk == 0x75 || vk == 0x7A) {
+        // F6 (fokus chrome) / F11 (fullscreen browser)
         return true;
     }
     if ctrl && !alt {
         return match vk {
-            0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x4A | 0xBC => true, // T, W, L, R, D, J, ','
+            0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x4A | 0xBC => true, // T (+Shift+T), W, L, R, D, J, ','
+            0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true,        // Zoom + / - / 0
             0x4B | 0x41 if shift => true,                           // Ctrl+Shift+K, Ctrl+Shift+A
             _ => false,
         };
@@ -92,6 +96,10 @@ pub const EVENT_SCRIPT: isize = 7;
 pub const EVENT_PERMISSION: isize = 8;
 /// Favicon PNG asli situs siap diambil lewat `take_favicons`.
 pub const EVENT_FAVICON: isize = 9;
+/// Elemen halaman (mis. video YouTube) masuk/keluar fullscreen.
+pub const EVENT_FULLSCREEN: isize = 10;
+/// Status audio (memutar suara / mute) tab berubah.
+pub const EVENT_AUDIO: isize = 11;
 
 /// Antrean favicon PNG: (id tab, byte PNG).
 static FAVICONS: std::sync::Mutex<Vec<(usize, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
@@ -338,6 +346,9 @@ pub struct TabView {
     token_web_resource: i64,
     token_accel: i64,
     token_favicon: Option<i64>,
+    token_fullscreen: i64,
+    token_audio: Option<i64>,
+    token_muted: Option<i64>,
 }
 
 /// Buat environment WebView2 bersama untuk semua tab.
@@ -608,6 +619,56 @@ pub fn create_tab_view(
     }
 
     let token_accel = attach_accelerator_handler(&controller, parent)?;
+    let mut token_fullscreen = 0i64;
+    unsafe {
+        let p = post;
+        webview
+            .add_ContainsFullScreenElementChanged(
+                &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |_, _| {
+                    p(EVENT_FULLSCREEN);
+                    Ok(())
+                })),
+                &mut token_fullscreen,
+            )
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    let mut token_audio = None;
+    let mut token_muted = None;
+    {
+        use windows::core::Interface;
+        if let Ok(wv8) = webview.cast::<ICoreWebView2_8>() {
+            let mut ta = 0i64;
+            let p = post;
+            if unsafe {
+                wv8.add_IsDocumentPlayingAudioChanged(
+                    &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |_, _| {
+                        p(EVENT_AUDIO);
+                        Ok(())
+                    })),
+                    &mut ta,
+                )
+            }
+            .is_ok()
+            {
+                token_audio = Some(ta);
+            }
+            let mut tm = 0i64;
+            let p = post;
+            if unsafe {
+                wv8.add_IsMutedChanged(
+                    &IsMutedChangedEventHandler::create(Box::new(move |_, _| {
+                        p(EVENT_AUDIO);
+                        Ok(())
+                    })),
+                    &mut tm,
+                )
+            }
+            .is_ok()
+            {
+                token_muted = Some(tm);
+            }
+        }
+    }
     let mut token_favicon = None;
     {
         use windows::core::Interface;
@@ -643,6 +704,9 @@ pub fn create_tab_view(
         token_web_resource,
         token_accel,
         token_favicon,
+        token_fullscreen,
+        token_audio,
+        token_muted,
     };
     view.navigate(url);
     Ok(view)
@@ -825,6 +889,54 @@ impl TabView {
         }
     }
 
+    /// True bila halaman saat ini menampilkan elemen fullscreen (mis. video).
+    pub fn contains_fullscreen(&self) -> bool {
+        let mut val = windows::core::BOOL(0);
+        unsafe {
+            self.webview
+                .ContainsFullScreenElement(&mut val)
+                .is_ok()
+                && val.as_bool()
+        }
+    }
+
+    /// Atur faktor zoom WebView2 (mis. 1.0 = 100%, 1.25 = 125%).
+    pub fn set_zoom(&self, factor: f64) {
+        unsafe {
+            let _ = self.controller.SetZoomFactor(factor);
+        }
+    }
+
+    /// True bila tab sedang memutar audio.
+    pub fn is_playing_audio(&self) -> bool {
+        use windows::core::Interface;
+        let Ok(wv8) = self.webview.cast::<ICoreWebView2_8>() else {
+            return false;
+        };
+        let mut val = windows::core::BOOL(0);
+        unsafe { wv8.IsDocumentPlayingAudio(&mut val).is_ok() && val.as_bool() }
+    }
+
+    /// True bila tab sedang di-mute.
+    pub fn is_muted(&self) -> bool {
+        use windows::core::Interface;
+        let Ok(wv8) = self.webview.cast::<ICoreWebView2_8>() else {
+            return false;
+        };
+        let mut val = windows::core::BOOL(0);
+        unsafe { wv8.IsMuted(&mut val).is_ok() && val.as_bool() }
+    }
+
+    /// Mute atau unmute audio tab ini.
+    pub fn set_muted(&self, muted: bool) {
+        use windows::core::Interface;
+        if let Ok(wv8) = self.webview.cast::<ICoreWebView2_8>() {
+            unsafe {
+                let _ = wv8.SetIsMuted(muted);
+            }
+        }
+    }
+
     /// Lepas event dan tutup controller. Dipanggil saat tab ditutup
     /// atau tab di-discard Mode Hemat (view menjadi None).
     pub fn close(self) {
@@ -841,6 +953,20 @@ impl TabView {
             let _ = self
                 .webview
                 .remove_WebResourceRequested(self.token_web_resource);
+            let _ = self
+                .webview
+                .remove_ContainsFullScreenElementChanged(self.token_fullscreen);
+            if self.token_audio.is_some() || self.token_muted.is_some() {
+                use windows::core::Interface;
+                if let Ok(wv8) = self.webview.cast::<ICoreWebView2_8>() {
+                    if let Some(ta) = self.token_audio {
+                        let _ = wv8.remove_IsDocumentPlayingAudioChanged(ta);
+                    }
+                    if let Some(tm) = self.token_muted {
+                        let _ = wv8.remove_IsMutedChanged(tm);
+                    }
+                }
+            }
             if let Some(tok) = self.token_favicon {
                 use windows::core::Interface;
                 if let Ok(wv15) = self.webview.cast::<ICoreWebView2_15>() {
@@ -978,6 +1104,11 @@ mod tests {
         assert!(is_browser_accelerator(true, true, false, 0x41)); // Ctrl+Shift+A
         assert!(is_browser_accelerator(false, false, true, 0x25)); // Alt+Left
         assert!(is_browser_accelerator(false, false, false, 0x75)); // F6
+        assert!(is_browser_accelerator(false, false, false, 0x7A)); // F11
+        assert!(is_browser_accelerator(true, true, false, 0x54)); // Ctrl+Shift+T
+        assert!(is_browser_accelerator(true, false, false, 0xBB)); // Ctrl++
+        assert!(is_browser_accelerator(true, false, false, 0xBD)); // Ctrl+-
+        assert!(is_browser_accelerator(true, false, false, 0x30)); // Ctrl+0
         // Tombol milik halaman tidak boleh dicegat
         assert!(!is_browser_accelerator(true, false, false, 0x43)); // Ctrl+C
         assert!(!is_browser_accelerator(true, false, false, 0x56)); // Ctrl+V

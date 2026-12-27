@@ -6,9 +6,9 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
 
 ---
 
-## Status Terkini (v0.7)
+## Status Terkini (v0.8 — Fase A)
 
-- **Build & Tes:** `46/46 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
+- **Build & Tes:** `47/47 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
 - **Identitas & Logo:** Ejaan resmi **Launara**, simbol **AL3 · Roda Orbit** solid tanpa gradien/glow (panduan lengkap di [`assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md`](assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md)).
 - **Bawaan Instalasi Segar:** Kosong — tidak ada ruang contoh, bookmark bawaan, kapsul contoh, atau prompt contoh. Ruang awal hanya satu: **Pribadi**.
 
@@ -22,7 +22,11 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
 - Chrome digambar dengan **Direct2D + DirectWrite** (fallback *software* otomatis + *recreate target* saat *device loss*), dipadukan dengan kontrol `EDIT` native untuk address bar agar caret, seleksi, dan IME Windows tetap akurat.
 - **8 tema resmi Launara:** Monokrom, Gameboy, Piksel Biru, Sakura, Kaset, Batu Bata, Giok, dan Sepia.
 - **Favicon situs asli:** Mengambil favicon PNG langsung dari WebView2 (`ICoreWebView2_15::GetFavicon`) dan merendernya via WIC + Direct2D di daftar tab & bookmark (jatuh ke inisial huruf bila belum tersedia).
-- **Pintasan keyboard dari dalam halaman:** Event `AcceleratorKeyPressed` WebView2 meneruskan `Ctrl+T/W/L/R/D/J/,`, `Ctrl+Shift+K/A`, `Alt+←/→`, dan `F6` meski fokus berada di dalam halaman web.
+- **Pintasan keyboard dari dalam halaman:** Event `AcceleratorKeyPressed` WebView2 meneruskan `Ctrl+T/W/L/R/D/J/,`, `Ctrl+Shift+T/K/A`, `Ctrl++/-/0`, `Alt+←/→`, `F6`, dan `F11` meski fokus berada di dalam halaman web.
+- **Fullscreen video & browser:** `ContainsFullScreenElementChanged` (mis. YouTube fullscreen) dan `F11` menyembunyikan seluruh chrome & memperluas jendela ke layar penuh monitor, lalu memulihkan posisi sebelumnya saat keluar.
+- **Zoom halaman (`Ctrl++` / `Ctrl+-` / `Ctrl+0`):** Langkah zoom 50%–300% per tab via `SetZoomFactor` + notifikasi persentase zoom.
+- **Reopen Closed Tab (`Ctrl+Shift+T`) & Middle-click tutup tab:** Buka kembali tab terakhir dari arsip dan tutup tab cepat dengan klik tengah.
+- **Audio & Mute per tab:** Deteksi tab bersuara via `ICoreWebView2_8` + ikon speaker/mute 1-klik di baris tab sidebar.
 
 ### 2. Ruang Launara (F7)
 - Setiap ruang memiliki daftar tab, jejak, catatan, pantauan, dan kotak prompt terpisah.
@@ -68,7 +72,7 @@ Panel samping dirender via HTML/CSS di WebView2 (`src/panel_ui.rs`) yang otomati
 
 ### Perintah Build & Tes
 ```powershell
-# Jalankan seluruh unit test (46/46)
+# Jalankan seluruh unit test (47/47)
 cargo test
 
 # Build rilis
