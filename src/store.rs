@@ -106,6 +106,7 @@ pub struct TabRecord {
     pub parent_url: String,
     pub parent_title: String,
     pub history: Vec<HistEntry>,
+    pub pinned: bool,
 }
 
 /// Satu Ruang Launara (PRD F7).
@@ -418,7 +419,7 @@ fn unesc(s: &str) -> String {
 
 fn render_tab(kind: &str, t: &TabRecord, out: &mut String) {
     out.push_str(&format!(
-        "{kind}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "{kind}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         t.id,
         t.ruang,
         t.parent,
@@ -429,6 +430,7 @@ fn render_tab(kind: &str, t: &TabRecord, out: &mut String) {
         esc(&t.purpose),
         esc(&t.parent_url),
         esc(&t.parent_title),
+        if t.pinned { "1" } else { "0" },
     ));
 }
 
@@ -561,6 +563,7 @@ fn parse_tab(fields: &[&str]) -> Option<TabRecord> {
         parent_url: unesc(fields[9]),
         parent_title: unesc(fields[10]),
         history: Vec::new(),
+        pinned: fields.get(11).copied() == Some("1"),
     })
 }
 
@@ -817,6 +820,7 @@ mod tests {
                 url: "https://example.com/".to_string(),
                 title: "Contoh — ünicode ✓".to_string(),
             }],
+            pinned: true,
         });
         d.tabs.push(TabRecord {
             id: 2,
@@ -830,6 +834,7 @@ mod tests {
             parent_url: "https://duckduckgo.com/".to_string(),
             parent_title: "pencarian".to_string(),
             history: Vec::new(),
+            pinned: false,
         });
         d.bookmarks.push(Bookmark {
             title: "Contoh\tTab".to_string(),
@@ -853,6 +858,7 @@ mod tests {
             parent_url: String::new(),
             parent_title: String::new(),
             history: Vec::new(),
+            pinned: false,
         });
         d
     }

@@ -53,22 +53,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsZoomed, KillTimer,
-    LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW,
-    SendMessageW, SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
+    MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
+    SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS,
     GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
     HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND,
-    MB_ICONERROR, MB_OK, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER,
-    SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER,
-    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP,
-    WS_VISIBLE,
+    MB_ICONERROR, MB_OK, MF_GRAYED, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, NCCALCSIZE_PARAMS,
+    SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+    WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW,
+    WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 const EM_SETSEL: u32 = 0x00B1;
@@ -143,6 +144,8 @@ pub struct Tab {
     pub playing_audio: bool,
     /// Tab di-mute oleh pengguna.
     pub muted: bool,
+    /// Tab disematkan (pinned) di bagian atas daftar tab ruangnya.
+    pub pinned: bool,
 }
 
 impl Tab {
@@ -160,6 +163,7 @@ impl Tab {
             parent_url: self.parent_url.clone(),
             parent_title: self.parent_title.clone(),
             history: self.history.clone(),
+            pinned: self.pinned,
         }
     }
 }
@@ -538,6 +542,10 @@ pub struct App {
     pub browser_fullscreen: bool,
     /// State jendela sebelum masuk fullscreen agar bisa dipulihkan utuh.
     pre_fs_state: Option<(bool, RECT)>,
+    /// Offset gulir vertikal daftar Favorit + Tab di sidebar kiri (piksel).
+    pub sidebar_scroll: i32,
+    /// State drag-and-drop urutan tab di sidebar: (indeks tab, y awal, sudah bergerak).
+    tab_drag: Option<(usize, i32, bool)>,
     edit_brush: windows::Win32::Graphics::Gdi::HBRUSH,
     edit_font: windows::Win32::Graphics::Gdi::HFONT,
 }
@@ -865,14 +873,22 @@ impl App {
             .count()
     }
 
-    /// Indeks runtime tab-tab ruang aktif, urutan tampil di tab bar.
+    /// Indeks runtime tab-tab ruang aktif, urutan tampil di tab bar
+    /// (tab ter-pin selalu tampil di atas sebelum tab biasa).
     pub fn visible_tabs(&self) -> Vec<usize> {
-        self.tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.ruang == self.active_ruang)
-            .map(|(i, _)| i)
-            .collect()
+        let mut pinned = Vec::new();
+        let mut normal = Vec::new();
+        for (i, t) in self.tabs.iter().enumerate() {
+            if t.ruang == self.active_ruang {
+                if t.pinned {
+                    pinned.push(i);
+                } else {
+                    normal.push(i);
+                }
+            }
+        }
+        pinned.extend(normal);
+        pinned
     }
 
     pub fn active_ruang_name(&self) -> &str {
@@ -3130,6 +3146,7 @@ impl App {
             zoom: 1.0,
             playing_audio: false,
             muted: false,
+            pinned: false,
         });
         self.active = self.tabs.len() - 1;
         self.last_tab_per_ruang.insert(self.active_ruang, id);
@@ -3244,6 +3261,256 @@ impl App {
             view.set_muted(next);
         }
         self.invalidate_chrome();
+    }
+
+    /// Sematkan / lepas pin tab (tab ter-pin tampil di atas & persisten).
+    fn toggle_pin_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return;
+        };
+        tab.pinned = !tab.pinned;
+        self.dirty = true;
+        self.invalidate_chrome();
+    }
+
+    /// Duplikat tab tertentu di ruang aktif.
+    fn duplicate_tab(&mut self, index: usize) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let (url, id) = (tab.url.clone(), tab.id);
+        self.new_tab(&url, Origin::Tautan, id);
+    }
+
+    /// Tidurkan satu tab non-aktif secara eksplisit.
+    fn sleep_single_tab(&mut self, index: usize) {
+        if index == self.active || index >= self.tabs.len() {
+            return;
+        }
+        let tab = &mut self.tabs[index];
+        if let Some(view) = &tab.view {
+            view.set_visible(false);
+            if !view.try_suspend(self.hwnd, tab.id) {
+                view.set_low_memory(true);
+                tab.state = TabState::LowMemory;
+            }
+        } else {
+            tab.state = TabState::Sleeping;
+        }
+        tab.slept_at = Some(Instant::now());
+        self.invalidate_chrome();
+    }
+
+    /// Pindahkan tab ke ruang lain.
+    fn move_tab_to_ruang(&mut self, index: usize, target_ruang: usize) {
+        if index >= self.tabs.len() || !self.ruangs.iter().any(|r| r.id == target_ruang) {
+            return;
+        }
+        if self.tabs[index].ruang == target_ruang {
+            return;
+        }
+        let was_active = index == self.active;
+        self.tabs[index].ruang = target_ruang;
+        if let Some(view) = &self.tabs[index].view {
+            view.set_visible(false);
+            let _ = view.try_suspend(self.hwnd, self.tabs[index].id);
+        }
+        self.dirty = true;
+        if was_active {
+            let visible = self.visible_tabs();
+            if visible.is_empty() {
+                let home = self.home_url();
+                self.new_tab(&home, Origin::Manual, 0);
+            } else {
+                self.active = visible[0];
+                self.sync_active();
+            }
+        } else {
+            self.invalidate_chrome();
+        }
+    }
+
+    /// Tutup semua tab lain di ruang aktif (kecuali tab `keep` dan tab ter-pin).
+    fn close_other_tabs(&mut self, keep: usize) {
+        if keep >= self.tabs.len() {
+            return;
+        }
+        let keep_id = self.tabs[keep].id;
+        let ruang = self.tabs[keep].ruang;
+        let mut i = 0;
+        while i < self.tabs.len() {
+            if self.tabs[i].ruang == ruang && self.tabs[i].id != keep_id && !self.tabs[i].pinned {
+                let mut tab = self.tabs.remove(i);
+                let mut rec = tab.record();
+                if let Some(view) = tab.view.take() {
+                    view.close();
+                }
+                rec.history.clear();
+                self.arsip.push(rec);
+            } else {
+                i += 1;
+            }
+        }
+        if self.arsip.len() > store::ARSIP_MAKS {
+            let excess = self.arsip.len() - store::ARSIP_MAKS;
+            self.arsip.drain(..excess);
+        }
+        if let Some(pos) = self.tabs.iter().position(|t| t.id == keep_id) {
+            self.active = pos;
+        }
+        self.dirty = true;
+        self.sync_active();
+    }
+
+    /// Geser posisi tab `from` ke indeks `to` (drag-and-drop sidebar)
+    /// tanpa merusak `self.active`. Hanya mengizinkan geser dalam grup pin yang sama.
+    fn reorder_tab(&mut self, from: usize, to: usize) -> bool {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return false;
+        }
+        if self.tabs[from].ruang != self.tabs[to].ruang
+            || self.tabs[from].pinned != self.tabs[to].pinned
+        {
+            return false;
+        }
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if let Some(aid) = active_id {
+            if let Some(pos) = self.tabs.iter().position(|t| t.id == aid) {
+                self.active = pos;
+            }
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// Tampilkan menu konteks klik kanan Win32 native untuk tab `index`.
+    fn show_tab_context_menu(&mut self, index: usize, client_x: i32, client_y: i32) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        let pinned = tab.pinned;
+        let muted = tab.muted;
+        let is_active = index == self.active;
+        let cur_ruang = tab.ruang;
+        let en = self.tr("id", "en") == "en";
+        let other_ruangs: Vec<(usize, String)> = self
+            .ruangs
+            .iter()
+            .filter(|r| r.id != cur_ruang)
+            .map(|r| (r.id, r.name.clone()))
+            .collect();
+
+        const CMD_PIN: usize = 1;
+        const CMD_DUP: usize = 2;
+        const CMD_MUTE: usize = 3;
+        const CMD_SLEEP: usize = 4;
+        const CMD_CLOSE_OTHERS: usize = 5;
+        const CMD_CLOSE: usize = 6;
+        const CMD_MOVE_BASE: usize = 100;
+
+        let cmd = unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return;
+            };
+            let add_item = |id: usize, label: &str, grayed: bool| {
+                let w: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+                let flags = if grayed {
+                    MF_STRING | MF_GRAYED
+                } else {
+                    MF_STRING
+                };
+                let _ = AppendMenuW(menu, flags, id, PCWSTR(w.as_ptr()));
+            };
+            add_item(
+                CMD_PIN,
+                match (pinned, en) {
+                    (true, false) => "Lepas pin tab",
+                    (true, true) => "Unpin tab",
+                    (false, false) => "Pin tab",
+                    (false, true) => "Pin tab",
+                },
+                false,
+            );
+            add_item(
+                CMD_DUP,
+                if en { "Duplicate tab" } else { "Duplikat tab" },
+                false,
+            );
+            add_item(
+                CMD_MUTE,
+                match (muted, en) {
+                    (true, false) => "Bunyikan tab",
+                    (true, true) => "Unmute tab",
+                    (false, false) => "Bisukan tab",
+                    (false, true) => "Mute tab",
+                },
+                false,
+            );
+            add_item(
+                CMD_SLEEP,
+                if en { "Sleep tab" } else { "Tidurkan tab" },
+                is_active,
+            );
+            if !other_ruangs.is_empty() {
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                for (k, (_, name)) in other_ruangs.iter().enumerate() {
+                    let lbl = if en {
+                        format!("Move to {name}")
+                    } else {
+                        format!("Pindah ke Ruang {name}")
+                    };
+                    add_item(CMD_MOVE_BASE + k, &lbl, false);
+                }
+            }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            add_item(
+                CMD_CLOSE_OTHERS,
+                if en {
+                    "Close other tabs"
+                } else {
+                    "Tutup tab lain"
+                },
+                false,
+            );
+            add_item(
+                CMD_CLOSE,
+                if en { "Close tab" } else { "Tutup tab" },
+                false,
+            );
+
+            let mut pt = POINT {
+                x: client_x,
+                y: client_y,
+            };
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+            let chosen = TrackPopupMenu(
+                menu,
+                TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                Some(0),
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            chosen.0 as usize
+        };
+
+        match cmd {
+            CMD_PIN => self.toggle_pin_tab(index),
+            CMD_DUP => self.duplicate_tab(index),
+            CMD_MUTE => self.toggle_mute_tab(index),
+            CMD_SLEEP => self.sleep_single_tab(index),
+            CMD_CLOSE_OTHERS => self.close_other_tabs(index),
+            CMD_CLOSE => self.close_tab(index),
+            c if c >= CMD_MOVE_BASE && c < CMD_MOVE_BASE + other_ruangs.len() => {
+                let target = other_ruangs[c - CMD_MOVE_BASE].0;
+                self.move_tab_to_ruang(index, target);
+            }
+            _ => {}
+        }
     }
 
     fn close_tab(&mut self, index: usize) {
@@ -5233,6 +5500,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         app.drag_scrollbar(y);
                     }
                 } else {
+                    if let Hit::Tab(i) = hit {
+                        app.tab_drag = Some((i, y, false));
+                    }
                     app.on_click(hit);
                 }
                 app.invalidate();
@@ -5241,16 +5511,21 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_LBUTTONUP => {
                 app.pressed = Hit::None;
                 app.scroll_drag = None;
+                app.tab_drag = None;
                 let _ = ReleaseCapture();
                 app.invalidate();
                 LRESULT(0)
             }
             WM_RBUTTONDOWN => {
-                // Klik kanan bookmark menghapusnya.
+                // Klik kanan bookmark menghapusnya; klik kanan tab membuka menu konteks.
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
-                if let Hit::Bookmark(i) | Hit::BookmarkDelete(i) = ui::hit_test(app, x, y) {
-                    app.delete_bookmark(i);
+                match ui::hit_test(app, x, y) {
+                    Hit::Bookmark(i) | Hit::BookmarkDelete(i) => app.delete_bookmark(i),
+                    Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => {
+                        app.show_tab_context_menu(i, x, y);
+                    }
+                    _ => {}
                 }
                 LRESULT(0)
             }
@@ -5269,6 +5544,27 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if app.scroll_drag.is_some() {
                     app.drag_scrollbar(y);
                     return LRESULT(0);
+                }
+                if let Some((drag_idx, start_y, mut dragging)) = app.tab_drag {
+                    if !dragging && (y - start_y).abs() >= app.scale(5) {
+                        dragging = true;
+                        app.tab_drag = Some((drag_idx, start_y, true));
+                    }
+                    if dragging {
+                        let lay = ui::layout(app);
+                        if let Some((target_idx, _)) = lay
+                            .tabs
+                            .iter()
+                            .find(|(_, r)| y >= r.top && y < r.bottom)
+                            .copied()
+                        {
+                            if target_idx != drag_idx && app.reorder_tab(drag_idx, target_idx) {
+                                app.tab_drag = Some((target_idx, y, true));
+                                app.invalidate_chrome();
+                            }
+                        }
+                        return LRESULT(0);
+                    }
                 }
                 let hit = ui::hit_test(app, x, y);
                 if hit != app.hover {
@@ -5298,6 +5594,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = ScreenToClient(hwnd, &mut pt);
                 let delta = ((wparam.0 >> 16) & 0xffff) as i16 as i32;
                 let lay = ui::layout(app);
+                let in_sidebar = lay
+                    .sidebar_rect
+                    .map(|r| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
+                    .unwrap_or(false);
+                if in_sidebar && lay.sidebar_scroll_max > 0 {
+                    app.sidebar_scroll =
+                        (app.sidebar_scroll - delta / 2).clamp(0, lay.sidebar_scroll_max);
+                    app.invalidate_chrome();
+                    return LRESULT(0);
+                }
                 let in_panel = lay
                     .panel
                     .map(|r| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
@@ -5787,6 +6093,8 @@ pub fn run() -> Result<(), String> {
             html_fullscreen: false,
             browser_fullscreen: false,
             pre_fs_state: None,
+            sidebar_scroll: 0,
+            tab_drag: None,
             edit_brush: CreateSolidBrush(colorref(theme::colors(theme_index).field)),
             edit_font: Default::default(),
         });
@@ -5855,6 +6163,7 @@ pub fn run() -> Result<(), String> {
                 zoom: 1.0,
                 playing_audio: false,
                 muted: false,
+                pinned: rec.pinned,
             });
         }
         let visible = app.visible_tabs();

@@ -6,7 +6,7 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
 
 ---
 
-## Status Terkini (v0.8 — Fase A)
+## Status Terkini (v0.9 — Fase B)
 
 - **Build & Tes:** `47/47 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
 - **Identitas & Logo:** Ejaan resmi **Launara**, simbol **AL3 · Roda Orbit** solid tanpa gradien/glow (panduan lengkap di [`assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md`](assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md)).
@@ -27,6 +27,7 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
 - **Zoom halaman (`Ctrl++` / `Ctrl+-` / `Ctrl+0`):** Langkah zoom 50%–300% per tab via `SetZoomFactor` + notifikasi persentase zoom.
 - **Reopen Closed Tab (`Ctrl+Shift+T`) & Middle-click tutup tab:** Buka kembali tab terakhir dari arsip dan tutup tab cepat dengan klik tengah.
 - **Audio & Mute per tab:** Deteksi tab bersuara via `ICoreWebView2_8` + ikon speaker/mute 1-klik di baris tab sidebar.
+- **Manajemen Tab & Sidebar (Fase B):** Gulir vertikal di sidebar untuk 20+ tab/bookmark (dengan clipping D2D + indikator scrollbar), **Pin Tab** (selalu di atas, tersimpan di `data.txt`, terlindungi dari Tutup Tab Lain), **menu konteks klik kanan tab** (Pin, Duplikat, Bisukan, Tidurkan, Pindah Ruang, Tutup Lainnya, Tutup), dan **drag-and-drop urutan tab** di sidebar.
 
 ### 2. Ruang Launara (F7)
 - Setiap ruang memiliki daftar tab, jejak, catatan, pantauan, dan kotak prompt terpisah.

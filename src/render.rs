@@ -128,6 +128,7 @@ pub enum Icon {
     Check,
     Volume,
     VolumeMuted,
+    Pin,
 }
 
 /// Warna tema `0xRRGGBB` + alpha 0..1 menjadi D2D1_COLOR_F.
@@ -1237,6 +1238,20 @@ fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1Path
                 p.end(false);
                 p.begin(14.2, 6.0, false);
                 p.line(10.8, 10.0);
+                p.end(false);
+            }
+            Icon::Pin => {
+                p.begin(9.8, 2.4, false);
+                p.line(13.6, 6.2);
+                p.line(11.4, 8.4);
+                p.line(9.6, 8.0);
+                p.line(7.2, 10.4);
+                p.line(5.6, 8.8);
+                p.line(8.0, 6.4);
+                p.line(7.6, 4.6);
+                p.end(true);
+                p.begin(6.4, 9.6, false);
+                p.line(2.6, 13.4);
                 p.end(false);
             }
         }

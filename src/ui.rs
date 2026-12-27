@@ -132,6 +132,8 @@ pub struct Layout {
     /// Tombol ikon mode di rel kiri (index ke PanelTab::ALL, rect).
     pub rail_panels: Vec<(usize, RECT)>,
     pub sidebar_header: Option<RECT>,
+    pub sidebar_scroll_rect: Option<RECT>,
+    pub sidebar_scroll_max: i32,
     pub sidebar_fav_header: Option<RECT>,
     pub sidebar_tabs_header: Option<RECT>,
     pub sidebar_ruang_header: Option<RECT>,
@@ -321,6 +323,8 @@ pub fn layout(app: &App) -> Layout {
     let mut bookmarks = Vec::new();
     let mut ruang_pills = Vec::new();
     let mut sidebar_header = None;
+    let mut sidebar_scroll_rect = None;
+    let mut sidebar_scroll_max = 0;
     let mut sidebar_fav_header = None;
     let mut sidebar_tabs_header = None;
     let mut sidebar_ruang_header = None;
@@ -426,15 +430,29 @@ pub fn layout(app: &App) -> Layout {
             sidebar_ruang_input = Some(rect(sb.left + s(8), ry + s(2), sb.right - s(8), ry + s(28)));
         }
 
-        let mut y = address.bottom + s(10);
+        let scroll_top = address.bottom + s(6);
+        let scroll_bottom = (ruang_top - s(4)).max(scroll_top + s(40));
+        sidebar_scroll_rect = Some(rect(sb.left, scroll_top, sb.right, scroll_bottom));
+        let scroll_view_h = (scroll_bottom - scroll_top).max(1);
+
+        let content_top = scroll_top + s(4);
+        let mut y = content_top;
+        // Hitung tinggi total konten terlebih dahulu agar scroll ter-clamp.
+        if app.show_bookmarks && !app.bookmarks.is_empty() {
+            y += s(20) + app.bookmarks.len() as i32 * s(26) + s(6);
+        }
+        let vis_tabs = app.visible_tabs();
+        y += s(20) + vis_tabs.len() as i32 * s(32) + s(6);
+        let total_h = y - content_top;
+        sidebar_scroll_max = (total_h - scroll_view_h).max(0);
+        let scroll_off = app.sidebar_scroll.clamp(0, sidebar_scroll_max);
+
+        let mut y = content_top - scroll_off;
         // Bagian Favorit (Bookmark vertikal) bila ada
         if app.show_bookmarks && !app.bookmarks.is_empty() {
             sidebar_fav_header = Some(rect(sb.left + s(12), y, sb.right - s(12), y + s(18)));
             y += s(20);
             for _ in &app.bookmarks {
-                if y + s(26) > ruang_top - s(60) {
-                    break;
-                }
                 bookmarks.push(rect(sb.left + s(8), y, sb.right - s(8), y + s(24)));
                 y += s(26);
             }
@@ -444,10 +462,7 @@ pub fn layout(app: &App) -> Layout {
         // Bagian Tab Terbuka (Vertical Tabs gaya Linear)
         sidebar_tabs_header = Some(rect(sb.left + s(12), y, sb.right - s(12), y + s(18)));
         y += s(20);
-        for idx in app.visible_tabs() {
-            if y + s(32) > ruang_top - s(6) {
-                break;
-            }
+        for idx in vis_tabs {
             tabs.push((idx, rect(sb.left + s(8), y, sb.right - s(8), y + s(30))));
             y += s(32);
         }
@@ -770,6 +785,8 @@ pub fn layout(app: &App) -> Layout {
         toggle_sidebar,
         rail_panels,
         sidebar_header,
+        sidebar_scroll_rect,
+        sidebar_scroll_max,
         sidebar_fav_header,
         sidebar_tabs_header,
         sidebar_ruang_header,
@@ -1290,30 +1307,36 @@ pub fn hit_test(app: &App, x: i32, y: i32) -> Hit {
     if contains(&lay.ruang_button, x, y) {
         return Hit::RuangButton;
     }
-    for (idx, r) in &lay.tabs {
-        if contains(r, x, y) {
-            let show_close = *idx == app.active
-                || app.hover == Hit::Tab(*idx)
-                || app.hover == Hit::CloseTab(*idx)
-                || app.hover == Hit::MuteTab(*idx)
-                || r.right - r.left > app.scale(150);
-            if show_close && x >= r.right - app.scale(26) {
-                return Hit::CloseTab(*idx);
-            }
-            if let Some(t) = app.tabs.get(*idx) {
-                if t.playing_audio || t.muted {
-                    let mute_right = if show_close {
-                        r.right - app.scale(26)
-                    } else {
-                        r.right - app.scale(4)
-                    };
-                    let mute_left = mute_right - app.scale(20);
-                    if x >= mute_left && x < mute_right {
-                        return Hit::MuteTab(*idx);
+    let in_sb_scroll = lay
+        .sidebar_scroll_rect
+        .map(|sr| contains(&sr, x, y))
+        .unwrap_or(true);
+    if in_sb_scroll {
+        for (idx, r) in &lay.tabs {
+            if contains(r, x, y) {
+                let show_close = *idx == app.active
+                    || app.hover == Hit::Tab(*idx)
+                    || app.hover == Hit::CloseTab(*idx)
+                    || app.hover == Hit::MuteTab(*idx)
+                    || r.right - r.left > app.scale(150);
+                if show_close && x >= r.right - app.scale(26) {
+                    return Hit::CloseTab(*idx);
+                }
+                if let Some(t) = app.tabs.get(*idx) {
+                    if t.playing_audio || t.muted {
+                        let mute_right = if show_close {
+                            r.right - app.scale(26)
+                        } else {
+                            r.right - app.scale(4)
+                        };
+                        let mute_left = mute_right - app.scale(20);
+                        if x >= mute_left && x < mute_right {
+                            return Hit::MuteTab(*idx);
+                        }
                     }
                 }
+                return Hit::Tab(*idx);
             }
-            return Hit::Tab(*idx);
         }
     }
     if contains(&lay.new_tab, x, y) {
@@ -1352,14 +1375,16 @@ pub fn hit_test(app: &App, x: i32, y: i32) -> Hit {
     if contains(&lay.bookmark_star, x, y) {
         return Hit::BookmarkStar;
     }
-    for (i, r) in lay.bookmarks.iter().enumerate() {
-        if contains(r, x, y) {
-            if (app.hover == Hit::Bookmark(i) || app.hover == Hit::BookmarkDelete(i))
-                && x >= r.right - app.scale(22)
-            {
-                return Hit::BookmarkDelete(i);
+    if in_sb_scroll {
+        for (i, r) in lay.bookmarks.iter().enumerate() {
+            if contains(r, x, y) {
+                if (app.hover == Hit::Bookmark(i) || app.hover == Hit::BookmarkDelete(i))
+                    && x >= r.right - app.scale(22)
+                {
+                    return Hit::BookmarkDelete(i);
+                }
+                return Hit::Bookmark(i);
             }
-            return Hit::Bookmark(i);
         }
     }
     Hit::None
@@ -1976,6 +2001,11 @@ pub fn draw(p: &mut Painter, app: &App) {
             );
         }
 
+        // Area gulir vertikal Favorit + Tab Terbuka (di-clip agar tidak
+        // menimpa header address bar atau footer Ruang di bawah).
+        if let Some(sr) = lay.sidebar_scroll_rect {
+            p.push_clip(&sr);
+        }
         // Bagian Favorit (Bookmark vertikal)
         if let Some(fh) = lay.sidebar_fav_header {
             p.text(
@@ -2112,12 +2142,13 @@ pub fn draw(p: &mut Painter, app: &App) {
                 }
             };
             let has_audio = tab.playing_audio || tab.muted;
+            let pin_w = if tab.pinned { s(16) } else { 0 };
             let audio_w = if has_audio { s(20) } else { 0 };
             let mark_w = if tab.state == TabState::Awake { 0 } else { s(16) };
             let title_rect = rect(
                 fav.right + s(8),
                 r.top,
-                r.right - if active || hover { s(24) } else { s(8) } - audio_w - mark_w,
+                r.right - if active || hover { s(24) } else { s(8) } - pin_w - audio_w - mark_w,
                 r.bottom,
             );
             p.text(
@@ -2153,6 +2184,11 @@ pub fn draw(p: &mut Painter, app: &App) {
                 );
                 right_edge -= s(20);
             }
+            if tab.pinned {
+                let px = right_edge - s(7);
+                p.icon(Icon::Pin, px, cy, 10.5, c.accent);
+                right_edge -= s(16);
+            }
             let mark_cx = right_edge - s(6);
             let mark_cy = cy;
             match tab.state {
@@ -2185,6 +2221,18 @@ pub fn draw(p: &mut Painter, app: &App) {
                         c.dim
                     },
                 );
+            }
+        }
+        if let Some(sr) = lay.sidebar_scroll_rect {
+            p.pop_clip();
+            if lay.sidebar_scroll_max > 0 {
+                let track_h = (sr.bottom - sr.top).max(1);
+                let total_h = track_h + lay.sidebar_scroll_max;
+                let thumb_h = ((track_h * track_h) / total_h).max(s(22)).min(track_h);
+                let off = app.sidebar_scroll.clamp(0, lay.sidebar_scroll_max);
+                let thumb_y = sr.top + ((track_h - thumb_h) * off) / lay.sidebar_scroll_max;
+                let thumb = rect(sr.right - s(4), thumb_y, sr.right - s(1), thumb_y + thumb_h);
+                p.round_fill_alpha(&thumb, 2.0, c.dim, 0.45);
             }
         }
 
