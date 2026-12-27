@@ -31,8 +31,9 @@ use windows::Win32::Foundation::{
     GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
@@ -684,27 +685,49 @@ impl App {
                 let _ = DwmExtendFrameIntoClientArea(self.popup, &margins);
             }
             if !self.peek_hwnd.is_invalid() {
+                let corner_none: i32 = DWMWCP_DONOTROUND.0;
+                let no_border: u32 = DWMWA_COLOR_NONE;
+                let sheet = MARGINS {
+                    cxLeftWidth: -1,
+                    cxRightWidth: -1,
+                    cyTopHeight: -1,
+                    cyBottomHeight: -1,
+                };
                 let _ = DwmSetWindowAttribute(
                     self.peek_hwnd,
                     DWMWA_USE_IMMERSIVE_DARK_MODE,
                     &dark as *const i32 as *const core::ffi::c_void,
                     4,
                 );
+                // Jangan bulatkan sudut peek overlay & matikan border DWM 1px agar
+                // tidak ada piksel halaman web bocor di sudut tepi saat FullScreen.
                 let _ = DwmSetWindowAttribute(
                     self.peek_hwnd,
                     DWMWA_WINDOW_CORNER_PREFERENCE,
-                    &corner_small as *const i32 as *const core::ffi::c_void,
+                    &corner_none as *const i32 as *const core::ffi::c_void,
                     4,
                 );
-                // Acrylic blur hitam gelap transparan (~40% tembus) lewat SetWindowCompositionAttribute
-                // agar warna kaca tetap gelap mengikuti tema sidebar, bukan abu-abu terang bawaan Windows.
-                let r = ((c.bar >> 16) & 0xff) as u32;
-                let g = ((c.bar >> 8) & 0xff) as u32;
-                let b = (c.bar & 0xff) as u32;
-                let abgr: u32 = (0xA4u32 << 24) | (b << 16) | (g << 8) | r;
-                apply_acrylic_blur(self.peek_hwnd, abgr);
+                let _ = DwmSetWindowAttribute(
+                    self.peek_hwnd,
+                    DWMWA_BORDER_COLOR,
+                    &no_border as *const u32 as *const core::ffi::c_void,
+                    4,
+                );
+                // Wajib MARGINS(-1) agar DWM membaca channel alpha premultiplied dari Direct2D
+                // dan merender Acrylic blur gelap transparan 40% di balik latar belakang.
+                let _ = DwmExtendFrameIntoClientArea(self.peek_hwnd, &sheet);
+                apply_acrylic_blur(self.peek_hwnd, self.peek_acrylic_abgr());
             }
         }
+    }
+
+    fn peek_acrylic_abgr(&self) -> u32 {
+        let c = theme::colors(self.theme);
+        let r = ((c.bar >> 16) & 0xff) as u32;
+        let g = ((c.bar >> 8) & 0xff) as u32;
+        let b = (c.bar & 0xff) as u32;
+        // 0x99 (~60% solid = 40% transparan blur) dengan warna gelap c.bar
+        (0x99u32 << 24) | (b << 16) | (g << 8) | r
     }
 
     /// Gambar chrome jendela utama satu frame Direct2D. Bila
@@ -798,6 +821,14 @@ impl App {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
                 if !self.peek_shown {
+                    let sheet = MARGINS {
+                        cxLeftWidth: -1,
+                        cxRightWidth: -1,
+                        cyTopHeight: -1,
+                        cyBottomHeight: -1,
+                    };
+                    let _ = DwmExtendFrameIntoClientArea(self.peek_hwnd, &sheet);
+                    apply_acrylic_blur(self.peek_hwnd, self.peek_acrylic_abgr());
                     let _ = ShowWindow(
                         self.peek_hwnd,
                         windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(4),

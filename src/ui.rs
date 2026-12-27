@@ -2108,11 +2108,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     // --- 1. Rel Ikon Paling Kiri (46px, gaya Linear) ---
     if lay.rail_rect.right > 0 {
         let peek = force_peek || (app.zen_mode && app.zen_peek);
-        if peek {
-            // Biarkan Acrylic blur hitam transparan dari SetWindowCompositionAttribute
-            // tampil bersih; cukup tint ultra-tipis (alpha 0.08) agar warna tema terasa.
-            p.fill_alpha(&lay.rail_rect, c.bar, 0.08);
-        } else {
+        if !peek {
             p.fill(&lay.rail_rect, c.bar);
         }
         // Garis pemisah rel kiri: saat top strip aktif (chrome_h > 0), mulai dari
@@ -2271,10 +2267,9 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     // --- 2. Sidebar Kiri Gaya Linear (216px, bisa di-collapse) ---
     if let Some(sb) = lay.sidebar_rect {
         let peek = force_peek || (app.zen_mode && app.zen_peek);
-        // Warna latar sidebar sama persis dengan rel kiri (`c.bar`) agar menyatu & senada.
-        if peek {
-            p.fill_alpha(&sb, c.bar, 0.08);
-        } else {
+        // Warna latar sidebar sama persis dengan rel kiri (`c.bar`) agar menyatu & senada;
+        // saat peek, biarkan alpha=0 supaya DWM Acrylic gelap transparan 40% tampil bersih.
+        if !peek {
             p.fill(&sb, c.bar);
         }
         p.line_alpha(
