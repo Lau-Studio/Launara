@@ -2113,12 +2113,25 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         } else {
             p.fill(&lay.rail_rect, c.bar);
         }
+        // Garis pemisah rel kiri: saat top strip aktif (chrome_h > 0), mulai dari
+        // chrome_h - 1 supaya sudut kiri atas menyatu mulus membentuk bingkai L tanpa sambungan.
+        // Saat sidebar terbuka, pakai garis tipis halus (alpha 0.18) agar rel + sidebar senada.
+        let line_y0 = if lay.chrome_h > 0 && lay.sidebar_rect.is_none() {
+            lay.chrome_h - 1
+        } else {
+            0
+        };
+        let line_alpha = if lay.sidebar_rect.is_some() {
+            0.18
+        } else {
+            0.45
+        };
         p.line_alpha(
-            (lay.rail_rect.right - 1, 0),
+            (lay.rail_rect.right - 1, line_y0),
             (lay.rail_rect.right - 1, app.client_h),
-            if peek { c.accent } else { c.hover },
+            c.hover,
             1.0,
-            0.55,
+            line_alpha,
         );
         p.logo(&lay.logo, c.bar, c.grad_a, c.grad_b);
         // Tombol toggle sidebar kiri
@@ -2256,19 +2269,18 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     // --- 2. Sidebar Kiri Gaya Linear (216px, bisa di-collapse) ---
     if let Some(sb) = lay.sidebar_rect {
         let peek = force_peek || (app.zen_mode && app.zen_peek);
-        let sb_bg = theme::lerp(c.bar, c.field, 0.14);
+        // Warna latar sidebar sama persis dengan rel kiri (`c.bar`) agar menyatu & senada.
         if peek {
-            // Tint tipis (alpha 0.22) di atas DWM Acrylic blur agar tembus & buram halus.
-            p.fill_alpha(&sb, sb_bg, 0.22);
+            p.fill_alpha(&sb, c.bar, 0.22);
         } else {
-            p.fill(&sb, sb_bg);
+            p.fill(&sb, c.bar);
         }
         p.line_alpha(
             (sb.right - 1, 0),
             (sb.right - 1, app.client_h),
-            if peek { c.accent } else { c.hover },
-            if peek { 1.5 } else { 1.0 },
-            if peek { 0.85 } else { 0.65 },
+            c.hover,
+            1.0,
+            0.45,
         );
 
         // Header sidebar: nama Ruang aktif + tombol kelola Ruang + lingkaran '+' Tab Baru
@@ -2671,11 +2683,11 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     if lay.chrome_h > 0 {
         p.fill(&rect(lay.left_w, 0, app.client_w, lay.chrome_h), c.bar);
         p.line_alpha(
-            (lay.left_w, lay.chrome_h - 1),
+            ((lay.left_w - 1).max(0), lay.chrome_h - 1),
             (app.client_w, lay.chrome_h - 1),
             c.hover,
             1.0,
-            0.65,
+            0.45,
         );
     }
     for (r, hit, icon, enabled) in [
