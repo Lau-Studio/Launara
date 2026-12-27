@@ -1,0 +1,107 @@
+# Launara
+
+> *“Jelajahi dunia, ingat jalan pulangnya.”*
+
+Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-room* dengan Rust, Win32, Direct2D/DirectWrite, dan Microsoft Edge WebView2 — ringan, hemat RAM, tanpa Electron, dan menjaga jejak riset serta privasi pengguna secara lokal.
+
+---
+
+## Status Terkini (v0.7)
+
+- **Build & Tes:** `44/44 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
+- **Identitas & Logo:** Ejaan resmi **Launara**, simbol **AL3 · Roda Orbit** solid tanpa gradien/glow (panduan lengkap di [`assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md`](assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md)).
+- **Bawaan Instalasi Segar:** Kosong — tidak ada ruang contoh, bookmark bawaan, kapsul contoh, atau prompt contoh. Ruang awal hanya satu: **Pribadi**.
+
+---
+
+## Fitur Utama
+
+### 1. Tata Letak Opsi B (Linear / Arc Style, Frameless)
+- **Zero top bar:** Jendela Win32 *frameless* yang selalu dibuka *maximized*, mendukung *resize* 8 arah, Aero Snap, sudut membulat DWM, dan kesadaran DPI per-monitor.
+- **Icon rail 46 px** di sisi kiri + **sidebar kiri *collapsible* 248 px** untuk navigasi tab, ruang, bookmark, dan kontrol cepat.
+- Chrome digambar dengan **Direct2D + DirectWrite** (fallback *software* otomatis + *recreate target* saat *device loss*), dipadukan dengan kontrol `EDIT` native untuk address bar agar caret, seleksi, dan IME Windows tetap akurat.
+- **8 tema resmi Launara:** Monokrom, Gameboy, Piksel Biru, Sakura, Kaset, Batu Bata, Giok, dan Sepia.
+
+### 2. Ruang Launara (F7)
+- Setiap ruang memiliki daftar tab, jejak, catatan, pantauan, dan kotak prompt terpisah.
+- **Manajemen ruang *inline*:** tambah, ubah nama (*rename*), dan hapus ruang langsung dari sidebar tanpa dialog terpisah.
+- Pindah ruang otomatis menidurkan tab ruang sebelumnya untuk menghemat memori.
+
+### 3. Panel Samping Modern WebView2 (Sinkron Tema)
+Panel samping dirender via HTML/CSS di WebView2 (`src/panel_ui.rs`) yang otomatis menyelaraskan warna dengan tema aktif:
+- **Catatan (Kapsul Bukti + Buku Klaim — F3 & F4):** Simpan kutipan teks terpilih beserta URL, judul, waktu, dan tab asal sebagai Kapsul; tautkan kapsul ke Klaim untuk melihat kekuatan bukti berbasis keragaman domain sumber.
+- **Jejak Tab (F2):** Catat asal-usul setiap tab (manual, bookmark, address bar, tautan induk via `NewWindowRequested`), tujuan tab, silsilah leluhur → anak, dan riwayat navigasi per tab.
+- **Pantau Ubah (F5):** Pantau perubahan konten halaman secara berkala di *controller* tersembunyi tanpa mengganggu tab aktif.
+- **Kotak Prompt Berversi (F10):** Simpan prompt per ruang dengan riwayat versi (sunting selalu membuat versi baru, bisa dipulihkan) dan salin bersama konteks halaman aktif.
+- **Panel AI (F10):** Buka layanan AI pilihan pengguna (ChatGPT, Claude, Gemini, DeepSeek, atau URL kustom) memakai akun sendiri. Tidak ada pengiriman isi halaman otomatis — konteks disalin ke clipboard untuk ditempel manual.
+- **Izin Terlihat (F6, *auto-popup*):** Tangkap `PermissionRequested` WebView2 (kamera, mikrofon, lokasi, notifikasi, clipboard), tahan dengan *deferral*, dan simpan keputusan per domain+jenis.
+- **Mode Hemat (klik dari meter RAM):** Lihat status RAM, tidurkan tab lain 1-klik, kelola whitelist anti-tidur, dan pengecualian pemblokir pelacak per situs.
+
+### 4. Mode Hemat & Pengukuran RAM Real (F8 / F9)
+- **Pengukuran RAM real:** Mengukur `PrivateUsage` nyata proses Launara beserta seluruh proses anak WebView2 (bukan estimasi fiktif).
+- **Tab tidur (F8) & Mode Hemat (F9):** Membekukan tab nonaktif via `ICoreWebView2_3::TrySuspend` (atau menurunkan ke level memori `LOW` jika tab sedang memutar audio).
+- **Tidur otomatis fleksibel:** Pilihan **30 detik / 1 / 5 / 15 / 30 menit** atau Mati, ditambah opsi *discard* opsional dan *whitelist* domain anti-tidur.
+
+### 5. Privasi & Pemblokir Pelacak Ringan
+- **Pemblokir pelacak ringan** berbasis `WebResourceRequested` WebView2.
+- **Pengecualian 1-klik per situs** tersedia langsung dari panel **Mode Hemat** dan **Pengaturan > Privasi**.
+- **Privasi URL:** Paksa HTTPS (kecuali localhost/IP lokal) dan pembersihan parameter pelacak (`utm_*`, `fbclid`, `gclid`, dsb.).
+- **Hapus data browsing:** Membersihkan data lokal tersimpan dan cookie profil WebView2 (`DeleteAllCookies`).
+
+### 6. Full-Page Settings
+- Halaman Pengaturan layar penuh yang bersih mencakup: **Tampilan**, **Awal & Pencarian**, **Mode Hemat & RAM**, **Privasi & Izin**, **AI**, dan **Data & Tentang**.
+- Seluruh konfigurasi disimpan lokal di `%APPDATA%\Launara\config.txt` dan data sesi di `%APPDATA%\Launara\data.txt` (tulis atomik).
+
+---
+
+## Cara Build & Menjalankan di Windows
+
+### Prasyarat
+1. Windows 10 atau Windows 11 (x64).
+2. [Rustup](https://rustup.rs) dengan toolchain GNU:
+   ```powershell
+   rustup default stable-x86_64-pc-windows-gnu
+   ```
+3. Microsoft Edge WebView2 Runtime (sudah terpasang bawaan di Windows 11 dan sebagian besar Windows 10).
+
+### Perintah Build & Tes
+```powershell
+# Jalankan seluruh unit test (44/44)
+cargo test
+
+# Build rilis
+cargo build --release
+
+# Jalankan aplikasi
+.\target\release\launara.exe
+```
+
+---
+
+## Arsitektur Kode
+
+Dependensi sengaja dijaga minimal — hanya `windows = "0.62"` dan `webview2-com = "=0.39.1"`.
+
+| Berkas | Tanggung Jawab |
+|---|---|
+| `src/main.rs` | Entry point: inisialisasi COM + kesadaran DPI, memanggil `app::run` |
+| `src/app.rs` | State aplikasi, `wndproc`, manajemen tab & ruang, panel samping, Panel AI, pintasan, timer Mode Hemat |
+| `src/ui.rs` | Tata letak Opsi B (icon rail, collapsible sidebar, full-page settings, first-run) & hit testing |
+| `src/render.rs` | Renderer Direct2D/DirectWrite: brush, teks, ikon path, logo AL3 Roda Orbit, fallback software |
+| `src/panel_ui.rs` | Renderer HTML/CSS panel samping WebView2 sinkron tema (Catatan, Jejak, Pantau, Prompt, Izin, Mode Hemat) |
+| `src/webview.rs` | Environment/controller WebView2, navigasi, suspend/resume, `NewWindowRequested`, `PermissionRequested`, `WebResourceRequested` |
+| `src/hemat.rs` | Logika Mode Hemat, jadwal tidur otomatis, dan pengukuran RAM `PrivateUsage` proses + anak |
+| `src/settings.rs` | Konfigurasi aplikasi, mesin pencari, layanan AI, HTTPS/tracker, whitelist anti-tidur, pengecualian pelacak |
+| `src/store.rs` | Penyimpanan lokal atomik (`data.txt`): ruang, tab, jejak, bookmark, kapsul, klaim, pantauan, izin, prompt |
+| `src/bukti.rs` | Logika Kapsul Bukti, status Buku Klaim, hash Pantau Ubah, dan keputusan Izin Terlihat |
+| `src/prompt.rs` | Logika Kotak Prompt berversi dan penyusunan konteks halaman untuk clipboard |
+| `src/theme.rs` | 8 tema resmi Launara berbasis palet netral |
+| `build.rs` & `assets/launara.rc` | Penyematan ikon `.exe` (`favicon.ico`) saat build Windows |
+
+---
+
+## Prinsip Pengembangan
+
+- **100% Clean-Room:** Seluruh kode ditulis mandiri tanpa mengambil kode dari proyek lain.
+- **Lokal & Transparan:** Tidak ada telemetri, tidak ada langganan AI bawaan, tidak ada pengiriman data halaman ke AI tanpa tindakan eksplisit pengguna.
+- **Lisensi:** MIT.

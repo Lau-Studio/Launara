@@ -1,0 +1,1135 @@
+//! Renderer chrome Launara: Direct2D + DirectWrite (v0.7).
+//!
+//! Menggantikan gambar GDI v0.1-v0.6. Semua permukaan chrome,
+//! panel samping, popover menu Ruang, Pengaturan, dan first-run
+//! digambar lewat `Painter` di modul ini: anti-alias per primitif,
+//! teks ClearType, gradien linear, alpha brush, ikon path garis
+//! (stroke 1.8, ujung membulat, grid 16px) dan logo AL3 Roda Orbit
+//! sebagai geometri D2D. Tidak ada crate UI tambahan; hanya feature
+//! `windows` yang bertambah.
+//!
+//! Koordinat: piksel fisik jendela (tata letak ui.rs sudah
+//! diskalakan DPI). Render target dipasang DPI 96 supaya satuan
+//! D2D sama dengan piksel fisik dan hit testing tidak bergeser.
+//! Ukuran font/radius/stroke diberikan dalam piksel logis dan
+//! diskalakan `Painter` mengikuti DPI.
+//!
+//! Fallback: bila render target hardware gagal dibuat, dicoba
+//! render target software (`D2D1_RENDER_TARGET_TYPE_SOFTWARE`).
+//! Bila `EndDraw` melaporkan `D2DERR_RECREATE_TARGET` (device
+//! loss), target dibuang dan dibuat ulang pada frame berikutnya.
+//! Bila factory Direct2D/DirectWrite sendiri gagal, `Renderer::new`
+//! mengembalikan None dan jendela tetap hidup tanpa gambar chrome
+//! (EDIT dan WebView2 tetap bekerja); batas itu dicatat di README.
+//! Tidak ada renderer GDI kedua.
+
+use std::collections::HashMap;
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_UNKNOWN, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP,
+    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Factory, ID2D1GeometrySink, ID2D1HwndRenderTarget, ID2D1PathGeometry,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
+    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+};
+
+/// HRESULT D2DERR_RECREATE_TARGET: target harus dibuat ulang.
+const D2DERR_RECREATE_TARGET: i32 = 0x8899_000Cu32 as i32;
+
+/// Bobot teks yang dipakai chrome.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Weight {
+    Normal,
+    SemiBold,
+    #[allow(dead_code)]
+    Bold,
+}
+
+impl Weight {
+    fn dwrite(self) -> DWRITE_FONT_WEIGHT {
+        match self {
+            Weight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
+            Weight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            Weight::Bold => DWRITE_FONT_WEIGHT_BOLD,
+        }
+    }
+}
+
+/// Perataan teks horizontal dalam rect.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+impl Align {
+    fn dwrite(self) -> DWRITE_TEXT_ALIGNMENT {
+        match self {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        }
+    }
+}
+
+/// Ikon garis grid 16px. Digambar sebagai path D2D sendiri supaya
+/// tidak bergantung font ikon (Fluent/MDL2 hanya cadangan yang
+/// tidak dipakai selama path ini ada).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Icon {
+    Back,
+    Forward,
+    Home,
+    Reload,
+    Search,
+    Lock,
+    Kapsul,
+    Eye,
+    Shield,
+    Moon,
+    Leaf,
+    Panel,
+    Star,
+    Gear,
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+    Plus,
+    #[allow(dead_code)]
+    ChevronDown,
+    Check,
+}
+
+/// Warna tema `0xRRGGBB` + alpha 0..1 menjadi D2D1_COLOR_F.
+fn color_f(c: u32, alpha: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: ((c >> 16) & 0xff) as f32 / 255.0,
+        g: ((c >> 8) & 0xff) as f32 / 255.0,
+        b: (c & 0xff) as f32 / 255.0,
+        a: alpha.clamp(0.0, 1.0),
+    }
+}
+
+/// Titik D2D (`windows_numerics::Vector2`) tanpa menamai tipenya:
+/// crate `windows` tidak mengekspor ulang tipe itu dan dependensi
+/// baru tidak boleh ditambah, jadi salin bit dari pasangan f32 yang
+/// layout-nya identik; tipe tujuan disimpulkan dari pemanggilan.
+fn pt<T>(x: f32, y: f32) -> T {
+    // SAFETY: Vector2 adalah repr(C) dua f32 (X, Y); ukuran dan
+    // layout sama dengan [f32; 2].
+    unsafe { std::mem::transmute_copy(&[x, y]) }
+}
+
+fn rect_f(r: &RECT) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: r.left as f32,
+        top: r.top as f32,
+        right: r.right as f32,
+        bottom: r.bottom as f32,
+    }
+}
+
+/// Satu render target HWND (jendela utama atau popover) beserta
+/// ukuran piksel terakhirnya.
+struct Target {
+    rt: ID2D1HwndRenderTarget,
+    w: u32,
+    h: u32,
+}
+
+pub struct Renderer {
+    factory: ID2D1Factory,
+    dwrite: IDWriteFactory,
+    /// Keluarga font terpilih: Segoe UI Variable Text bila ada di
+    /// sistem, selain itu Segoe UI.
+    family: String,
+    /// Format teks per (ukuran logis x10, bobot, perataan, skala
+    /// DPI x100). Dibersihkan saat DPI berubah jauh tidak perlu:
+    /// kunci memuat skala.
+    formats: HashMap<(i32, Weight, Align, i32), IDWriteTextFormat>,
+    stroke_round: Option<ID2D1StrokeStyle>,
+    /// Geometri ikon per (ikon, ukuran piksel). Geometri milik
+    /// factory, tetap sah sesudah target dibuat ulang.
+    icons: HashMap<(Icon, i32), ID2D1PathGeometry>,
+    /// Brush solid per (popover?, warna, alpha x255). Brush milik
+    /// target; dibersihkan setiap target dibuat ulang.
+    brushes: HashMap<(bool, u32, u8), ID2D1SolidColorBrush>,
+    main: Option<Target>,
+    popup: Option<Target>,
+    /// True bila target terakhir dibuat dengan jalur software.
+    pub software: bool,
+}
+
+impl Renderer {
+    /// Buat factory Direct2D + DirectWrite. None bila salah satu
+    /// gagal; pemanggil membiarkan jendela hidup tanpa chrome.
+    pub fn new() -> Option<Renderer> {
+        unsafe {
+            let factory: ID2D1Factory =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+            let family = pick_family(&dwrite);
+            let stroke_round = factory
+                .CreateStrokeStyle(
+                    &D2D1_STROKE_STYLE_PROPERTIES {
+                        startCap: D2D1_CAP_STYLE_ROUND,
+                        endCap: D2D1_CAP_STYLE_ROUND,
+                        dashCap: D2D1_CAP_STYLE_ROUND,
+                        lineJoin: D2D1_LINE_JOIN_ROUND,
+                        miterLimit: 10.0,
+                        dashStyle: D2D1_DASH_STYLE_SOLID,
+                        dashOffset: 0.0,
+                    },
+                    None,
+                )
+                .ok();
+            Some(Renderer {
+                factory,
+                dwrite,
+                family,
+                formats: HashMap::new(),
+                stroke_round,
+                icons: HashMap::new(),
+                brushes: HashMap::new(),
+                main: None,
+                popup: None,
+                software: false,
+            })
+        }
+    }
+
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+
+    /// Buat (atau pakai ulang) target untuk HWND dan mulai frame.
+    /// Mengembalikan None bila target gagal dibuat di kedua jalur;
+    /// frame dilewati, jendela tetap hidup.
+    pub fn begin(
+        &mut self,
+        hwnd: HWND,
+        w: i32,
+        h: i32,
+        popup: bool,
+        scale: f32,
+    ) -> Option<Painter<'_>> {
+        let w = w.max(1) as u32;
+        let h = h.max(1) as u32;
+        let need = if popup {
+            self.popup.is_none()
+        } else {
+            self.main.is_none()
+        };
+        if need {
+            let made = self.create_target(hwnd, w, h);
+            if made.is_some() {
+                // Brush lama milik target sebelumnya tidak sah lagi.
+                self.brushes.retain(|(p, _, _), _| *p != popup);
+            }
+            if popup {
+                self.popup = made;
+            } else {
+                self.main = made;
+            }
+        }
+        let slot = if popup {
+            &mut self.popup
+        } else {
+            &mut self.main
+        };
+        let target = slot.as_mut()?;
+        if target.w != w || target.h != h {
+            let size = D2D_SIZE_U {
+                width: w,
+                height: h,
+            };
+            unsafe {
+                if target.rt.Resize(&size).is_err() {
+                    // Ukuran gagal diterapkan: buang target, frame
+                    // berikutnya membuat ulang dari nol.
+                    *slot = None;
+                    return None;
+                }
+            }
+            target.w = w;
+            target.h = h;
+        }
+        let rt = target.rt.clone();
+        unsafe {
+            rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+            rt.BeginDraw();
+        }
+        Some(Painter {
+            r: self,
+            rt,
+            popup,
+            scale,
+        })
+    }
+
+    /// Akhiri frame. True bila target harus dibuat ulang (device
+    /// loss): target dibuang di sini, pemanggil menginvalidate
+    /// supaya frame berikutnya menggambar ulang.
+    pub fn end(&mut self, popup: bool) -> bool {
+        let slot = if popup {
+            &mut self.popup
+        } else {
+            &mut self.main
+        };
+        let Some(target) = slot.as_ref() else {
+            return false;
+        };
+        let result = unsafe { target.rt.EndDraw(None, None) };
+        match result {
+            Ok(()) => false,
+            Err(e) => {
+                if e.code().0 == D2DERR_RECREATE_TARGET {
+                    *slot = None;
+                    self.brushes.retain(|(p, _, _), _| *p != popup);
+                }
+                true
+            }
+        }
+    }
+
+    fn create_target(&mut self, hwnd: HWND, w: u32, h: u32) -> Option<Target> {
+        // Jalur utama hardware (DEFAULT), cadangan software/WARP.
+        for (kind, software) in [
+            (D2D1_RENDER_TARGET_TYPE_DEFAULT, false),
+            (D2D1_RENDER_TARGET_TYPE_SOFTWARE, true),
+        ] {
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: kind,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: Default::default(), // DXGI_FORMAT_UNKNOWN
+                    alphaMode: D2D1_ALPHA_MODE_UNKNOWN,
+                },
+                // DPI 96: satuan D2D = piksel fisik tata letak.
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: Default::default(),
+                minLevel: Default::default(),
+            };
+            let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+                hwnd,
+                pixelSize: D2D_SIZE_U {
+                    width: w,
+                    height: h,
+                },
+                presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            };
+            let made = unsafe { self.factory.CreateHwndRenderTarget(&props, &hwnd_props) };
+            if let Ok(rt) = made {
+                self.software = software;
+                return Some(Target { rt, w, h });
+            }
+        }
+        None
+    }
+
+    fn brush(
+        &mut self,
+        rt: &ID2D1HwndRenderTarget,
+        popup: bool,
+        c: u32,
+        alpha: f32,
+    ) -> Option<ID2D1SolidColorBrush> {
+        let key = (popup, c, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
+        if let Some(b) = self.brushes.get(&key) {
+            return Some(b.clone());
+        }
+        let brush = unsafe { rt.CreateSolidColorBrush(&color_f(c, alpha), None).ok()? };
+        self.brushes.insert(key, brush.clone());
+        Some(brush)
+    }
+
+    fn format(
+        &mut self,
+        size_logis: f32,
+        weight: Weight,
+        align: Align,
+        scale: f32,
+    ) -> Option<IDWriteTextFormat> {
+        let key = (
+            (size_logis * 10.0).round() as i32,
+            weight,
+            align,
+            (scale * 100.0).round() as i32,
+        );
+        if let Some(f) = self.formats.get(&key) {
+            return Some(f.clone());
+        }
+        let wide: Vec<u16> = self
+            .family
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let format = unsafe {
+            self.dwrite
+                .CreateTextFormat(
+                    PCWSTR(wide.as_ptr()),
+                    None,
+                    weight.dwrite(),
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size_logis * scale,
+                    w!("en-us"),
+                )
+                .ok()?
+        };
+        unsafe {
+            let _ = format.SetTextAlignment(align.dwrite());
+            let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            // Ellipsis di ujung bila teks lebih lebar dari rect,
+            // sama seperti DT_END_ELLIPSIS pada GDI lama.
+            if let Ok(sign) = self.dwrite.CreateEllipsisTrimmingSign(&format) {
+                let trimming = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    delimiter: 0,
+                    delimiterCount: 0,
+                };
+                let _ = format.SetTrimming(&trimming, Some(&sign));
+            }
+        }
+        self.formats.insert(key, format.clone());
+        Some(format)
+    }
+
+    fn icon_geometry(&mut self, icon: Icon, size_px: i32) -> Option<ID2D1PathGeometry> {
+        let key = (icon, size_px);
+        if let Some(g) = self.icons.get(&key) {
+            return Some(g.clone());
+        }
+        let geometry = build_icon(&self.factory, icon, size_px as f32)?;
+        self.icons.insert(key, geometry.clone());
+        Some(geometry)
+    }
+}
+
+/// Segoe UI Variable Text bila keluarga itu ada di sistem, selain
+/// itu Segoe UI. Pemeriksaan lewat koleksi font sistem DirectWrite
+/// supaya fallback-nya nyata, bukan tebakan.
+fn pick_family(dwrite: &IDWriteFactory) -> String {
+    unsafe {
+        let mut collection = None;
+        if dwrite
+            .GetSystemFontCollection(&mut collection, false)
+            .is_ok()
+        {
+            if let Some(collection) = collection {
+                let mut index = 0u32;
+                let mut exists = windows::core::BOOL(0);
+                if collection
+                    .FindFamilyName(w!("Segoe UI Variable Text"), &mut index, &mut exists)
+                    .is_ok()
+                    && exists.as_bool()
+                {
+                    return "Segoe UI Variable Text".to_string();
+                }
+            }
+        }
+    }
+    "Segoe UI".to_string()
+}
+
+/// Alat gambar satu frame. Rect dalam piksel fisik; radius, lebar
+/// stroke, dan ukuran font dalam piksel logis (diskalakan DPI).
+pub struct Painter<'a> {
+    r: &'a mut Renderer,
+    rt: ID2D1HwndRenderTarget,
+    popup: bool,
+    scale: f32,
+}
+
+impl Painter<'_> {
+    fn s(&self, v: f32) -> f32 {
+        v * self.scale
+    }
+
+    pub fn clear(&mut self, c: u32) {
+        unsafe {
+            self.rt.Clear(Some(&color_f(c, 1.0)));
+        }
+    }
+
+    pub fn fill(&mut self, rect: &RECT, c: u32) {
+        self.fill_alpha(rect, c, 1.0);
+    }
+
+    pub fn fill_alpha(&mut self, rect: &RECT, c: u32, alpha: f32) {
+        if let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) {
+            unsafe {
+                self.rt.FillRectangle(&rect_f(rect), &brush);
+            }
+        }
+    }
+
+    /// Clamp radius seperti CSS border-radius: maks setengah sisi
+    /// terpendek agar radius besar (mis. 999) menjadi kapsul, bukan
+    /// elips/lensa memanjang di Direct2D.
+    fn clamp_radius(&self, rf: &D2D_RECT_F, radius: f32) -> f32 {
+        let max_r = ((rf.right - rf.left).max(0.0) / 2.0)
+            .min((rf.bottom - rf.top).max(0.0) / 2.0);
+        self.s(radius).min(max_r)
+    }
+
+    pub fn round_fill(&mut self, rect: &RECT, radius: f32, c: u32) {
+        self.round_fill_alpha(rect, radius, c, 1.0);
+    }
+
+    pub fn round_fill_alpha(&mut self, rect: &RECT, radius: f32, c: u32, alpha: f32) {
+        if let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) {
+            let rf = rect_f(rect);
+            let r = self.clamp_radius(&rf, radius);
+            let rr = D2D1_ROUNDED_RECT {
+                rect: rf,
+                radiusX: r,
+                radiusY: r,
+            };
+            unsafe {
+                self.rt.FillRoundedRectangle(&rr, &brush);
+            }
+        }
+    }
+
+    pub fn round_outline(&mut self, rect: &RECT, radius: f32, c: u32, width: f32) {
+        if let Some(brush) = self.r.brush(&self.rt, self.popup, c, 1.0) {
+            // Garis 1px digeser setengah piksel supaya tajam.
+            let inset = width * self.scale / 2.0;
+            let mut rf = rect_f(rect);
+            rf.left += inset;
+            rf.top += inset;
+            rf.right -= inset;
+            rf.bottom -= inset;
+            let r = self.clamp_radius(&rf, radius);
+            let rr = D2D1_ROUNDED_RECT {
+                rect: rf,
+                radiusX: r,
+                radiusY: r,
+            };
+            unsafe {
+                self.rt.DrawRoundedRectangle(
+                    &rr,
+                    &brush,
+                    self.s(width),
+                    self.r.stroke_round.as_ref(),
+                );
+            }
+        }
+    }
+
+    pub fn line(&mut self, x1: i32, y1: i32, x2: i32, y2: i32, c: u32, width: f32) {
+        self.line_alpha((x1, y1), (x2, y2), c, width, 1.0);
+    }
+
+    pub fn line_alpha(&mut self, from: (i32, i32), to: (i32, i32), c: u32, width: f32, alpha: f32) {
+        let (x1, y1) = from;
+        let (x2, y2) = to;
+        if let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) {
+            unsafe {
+                self.rt.DrawLine(
+                    pt(x1 as f32, y1 as f32),
+                    pt(x2 as f32, y2 as f32),
+                    &brush,
+                    self.s(width),
+                    self.r.stroke_round.as_ref(),
+                );
+            }
+        }
+    }
+
+    pub fn ellipse_fill(&mut self, cx: i32, cy: i32, rx: f32, ry: f32, c: u32) {
+        if let Some(brush) = self.r.brush(&self.rt, self.popup, c, 1.0) {
+            let e = D2D1_ELLIPSE {
+                point: pt(cx as f32, cy as f32),
+                radiusX: self.s(rx),
+                radiusY: self.s(ry),
+            };
+            unsafe {
+                self.rt.FillEllipse(&e, &brush);
+            }
+        }
+    }
+
+    /// Gradien linear horizontal a -> b mengisi rect membulat.
+    /// Hanya untuk aksen kecil: garis tab aktif, tombol utama,
+    /// meter, swatch/banner/miniatur tema, badge.
+    pub fn gradient_round(&mut self, rect: &RECT, radius: f32, a: u32, b: u32) {
+        self.gradient(rect, Some(radius), a, b);
+    }
+
+    fn gradient(&mut self, rect: &RECT, radius: Option<f32>, a: u32, b: u32) {
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: color_f(a, 1.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: color_f(b, 1.0),
+            },
+        ];
+        unsafe {
+            let Ok(collection) = self.rt.CreateGradientStopCollection(
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            ) else {
+                return;
+            };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: pt(rect.left as f32, rect.top as f32),
+                endPoint: pt(rect.right as f32, rect.top as f32),
+            };
+            let Ok(brush) = self.rt.CreateLinearGradientBrush(&props, None, &collection) else {
+                return;
+            };
+            match radius {
+                Some(radius) => {
+                    let rf = rect_f(rect);
+                    let r = self.clamp_radius(&rf, radius);
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: rf,
+                        radiusX: r,
+                        radiusY: r,
+                    };
+                    self.rt.FillRoundedRectangle(&rr, &brush);
+                }
+                None => {
+                    self.rt.FillRectangle(&rect_f(rect), &brush);
+                }
+            }
+        }
+    }
+
+    /// Teks satu baris, vertikal di tengah rect, ellipsis bila
+    /// kepanjangan. Ukuran dalam piksel logis.
+    pub fn text(&mut self, s: &str, rect: &RECT, c: u32, size: f32, weight: Weight, align: Align) {
+        let alpha = 1.0;
+        if s.is_empty() || rect.right <= rect.left {
+            return;
+        }
+        let Some(format) = self.r.format(size, weight, align, self.scale) else {
+            return;
+        };
+        let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) else {
+            return;
+        };
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            // DrawText dengan format yang sudah dipasang trimming
+            // ellipsis + perataan; opsi CLIP menjaga teks di rect.
+            self.rt.DrawText(
+                &wide,
+                &format,
+                &rect_f(rect),
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                Default::default(), // DWRITE_MEASURING_MODE_NATURAL
+            );
+        }
+    }
+
+    /// Ikon garis 16px di tengah (cx, cy) piksel fisik. `size`
+    /// logis (16 bawaan prototipe), stroke 1.8 logis.
+    pub fn icon(&mut self, icon: Icon, cx: i32, cy: i32, size: f32, c: u32) {
+        self.icon_alpha(icon, cx, cy, size, c, 1.0);
+    }
+
+    pub fn icon_alpha(&mut self, icon: Icon, cx: i32, cy: i32, size: f32, c: u32, alpha: f32) {
+        let size_px = self.s(size).round().max(1.0) as i32;
+        let Some(geometry) = self.r.icon_geometry(icon, size_px) else {
+            return;
+        };
+        let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) else {
+            return;
+        };
+        unsafe {
+            // Geometri dibangun di kotak (0,0)-(size,size); geser
+            // ke posisi tengah yang diminta.
+            let half = size_px as f32 / 2.0;
+            let transform: [f32; 6] = [1.0, 0.0, 0.0, 1.0, cx as f32 - half, cy as f32 - half];
+            self.rt
+                .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&transform));
+            // Bintang terisi digambar terpisah lewat icon_filled;
+            // di sini semua ikon adalah garis.
+            self.rt
+                .DrawGeometry(&geometry, &brush, self.s(1.8), self.r.stroke_round.as_ref());
+            let identity: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            self.rt
+                .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&identity));
+        }
+    }
+
+    /// Ikon terisi (bintang bookmark aktif, bulan tab tidur).
+    pub fn icon_filled(&mut self, icon: Icon, cx: i32, cy: i32, size: f32, c: u32) {
+        let size_px = self.s(size).round().max(1.0) as i32;
+        let Some(geometry) = self.r.icon_geometry(icon, size_px) else {
+            return;
+        };
+        let Some(brush) = self.r.brush(&self.rt, self.popup, c, 1.0) else {
+            return;
+        };
+        unsafe {
+            let half = size_px as f32 / 2.0;
+            let transform: [f32; 6] = [1.0, 0.0, 0.0, 1.0, cx as f32 - half, cy as f32 - half];
+            self.rt
+                .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&transform));
+            self.rt.FillGeometry(
+                &geometry,
+                &brush,
+                None::<&windows::Win32::Graphics::Direct2D::ID2D1Brush>,
+            );
+            let identity: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            self.rt
+                .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&identity));
+        }
+    }
+
+    /// Logo resmi AL3 Roda Orbit (geometri `launara-symbol-small` §6.4/§6.5
+    /// untuk ukuran 16–24px: busur luar -35° sapu 325° celah kanan atas,
+    /// lingkaran dalam r=54, 4 jari-jari ortogonal +, cincin hub berlubang,
+    /// dan node satelit di kanan atas; warna solid tanpa gradien).
+    pub fn logo(&mut self, rect: &RECT, _accent: u32, _grad_a: u32, _grad_b: u32) {
+        let side = (rect.right - rect.left).min(rect.bottom - rect.top) as f32;
+        if side <= 6.0 {
+            return;
+        }
+        let cx = (rect.left + rect.right) as f32 / 2.0;
+        let cy = (rect.top + rect.bottom) as f32 / 2.0;
+        // ViewBox 256x256 dengan translate(-54,-54) scale(1.4222) -> rentang 180 unit.
+        let u = side / 180.0;
+        let stroke_px = (13.0 * u).max(1.2);
+        let stroke_logis = stroke_px / self.scale.max(0.5);
+        // Aturan brand §2.4 & §2.8: putih solid (#FFFFFF) di latar gelap, tanpa gradien.
+        let col = 0xffffff;
+
+        // 1. Busur luar r=82: mulai -35° (195.17, 80.97) sapu 325° searah jarum jam
+        //    ke -70° (156.05, 50.95), menyisakan celah di kanan atas.
+        self.arc((cx, cy), 82.0 * u, -35.0, 325.0, col, stroke_logis);
+
+        let Some(brush) = self.r.brush(&self.rt, self.popup, col, 1.0) else {
+            return;
+        };
+        unsafe {
+            // 2. Lingkaran dalam r=54.
+            let inner = D2D1_ELLIPSE {
+                point: pt(cx, cy),
+                radiusX: 54.0 * u,
+                radiusY: 54.0 * u,
+            };
+            self.rt
+                .DrawEllipse(&inner, &brush, stroke_px, self.r.stroke_round.as_ref());
+
+            // 3. Empat jari-jari ortogonal (+): 74..111 dan 145..182 dari pusat 128.
+            let r_near = 17.0 * u;
+            let r_far = 54.0 * u;
+            for (x1, y1, x2, y2) in [
+                (cx, cy - r_far, cx, cy - r_near),
+                (cx, cy + r_near, cx, cy + r_far),
+                (cx - r_far, cy, cx - r_near, cy),
+                (cx + r_near, cy, cx + r_far, cy),
+            ] {
+                self.rt.DrawLine(
+                    pt(x1, y1),
+                    pt(x2, y2),
+                    &brush,
+                    stroke_px,
+                    self.r.stroke_round.as_ref(),
+                );
+            }
+
+            // 4. Cincin hub tengah berlubang (outer r=17, lubang r=7 -> r=12, stroke=10).
+            let hub = D2D1_ELLIPSE {
+                point: pt(cx, cy),
+                radiusX: 12.0 * u,
+                radiusY: 12.0 * u,
+            };
+            self.rt
+                .DrawEllipse(&hub, &brush, (10.0 * u).max(1.0), self.r.stroke_round.as_ref());
+
+            // 5. Node satelit di kanan atas: (202, 62) -> (+74, -66), r=13.
+            let sat = D2D1_ELLIPSE {
+                point: pt(cx + 74.0 * u, cy - 66.0 * u),
+                radiusX: (13.0 * u).max(1.2),
+                radiusY: (13.0 * u).max(1.2),
+            };
+            self.rt.FillEllipse(&sat, &brush);
+        }
+    }
+
+    /// Busur lingkaran sebagai path geometry satu figur.
+    fn arc(
+        &mut self,
+        center: (f32, f32),
+        radius: f32,
+        start_deg: f32,
+        sweep_deg: f32,
+        c: u32,
+        width: f32,
+    ) {
+        let (cx, cy) = center;
+        let Some(brush) = self.r.brush(&self.rt, self.popup, c, 1.0) else {
+            return;
+        };
+        unsafe {
+            let Ok(geometry) = self.r.factory.CreatePathGeometry() else {
+                return;
+            };
+            let Ok(sink) = geometry.Open() else {
+                return;
+            };
+            let start = start_deg.to_radians();
+            let end = (start_deg + sweep_deg).to_radians();
+            sink.BeginFigure(
+                pt(cx + start.cos() * radius, cy + start.sin() * radius),
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: pt(cx + end.cos() * radius, cy + end.sin() * radius),
+                size: D2D_SIZE_F {
+                    width: radius,
+                    height: radius,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: if sweep_deg >= 0.0 {
+                    D2D1_SWEEP_DIRECTION_CLOCKWISE
+                } else {
+                    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+                },
+                arcSize: if sweep_deg.abs() > 180.0 {
+                    D2D1_ARC_SIZE_LARGE
+                } else {
+                    D2D1_ARC_SIZE_SMALL
+                },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            let _ = sink.Close();
+            self.rt.DrawGeometry(
+                &geometry,
+                &brush,
+                self.s(width),
+                self.r.stroke_round.as_ref(),
+            );
+        }
+    }
+
+    /// Klip gambar ke rect (isi panel tergulir). Pasangan
+    /// push_clip/pop_clip wajib seimbang.
+    pub fn push_clip(&mut self, rect: &RECT) {
+        unsafe {
+            self.rt
+                .PushAxisAlignedClip(&rect_f(rect), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+    }
+
+    pub fn pop_clip(&mut self) {
+        unsafe {
+            self.rt.PopAxisAlignedClip();
+        }
+    }
+}
+
+/// Pembangun path ikon di grid 16x16, diskalakan ke `size` piksel.
+struct Path {
+    sink: ID2D1GeometrySink,
+    k: f32,
+}
+
+impl Path {
+    fn p(&self, x: f32, y: f32) -> (f32, f32) {
+        (x * self.k, y * self.k)
+    }
+    fn begin(&self, x: f32, y: f32, filled: bool) {
+        let (x, y) = self.p(x, y);
+        unsafe {
+            self.sink.BeginFigure(
+                pt(x, y),
+                if filled {
+                    D2D1_FIGURE_BEGIN_FILLED
+                } else {
+                    D2D1_FIGURE_BEGIN_HOLLOW
+                },
+            );
+        }
+    }
+    fn line(&self, x: f32, y: f32) {
+        let (x, y) = self.p(x, y);
+        unsafe {
+            self.sink.AddLine(pt(x, y));
+        }
+    }
+    fn arc(&self, x: f32, y: f32, rx: f32, ry: f32, large: bool, clockwise: bool) {
+        let (x, y) = self.p(x, y);
+        unsafe {
+            self.sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: pt(x, y),
+                size: D2D_SIZE_F {
+                    width: rx * self.k,
+                    height: ry * self.k,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: if clockwise {
+                    D2D1_SWEEP_DIRECTION_CLOCKWISE
+                } else {
+                    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+                },
+                arcSize: if large {
+                    D2D1_ARC_SIZE_LARGE
+                } else {
+                    D2D1_ARC_SIZE_SMALL
+                },
+            });
+        }
+    }
+    fn bezier(&self, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32) {
+        let (x1, y1) = self.p(x1, y1);
+        let (x2, y2) = self.p(x2, y2);
+        let (x3, y3) = self.p(x3, y3);
+        unsafe {
+            self.sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: pt(x1, y1),
+                point2: pt(x2, y2),
+                point3: pt(x3, y3),
+            });
+        }
+    }
+    fn circle(&self, cx: f32, cy: f32, r: f32, filled: bool) {
+        self.begin(cx - r, cy, filled);
+        self.arc(cx + r, cy, r, r, false, true);
+        self.arc(cx - r, cy, r, r, false, true);
+        self.end(true);
+    }
+    fn rect(&self, x: f32, y: f32, w: f32, h: f32, filled: bool) {
+        self.begin(x, y, filled);
+        self.line(x + w, y);
+        self.line(x + w, y + h);
+        self.line(x, y + h);
+        self.end(true);
+    }
+    fn end(&self, closed: bool) {
+        unsafe {
+            self.sink.EndFigure(if closed {
+                D2D1_FIGURE_END_CLOSED
+            } else {
+                D2D1_FIGURE_END_OPEN
+            });
+        }
+    }
+}
+
+/// Definisikan geometri satu ikon. Semua koordinat grid 16x16,
+/// garis tengah stroke 1.8, margin aman sekitar 1.5.
+fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1PathGeometry> {
+    unsafe {
+        let geometry = factory.CreatePathGeometry().ok()?;
+        let sink = geometry.Open().ok()?;
+        let p = Path {
+            sink,
+            k: size / 16.0,
+        };
+        match icon {
+            Icon::Back => {
+                p.begin(10.5, 2.5, false);
+                p.line(5.0, 8.0);
+                p.line(10.5, 13.5);
+                p.end(false);
+            }
+            Icon::Forward => {
+                p.begin(5.5, 2.5, false);
+                p.line(11.0, 8.0);
+                p.line(5.5, 13.5);
+                p.end(false);
+            }
+            Icon::ChevronDown => {
+                p.begin(4.0, 6.0, false);
+                p.line(8.0, 10.0);
+                p.line(12.0, 6.0);
+                p.end(false);
+            }
+            Icon::Home => {
+                p.begin(2.5, 7.5, false);
+                p.line(8.0, 2.8);
+                p.line(13.5, 7.5);
+                p.end(false);
+                p.begin(4.2, 6.2, false);
+                p.line(4.2, 13.2);
+                p.line(11.8, 13.2);
+                p.line(11.8, 6.2);
+                p.end(false);
+            }
+            Icon::Reload => {
+                // Busur 300 derajat + kepala panah di ujung atas.
+                p.begin(13.2, 5.2, false);
+                p.arc(8.0, 13.4, 5.4, 5.4, false, true);
+                p.arc(3.4, 4.6, 5.4, 5.4, true, true);
+                p.end(false);
+                p.begin(13.6, 1.8, false);
+                p.line(13.4, 5.6);
+                p.line(9.8, 5.2);
+                p.end(false);
+            }
+            Icon::Search => {
+                p.circle(7.0, 7.0, 4.6, false);
+                p.begin(10.4, 10.4, false);
+                p.line(13.8, 13.8);
+                p.end(false);
+            }
+            Icon::Lock => {
+                p.rect(3.6, 7.2, 8.8, 6.4, false);
+                p.begin(5.6, 7.2, false);
+                p.line(5.6, 5.4);
+                p.arc(10.4, 5.4, 2.4, 2.4, false, true);
+                p.line(10.4, 7.2);
+                p.end(false);
+                p.circle(8.0, 10.4, 0.9, true);
+            }
+            Icon::Kapsul => {
+                // Kapsul diagonal: dua busur ujung + garis sisi.
+                p.begin(10.8, 2.6, false);
+                p.arc(13.4, 5.2, 2.6, 2.6, false, true);
+                p.line(5.2, 13.4);
+                p.arc(2.6, 10.8, 2.6, 2.6, false, true);
+                p.line(10.8, 2.6);
+                p.end(true);
+                p.begin(7.4, 4.4, false);
+                p.line(11.6, 8.6);
+                p.end(false);
+            }
+            Icon::Eye => {
+                p.begin(1.8, 8.0, false);
+                p.bezier(4.2, 4.4, 11.8, 4.4, 14.2, 8.0);
+                p.bezier(11.8, 11.6, 4.2, 11.6, 1.8, 8.0);
+                p.end(true);
+                p.circle(8.0, 8.0, 2.4, false);
+            }
+            Icon::Shield => {
+                p.begin(8.0, 1.8, false);
+                p.line(13.0, 3.8);
+                p.line(13.0, 8.0);
+                p.bezier(13.0, 11.4, 10.8, 13.4, 8.0, 14.4);
+                p.bezier(5.2, 13.4, 3.0, 11.4, 3.0, 8.0);
+                p.line(3.0, 3.8);
+                p.end(true);
+                p.begin(5.8, 8.0, false);
+                p.line(7.4, 9.6);
+                p.line(10.4, 6.2);
+                p.end(false);
+            }
+            Icon::Moon => {
+                p.begin(13.2, 10.2, true);
+                p.arc(6.0, 2.8, 6.4, 6.4, true, false);
+                p.arc(13.2, 10.2, 5.0, 5.0, false, true);
+                p.end(true);
+            }
+            Icon::Leaf => {
+                p.begin(13.4, 2.6, false);
+                p.bezier(8.6, 2.4, 3.6, 4.4, 3.2, 9.4);
+                p.bezier(3.0, 12.2, 4.6, 13.4, 7.2, 13.2);
+                p.bezier(11.4, 12.8, 13.6, 8.2, 13.4, 2.6);
+                p.end(true);
+                p.begin(3.4, 13.6, false);
+                p.bezier(5.4, 10.2, 8.6, 6.8, 12.4, 3.8);
+                p.end(false);
+            }
+            Icon::Panel => {
+                p.rect(2.4, 3.0, 11.2, 10.0, false);
+                p.begin(9.8, 3.0, false);
+                p.line(9.8, 13.0);
+                p.end(false);
+            }
+            Icon::Star => {
+                // Bintang lima sudut dari pusat (8,8) r luar 6.2.
+                let mut first = true;
+                for i in 0..10 {
+                    let ang = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                    let rad = if i % 2 == 0 { 6.2 } else { 2.7 };
+                    let x = 8.0 + ang.cos() * rad;
+                    let y = 8.0 + ang.sin() * rad;
+                    if first {
+                        p.begin(x, y, true);
+                        first = false;
+                    } else {
+                        p.line(x, y);
+                    }
+                }
+                p.end(true);
+            }
+            Icon::Gear => {
+                p.circle(8.0, 8.0, 2.6, false);
+                for i in 0..8 {
+                    let ang = i as f32 * std::f32::consts::PI / 4.0;
+                    p.begin(8.0 + ang.cos() * 4.2, 8.0 + ang.sin() * 4.2, false);
+                    p.line(8.0 + ang.cos() * 6.2, 8.0 + ang.sin() * 6.2);
+                    p.end(false);
+                }
+                p.circle(8.0, 8.0, 4.2, false);
+            }
+            Icon::Minimize => {
+                p.begin(3.5, 8.0, false);
+                p.line(12.5, 8.0);
+                p.end(false);
+            }
+            Icon::Maximize => {
+                p.rect(3.6, 3.6, 8.8, 8.8, false);
+            }
+            Icon::Restore => {
+                p.rect(3.2, 5.6, 8.4, 8.4, false);
+                p.begin(5.6, 5.6, false);
+                p.line(5.6, 3.2);
+                p.line(13.2, 3.2);
+                p.line(13.2, 10.8);
+                p.line(11.6, 10.8);
+                p.end(false);
+            }
+            Icon::Close => {
+                p.begin(4.0, 4.0, false);
+                p.line(12.0, 12.0);
+                p.end(false);
+                p.begin(12.0, 4.0, false);
+                p.line(4.0, 12.0);
+                p.end(false);
+            }
+            Icon::Plus => {
+                p.begin(8.0, 3.5, false);
+                p.line(8.0, 12.5);
+                p.end(false);
+                p.begin(3.5, 8.0, false);
+                p.line(12.5, 8.0);
+                p.end(false);
+            }
+            Icon::Check => {
+                p.begin(3.2, 8.6, false);
+                p.line(6.6, 12.0);
+                p.line(12.8, 4.4);
+                p.end(false);
+            }
+        }
+        p.sink.Close().ok()?;
+        Some(geometry)
+    }
+}

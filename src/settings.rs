@@ -1,0 +1,935 @@
+//! Pengaturan Launara: konfigurasi tersimpan dan logika murni di
+//! sekitarnya (mesin pencari, paksa HTTPS, bersihkan parameter
+//! tracker, whitelist anti-tidur, keputusan discard, deteksi
+//! first-run).
+//!
+//! Seluruh modul ini murni (std saja) sehingga teruji di platform
+//! mana pun dengan `rustc --test src/settings.rs`. UI panel
+//! Pengaturan dan first-run ada di ui.rs/app.rs; modul ini hanya
+//! memutuskan nilai dan teksnya.
+//!
+//! Konfigurasi tersimpan di `%APPDATA%\Launara\config.txt` format
+//! `kunci=nilai` per baris, berkas yang sama sejak v0.1. Kunci tak
+//! dikenal diabaikan dan nilai rusak jatuh ke bawaan aman, jadi
+//! config lama (hanya `theme=N`, atau theme/hemat/idle_menit)
+//! tetap terbaca.
+
+/// Mesin pencari bawaan yang bisa dipilih pengguna.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchEngine {
+    DuckDuckGo,
+    Google,
+    Brave,
+    Startpage,
+}
+
+impl SearchEngine {
+    pub const ALL: [SearchEngine; 4] = [
+        SearchEngine::DuckDuckGo,
+        SearchEngine::Google,
+        SearchEngine::Brave,
+        SearchEngine::Startpage,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SearchEngine::DuckDuckGo => "DuckDuckGo",
+            SearchEngine::Google => "Google",
+            SearchEngine::Brave => "Brave",
+            SearchEngine::Startpage => "Startpage",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            SearchEngine::DuckDuckGo => "duckduckgo",
+            SearchEngine::Google => "google",
+            SearchEngine::Brave => "brave",
+            SearchEngine::Startpage => "startpage",
+        }
+    }
+
+    pub fn from_code(code: &str) -> SearchEngine {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "google" => SearchEngine::Google,
+            "brave" => SearchEngine::Brave,
+            "startpage" => SearchEngine::Startpage,
+            _ => SearchEngine::DuckDuckGo,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        SearchEngine::ALL
+            .iter()
+            .position(|e| *e == self)
+            .unwrap_or(0)
+    }
+
+    /// Halaman awal mesin pencari ini (tombol rumah / tab baru).
+    pub fn home_url(self) -> &'static str {
+        match self {
+            SearchEngine::DuckDuckGo => "https://duckduckgo.com/",
+            SearchEngine::Google => "https://www.google.com/",
+            SearchEngine::Brave => "https://search.brave.com/",
+            SearchEngine::Startpage => "https://www.startpage.com/",
+        }
+    }
+
+    /// URL hasil pencarian untuk kata kunci yang sudah di-encode.
+    fn search_prefix(self) -> &'static str {
+        match self {
+            SearchEngine::DuckDuckGo => "https://duckduckgo.com/?q=",
+            SearchEngine::Google => "https://www.google.com/search?q=",
+            SearchEngine::Brave => "https://search.brave.com/search?q=",
+            SearchEngine::Startpage => "https://www.startpage.com/sp/search?query=",
+        }
+    }
+
+    pub fn search_url(self, query: &str) -> String {
+        format!("{}{}", self.search_prefix(), percent_encode(query))
+    }
+}
+
+/// Bahasa antarmuka yang dipilih pengguna.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Language {
+    Indonesia,
+    English,
+}
+
+impl Language {
+    pub fn code(self) -> &'static str {
+        match self {
+            Language::Indonesia => "id",
+            Language::English => "en",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Language {
+        if code.trim().eq_ignore_ascii_case("en") {
+            Language::English
+        } else {
+            Language::Indonesia
+        }
+    }
+
+    pub fn is_en(self) -> bool {
+        self == Language::English
+    }
+}
+
+/// Layanan AI publik yang bisa dibuka di Panel AI (F10). Ini
+/// daftar alamat layanan netral, bukan isi pengguna: akun yang
+/// dipakai adalah akun pengguna sendiri di layanan itu. Launara
+/// tidak menjual langganan AI dan tidak punya model sendiri;
+/// jalur API langsung/BYOK menyusul, fase ini panel akun layanan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiService {
+    ChatGpt,
+    Claude,
+    Gemini,
+    DeepSeek,
+    /// URL yang diisi sendiri oleh pengguna (config url_ai_kustom).
+    Custom,
+}
+
+impl AiService {
+    pub const ALL: [AiService; 5] = [
+        AiService::ChatGpt,
+        AiService::Claude,
+        AiService::Gemini,
+        AiService::DeepSeek,
+        AiService::Custom,
+    ];
+
+    pub fn name(self, en: bool) -> &'static str {
+        match (self, en) {
+            (AiService::ChatGpt, _) => "ChatGPT",
+            (AiService::Claude, _) => "Claude",
+            (AiService::Gemini, _) => "Gemini",
+            (AiService::DeepSeek, _) => "DeepSeek",
+            (AiService::Custom, false) => "URL kustom",
+            (AiService::Custom, true) => "Custom URL",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            AiService::ChatGpt => "chatgpt",
+            AiService::Claude => "claude",
+            AiService::Gemini => "gemini",
+            AiService::DeepSeek => "deepseek",
+            AiService::Custom => "kustom",
+        }
+    }
+
+    pub fn from_code(code: &str) -> AiService {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "claude" => AiService::Claude,
+            "gemini" => AiService::Gemini,
+            "deepseek" => AiService::DeepSeek,
+            "kustom" | "custom" => AiService::Custom,
+            _ => AiService::ChatGpt,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        AiService::ALL.iter().position(|e| *e == self).unwrap_or(0)
+    }
+
+    /// Alamat layanan bawaan; None untuk URL kustom.
+    pub fn home_url(self) -> Option<&'static str> {
+        match self {
+            AiService::ChatGpt => Some("https://chatgpt.com/"),
+            AiService::Claude => Some("https://claude.ai/"),
+            AiService::Gemini => Some("https://gemini.google.com/"),
+            AiService::DeepSeek => Some("https://chat.deepseek.com/"),
+            AiService::Custom => None,
+        }
+    }
+
+    /// URL yang benar-benar dibuka panel AI. Untuk URL kustom,
+    /// URL pengguna divalidasi/dinormalisasi; None bila belum
+    /// diisi atau tidak masuk akal, panel menyatakan itu apa
+    /// adanya dan tidak membuka apa pun.
+    pub fn resolve_url(self, custom_url: &str) -> Option<String> {
+        match self.home_url() {
+            Some(url) => Some(url.to_string()),
+            None => normalize_custom_url(custom_url),
+        }
+    }
+}
+
+/// Normalisasi URL kustom layanan AI yang diketik pengguna:
+/// skema https:// ditambah bila belum ada, host harus masuk akal
+/// (mengandung titik atau localhost), tanpa spasi. None bila
+/// tidak bisa dipakai.
+pub fn normalize_custom_url(input: &str) -> Option<String> {
+    let text = input.trim();
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let url = if text.contains("://") {
+        text.to_string()
+    } else {
+        format!("https://{text}")
+    };
+    let host = host_of(&url)?;
+    if host.contains('.') || host == "localhost" {
+        Some(url)
+    } else {
+        None
+    }
+}
+
+/// Pilihan ambang discard yang ditawarkan UI (menit setelah tab
+/// tidur). 0 = mati, dan itulah bawaannya: discard membuang halaman
+/// dari memori, jadi pengguna yang mengaktifkannya sendiri.
+pub const DISCARD_CHOICES: [u32; 3] = [0, 60, 120];
+
+/// Seluruh pengaturan yang tersimpan di config.txt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub theme: usize,
+    /// Mode Hemat aktif: tidur otomatis + meter RAM.
+    pub hemat: bool,
+    /// Ambang idle tidur otomatis dalam menit; 0 = tidak otomatis.
+    pub idle_minutes: u32,
+    /// Menit setelah tab tidur sebelum controller-nya ditutup penuh
+    /// (discard); 0 = mati.
+    pub discard_minutes: u32,
+    pub search: SearchEngine,
+    /// true = pulihkan Ruang & tab terakhir; false = mulai dari
+    /// halaman awal baru di ruang Pribadi (data lama tidak dihapus).
+    pub startup_restore: bool,
+    pub show_bookmarks: bool,
+    pub show_meter: bool,
+    /// Naikkan navigasi http:// menjadi https:// (selain localhost).
+    pub force_https: bool,
+    /// Buang parameter tracker (utm_*, fbclid, gclid, ...) dari URL.
+    pub strip_trackers: bool,
+    /// Blokir request pelacak & skrip iklan pihak ketiga ringan (WebResourceRequested).
+    pub block_trackers: bool,
+    pub language: Language,
+    /// Layanan AI pilihan pengguna untuk Panel AI (F10).
+    pub ai_service: AiService,
+    /// URL kustom layanan AI, diisi pengguna; kosong secara bawaan.
+    pub ai_custom_url: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            theme: 0,
+            hemat: true,
+            idle_minutes: 15,
+            discard_minutes: 0,
+            search: SearchEngine::DuckDuckGo,
+            startup_restore: true,
+            show_bookmarks: true,
+            show_meter: true,
+            force_https: false,
+            strip_trackers: false,
+            block_trackers: true,
+            language: Language::Indonesia,
+            ai_service: AiService::ChatGpt,
+            ai_custom_url: String::new(),
+        }
+    }
+}
+
+fn parse_bool(value: &str, fallback: bool) -> bool {
+    match value.trim() {
+        "1" | "true" | "ya" => true,
+        "0" | "false" | "tidak" => false,
+        _ => fallback,
+    }
+}
+
+/// Baca config.txt. Kunci tak dikenal diabaikan, nilai rusak jatuh
+/// ke bawaan, jadi file lama tetap terbaca.
+pub fn parse_config(content: &str) -> Config {
+    let mut cfg = Config::default();
+    for line in content.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "theme" => {
+                if let Ok(n) = value.parse::<usize>() {
+                    cfg.theme = n;
+                }
+            }
+            "hemat" => cfg.hemat = parse_bool(value, cfg.hemat),
+            "idle_menit" => {
+                if let Ok(n) = value.parse::<u32>() {
+                    cfg.idle_minutes = n.min(24 * 60);
+                }
+            }
+            "idle_detik" => {
+                if value.trim() == "30" {
+                    cfg.idle_minutes = crate::hemat::IDLE_30S;
+                }
+            }
+            "discard_menit" => {
+                if let Ok(n) = value.parse::<u32>() {
+                    cfg.discard_minutes = n.min(24 * 60);
+                }
+            }
+            "mesin_cari" => cfg.search = SearchEngine::from_code(value),
+            "awal_pulihkan" => cfg.startup_restore = parse_bool(value, cfg.startup_restore),
+            "tampil_bookmark" => cfg.show_bookmarks = parse_bool(value, cfg.show_bookmarks),
+            "tampil_meter" => cfg.show_meter = parse_bool(value, cfg.show_meter),
+            "paksa_https" => cfg.force_https = parse_bool(value, cfg.force_https),
+            "bersihkan_tracker" => cfg.strip_trackers = parse_bool(value, cfg.strip_trackers),
+            "blokir_pelacak" => cfg.block_trackers = parse_bool(value, cfg.block_trackers),
+            "bahasa" => cfg.language = Language::from_code(value),
+            "layanan_ai" => cfg.ai_service = AiService::from_code(value),
+            "url_ai_kustom" => cfg.ai_custom_url = value.to_string(),
+            _ => {}
+        }
+    }
+    cfg
+}
+
+/// Tulis config.txt. Semua kunci selalu ditulis supaya tidak ada
+/// pengaturan yang hilang saat salah satu diubah.
+pub fn render_config(cfg: &Config) -> String {
+    let b = |v: bool| if v { 1 } else { 0 };
+    let idle_line = if cfg.idle_minutes == crate::hemat::IDLE_30S {
+        "idle_detik=30".to_string()
+    } else {
+        format!("idle_menit={}", cfg.idle_minutes)
+    };
+    format!(
+        "theme={}\nhemat={}\n{}\ndiscard_menit={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
+        cfg.theme,
+        b(cfg.hemat),
+        idle_line,
+        cfg.discard_minutes,
+        cfg.search.code(),
+        b(cfg.startup_restore),
+        b(cfg.show_bookmarks),
+        b(cfg.show_meter),
+        b(cfg.force_https),
+        b(cfg.strip_trackers),
+        b(cfg.block_trackers),
+        cfg.language.code(),
+        cfg.ai_service.code(),
+        cfg.ai_custom_url,
+    )
+}
+
+/// First-run hanya bila config.txt belum ada sama sekali. Pengguna
+/// lama yang config-nya sudah ada (walau isinya rusak) tidak
+/// melihatnya lagi; isi rusak jatuh ke bawaan lewat parse_config.
+pub fn is_first_run(config_exists: bool) -> bool {
+    !config_exists
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Host dari URL, dinormalisasi: huruf kecil, tanpa port, tanpa
+/// awalan `www.`. Mengembalikan None untuk URL tanpa host yang
+/// masuk akal (about:blank, teks bebas, dan sebagainya).
+pub fn host_of(url: &str) -> Option<String> {
+    let rest = url.trim().split("://").nth(1)?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    // Buang userinfo bila ada.
+    let authority = authority.rsplit('@').next()?;
+    // Buang port; IPv6 dalam kurung siku dipertahankan apa adanya.
+    let host = if let Some(end) = authority.find(']') {
+        &authority[..=end]
+    } else {
+        authority.split(':').next()?
+    };
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    if host.is_empty() || host.contains(char::is_whitespace) {
+        None
+    } else {
+        Some(host)
+    }
+}
+
+/// Normalisasi domain yang diketik pengguna untuk whitelist:
+/// menerima "web.whatsapp.com", "https://web.whatsapp.com/chat",
+/// "www.spotify.com" dan sebagainya. None bila tidak masuk akal.
+pub fn normalize_domain(input: &str) -> Option<String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if text.contains("://") {
+        return host_of(text);
+    }
+    host_of(&format!("https://{text}"))
+}
+
+/// Apakah host ini dilindungi whitelist? Cocok bila host sama
+/// persis dengan domain whitelist atau subdomain-nya, jadi
+/// whitelist "whatsapp.com" melindungi "web.whatsapp.com", tetapi
+/// tidak melindungi "bukanwhatsapp.com".
+pub fn is_whitelisted(whitelist: &[String], url: &str) -> bool {
+    let Some(host) = host_of(url) else {
+        return false;
+    };
+    whitelist.iter().any(|domain| {
+        host == *domain
+            || host
+                .strip_suffix(domain.as_str())
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
+/// Parameter tracker yang dibuang bila opsi bersihkan tracker aktif.
+/// Awalan `utm_` ditangani terpisah; daftar ini nama persisnya.
+pub const TRACKER_PARAMS: &[&str] = &[
+    "fbclid",
+    "gclid",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "msclkid",
+    "mc_cid",
+    "mc_eid",
+    "igshid",
+    "twclid",
+    "ttclid",
+    "li_fat_id",
+    "_hsenc",
+    "_hsmi",
+    "vero_id",
+    "oly_anon_id",
+    "oly_enc_id",
+    "__s",
+    "rb_clickid",
+    "s_cid",
+    "yclid",
+    "zanpid",
+];
+
+fn is_tracker_param(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("utm_") || TRACKER_PARAMS.contains(&name.as_str())
+}
+
+/// Buang parameter tracker dari URL, mempertahankan parameter lain
+/// dan fragment apa adanya. URL tanpa query dikembalikan utuh.
+pub fn strip_trackers(url: &str) -> String {
+    let (before_fragment, fragment) = match url.split_once('#') {
+        Some((a, b)) => (a, Some(b)),
+        None => (url, None),
+    };
+    let Some((base, query)) = before_fragment.split_once('?') else {
+        return url.to_string();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or("");
+            !name.is_empty() && !is_tracker_param(name)
+        })
+        .collect();
+    let mut out = base.to_string();
+    if !kept.is_empty() {
+        out.push('?');
+        out.push_str(&kept.join("&"));
+    }
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
+}
+
+/// Naikkan http:// menjadi https://, kecuali localhost dan alamat
+/// IP lokal yang memang sering hanya HTTP saat pengembangan.
+pub fn force_https(url: &str) -> String {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return url.to_string();
+    };
+    match host_of(url).as_deref() {
+        Some("localhost") | Some("[::1]") => url.to_string(),
+        Some(host) if host.starts_with("127.") || host.starts_with("192.168.") => url.to_string(),
+        _ => format!("https://{rest}"),
+    }
+}
+
+/// Terapkan opsi privasi URL yang aktif, urutan: bersihkan tracker
+/// lalu paksa HTTPS. Dipakai untuk navigasi yang dimulai pengguna
+/// (address bar, bookmark, tautan jendela baru), bukan redirect
+/// situs sendiri.
+pub fn apply_url_privacy(cfg: &Config, url: &str) -> String {
+    let mut out = url.to_string();
+    if cfg.strip_trackers {
+        out = strip_trackers(&out);
+    }
+    if cfg.force_https {
+        out = force_https(&out);
+    }
+    out
+}
+
+/// Ubah teks address bar menjadi URL: URL langsung bila mirip
+/// alamat, selain itu pencarian mesin pencari pilihan pengguna.
+/// Mengembalikan (url, apakah_pencarian) untuk catatan Jejak Tab.
+pub fn resolve_address(input: &str, engine: SearchEngine) -> (String, bool) {
+    let text = input.trim();
+    if text.is_empty() {
+        return (engine.home_url().to_string(), false);
+    }
+    if text.contains("://") || text.starts_with("about:") {
+        return (text.to_string(), false);
+    }
+    let looks_like_host =
+        !text.contains(' ') && (text.contains('.') || text.starts_with("localhost"));
+    if looks_like_host {
+        return (format!("https://{text}"), false);
+    }
+    (engine.search_url(text), true)
+}
+
+/// Daftar domain pelacak & jaringan iklan pihak ketiga yang aman
+/// diblokir pada tingkat jaringan (`WebResourceRequested`) tanpa
+/// merusak situs utama.
+pub const TRACKER_AD_DOMAINS: &[&str] = &[
+    "doubleclick.net",
+    "googlesyndication.com",
+    "googleadservices.com",
+    "google-analytics.com",
+    "googletagmanager.com",
+    "googletagservices.com",
+    "adservice.google.com",
+    "connect.facebook.net",
+    "pixel.facebook.com",
+    "analytics.tiktok.com",
+    "ads.tiktok.com",
+    "ads-twitter.com",
+    "analytics.twitter.com",
+    "bat.bing.com",
+    "clarity.ms",
+    "hotjar.com",
+    "mixpanel.com",
+    "segment.io",
+    "segment.com",
+    "amplitude.com",
+    "fullstory.com",
+    "newrelic.com",
+    "nr-data.net",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "criteo.com",
+    "criteo.net",
+    "outbrain.com",
+    "taboola.com",
+    "amazon-adsystem.com",
+    "adnxs.com",
+    "rubiconproject.com",
+    "pubmatic.com",
+    "openx.net",
+    "casalemedia.com",
+    "smartadserver.com",
+    "adsrvr.org",
+    "moatads.com",
+    "doubleverify.com",
+    "adsafeprotected.com",
+    "branch.io",
+    "appsflyer.com",
+    "adjust.com",
+    "popads.net",
+    "propellerads.com",
+    "mgid.com",
+    "revcontent.com",
+    "zemanta.com",
+    "sharethrough.com",
+    "indexww.com",
+    "33across.com",
+    "bidswitch.net",
+    "demdex.net",
+    "omtrdc.net",
+    "krxd.net",
+    "bluekai.com",
+    "exelator.com",
+    "rlcdn.com",
+    "mathtag.com",
+    "mediamath.com",
+    "turn.com",
+    "agkn.com",
+    "eyeota.net",
+    "tapad.com",
+    "liadm.com",
+    "id5-sync.com",
+];
+
+fn host_matches(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// Putuskan apakah sub-resource `req_url` pada halaman `page_url`
+/// perlu diblokir oleh pemblokir pelacak ringan.
+/// - Tidak memblokir jika fitur mati atau `page_url` ada di daftar
+///   pengecualian (`allowed_domains`).
+/// - Tidak pernah memblokir resource first-party (host sama atau
+///   subdomain/induk langsung dari `page_url`).
+pub fn should_block_resource(
+    req_url: &str,
+    page_url: &str,
+    enabled: bool,
+    allowed_domains: &[String],
+) -> bool {
+    if !enabled {
+        return false;
+    }
+    if is_whitelisted(allowed_domains, page_url) {
+        return false;
+    }
+    let Some(req_host) = host_of(req_url) else {
+        return false;
+    };
+    if let Some(page_host) = host_of(page_url) {
+        if host_matches(&req_host, &page_host) || host_matches(&page_host, &req_host) {
+            return false;
+        }
+    }
+    TRACKER_AD_DOMAINS
+        .iter()
+        .any(|d| host_matches(&req_host, d))
+}
+
+/// Apakah tab tidur ini layak di-discard (controller ditutup penuh)
+/// sekarang? Hanya tab yang sudah tidur/hemat, bukan tab aktif,
+/// bukan domain whitelist, dan sudah tidur melewati ambang.
+/// `slept_secs` = lama tab dalam keadaan tidur; None = belum tidur.
+pub fn should_discard(
+    discard_minutes: u32,
+    is_active: bool,
+    whitelisted: bool,
+    slept_secs: Option<u64>,
+) -> bool {
+    if discard_minutes == 0 || is_active || whitelisted {
+        return false;
+    }
+    match slept_secs {
+        Some(secs) => secs >= discard_minutes as u64 * 60,
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_bulat_balik_dan_lama_terbaca() {
+        let cfg = Config {
+            theme: 5,
+            hemat: false,
+            idle_minutes: 30,
+            discard_minutes: 120,
+            search: SearchEngine::Brave,
+            startup_restore: false,
+            show_bookmarks: false,
+            show_meter: false,
+            force_https: true,
+            strip_trackers: true,
+            block_trackers: false,
+            language: Language::English,
+            ai_service: AiService::Claude,
+            ai_custom_url: "https://example.com/ai".to_string(),
+        };
+        assert_eq!(parse_config(&render_config(&cfg)), cfg);
+        // Config v0.1 dan v0.3 tetap terbaca, sisanya bawaan.
+        let lama = parse_config("theme=3\n");
+        assert_eq!(lama.theme, 3);
+        assert!(lama.hemat);
+        assert_eq!(lama.discard_minutes, 0);
+        assert_eq!(lama.search, SearchEngine::DuckDuckGo);
+        let lama = parse_config("theme=2\nhemat=0\nidle_menit=5\n");
+        assert_eq!(lama.theme, 2);
+        assert!(!lama.hemat);
+        assert_eq!(lama.idle_minutes, 5);
+        assert!(lama.startup_restore);
+    }
+
+    #[test]
+    fn config_rusak_jatuh_ke_bawaan_aman() {
+        let cfg = parse_config(
+            "theme=abc\nhemat=maybe\ndiscard_menit=-1\nmesin_cari=bing\nbahasa=fr\nasing=1\n",
+        );
+        assert_eq!(cfg, Config::default());
+        assert_eq!(parse_config("discard_menit=99999").discard_minutes, 24 * 60);
+    }
+
+    #[test]
+    fn first_run_hanya_bila_config_belum_ada() {
+        assert!(is_first_run(false));
+        assert!(!is_first_run(true));
+    }
+
+    #[test]
+    fn url_pencarian_tiap_mesin() {
+        assert_eq!(
+            SearchEngine::DuckDuckGo.search_url("harga prop"),
+            "https://duckduckgo.com/?q=harga%20prop"
+        );
+        assert_eq!(
+            SearchEngine::Google.search_url("harga prop"),
+            "https://www.google.com/search?q=harga%20prop"
+        );
+        assert_eq!(
+            SearchEngine::Brave.search_url("harga prop"),
+            "https://search.brave.com/search?q=harga%20prop"
+        );
+        assert_eq!(
+            SearchEngine::Startpage.search_url("harga prop"),
+            "https://www.startpage.com/sp/search?query=harga%20prop"
+        );
+    }
+
+    #[test]
+    fn alamat_vs_pencarian_per_mesin() {
+        assert_eq!(
+            resolve_address("example.com", SearchEngine::Google),
+            ("https://example.com".to_string(), false)
+        );
+        assert_eq!(
+            resolve_address("harga prop pack", SearchEngine::Google),
+            (
+                "https://www.google.com/search?q=harga%20prop%20pack".to_string(),
+                true
+            )
+        );
+        assert_eq!(
+            resolve_address("  ", SearchEngine::Brave),
+            ("https://search.brave.com/".to_string(), false)
+        );
+        assert_eq!(
+            resolve_address("localhost:8080", SearchEngine::DuckDuckGo),
+            ("https://localhost:8080".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn host_dan_whitelist() {
+        assert_eq!(
+            host_of("https://www.Web.WhatsApp.com:443/chat?x=1").as_deref(),
+            Some("web.whatsapp.com")
+        );
+        assert_eq!(host_of("about:blank"), None);
+        assert_eq!(
+            normalize_domain("https://open.spotify.com/browse").as_deref(),
+            Some("open.spotify.com")
+        );
+        assert_eq!(
+            normalize_domain("www.example.com").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(normalize_domain("   "), None);
+
+        let list = vec!["whatsapp.com".to_string(), "open.spotify.com".to_string()];
+        assert!(is_whitelisted(&list, "https://web.whatsapp.com/"));
+        assert!(is_whitelisted(&list, "https://whatsapp.com/"));
+        assert!(is_whitelisted(&list, "https://open.spotify.com/"));
+        // Subdomain dari subdomain tetap dilindungi domain induknya,
+        // tetapi nama mirip tanpa titik pemisah tidak.
+        assert!(!is_whitelisted(&list, "https://bukanwhatsapp.com/"));
+        assert!(!is_whitelisted(&list, "https://spotify.com/"));
+        assert!(!is_whitelisted(&list, "about:blank"));
+        assert!(!is_whitelisted(&[], "https://web.whatsapp.com/"));
+    }
+
+    #[test]
+    fn bersihkan_parameter_tracker() {
+        assert_eq!(
+            strip_trackers("https://example.com/a?utm_source=x&id=7&fbclid=abc#frag"),
+            "https://example.com/a?id=7#frag"
+        );
+        assert_eq!(
+            strip_trackers("https://example.com/a?utm_medium=x&gclid=y"),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            strip_trackers("https://example.com/a?id=7"),
+            "https://example.com/a?id=7"
+        );
+        assert_eq!(
+            strip_trackers("https://example.com/a"),
+            "https://example.com/a"
+        );
+        // Nama parameter tidak peka huruf besar/kecil.
+        assert_eq!(
+            strip_trackers("https://example.com/?UTM_SOURCE=x&Q=1"),
+            "https://example.com/?Q=1"
+        );
+    }
+
+    #[test]
+    fn paksa_https_kecuali_lokal() {
+        assert_eq!(force_https("http://example.com/a"), "https://example.com/a");
+        assert_eq!(
+            force_https("https://example.com/a"),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            force_https("http://localhost:8080/"),
+            "http://localhost:8080/"
+        );
+        assert_eq!(
+            force_https("http://127.0.0.1:3000/"),
+            "http://127.0.0.1:3000/"
+        );
+        assert_eq!(force_https("http://192.168.1.10/"), "http://192.168.1.10/");
+    }
+
+    #[test]
+    fn layanan_ai_dan_url_kustom() {
+        assert_eq!(
+            AiService::ChatGpt.resolve_url("").as_deref(),
+            Some("https://chatgpt.com/")
+        );
+        assert_eq!(
+            AiService::DeepSeek.resolve_url("").as_deref(),
+            Some("https://chat.deepseek.com/")
+        );
+        // URL kustom kosong/rusak tidak membuka apa pun.
+        assert_eq!(AiService::Custom.resolve_url(""), None);
+        assert_eq!(AiService::Custom.resolve_url("bukan url"), None);
+        assert_eq!(
+            normalize_custom_url("ai.example.com/chat").as_deref(),
+            Some("https://ai.example.com/chat")
+        );
+        assert_eq!(
+            normalize_custom_url("https://example.org/").as_deref(),
+            Some("https://example.org/")
+        );
+        assert_eq!(
+            normalize_custom_url("localhost:3000").as_deref(),
+            Some("https://localhost:3000")
+        );
+        // Config lama tanpa kunci AI: bawaan ChatGPT, URL kustom kosong.
+        let lama = parse_config("theme=1\n");
+        assert_eq!(lama.ai_service, AiService::ChatGpt);
+        assert!(lama.ai_custom_url.is_empty());
+        let cfg = parse_config("layanan_ai=kustom\nurl_ai_kustom=https://example.com/ai\n");
+        assert_eq!(cfg.ai_service, AiService::Custom);
+        assert_eq!(cfg.ai_custom_url, "https://example.com/ai");
+    }
+
+    #[test]
+    fn keputusan_discard() {
+        // Mati secara bawaan.
+        assert!(!should_discard(0, false, false, Some(999_999)));
+        // Belum melewati ambang 60 menit.
+        assert!(!should_discard(60, false, false, Some(59 * 60)));
+        // Melewati ambang: discard.
+        assert!(should_discard(60, false, false, Some(60 * 60)));
+        assert!(should_discard(120, false, false, Some(121 * 60)));
+        // Tab aktif dan whitelist tidak pernah.
+        assert!(!should_discard(60, true, false, Some(999_999)));
+        assert!(!should_discard(60, false, true, Some(999_999)));
+        // Belum tidur: tidak.
+        assert!(!should_discard(60, false, false, None));
+    }
+
+    #[test]
+    fn pemblokir_pelacak_ringan() {
+        let page = "https://berita.example.com/artikel";
+        assert!(should_block_resource(
+            "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+            page,
+            true,
+            &[]
+        ));
+        assert!(should_block_resource(
+            "https://www.google-analytics.com/g/collect",
+            page,
+            true,
+            &[]
+        ));
+        // Fitur mati -> tidak diblokir.
+        assert!(!should_block_resource(
+            "https://doubleclick.net/pixel",
+            page,
+            false,
+            &[]
+        ));
+        // Domain halaman masuk pengecualian -> tidak diblokir.
+        let allow = vec!["example.com".to_string()];
+        assert!(!should_block_resource(
+            "https://doubleclick.net/pixel",
+            page,
+            true,
+            &allow
+        ));
+        // CDN normal -> tidak diblokir.
+        assert!(!should_block_resource(
+            "https://cdn.jsdelivr.net/npm/app.js",
+            page,
+            true,
+            &[]
+        ));
+        // First-party -> tidak diblokir.
+        assert!(!should_block_resource(
+            "https://doubleclick.net/about",
+            "https://doubleclick.net/",
+            true,
+            &[]
+        ));
+    }
+}

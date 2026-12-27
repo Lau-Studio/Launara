@@ -1,0 +1,891 @@
+//! Renderer HTML/CSS modern gaya Linear untuk panel samping Launara.
+//! Sinkron penuh dengan palet aktif `theme::colors(app.theme)` dan
+//! mengirim aksi pengguna ke Rust lewat `window.chrome.webview.postMessage`.
+
+use crate::app::{App, PanelTab};
+use crate::bukti::{self, ClaimStatus};
+use crate::hemat::{self, TabState};
+use crate::settings;
+use crate::theme;
+
+fn hex(c: u32) -> String {
+    format!("#{:06x}", c & 0x00ff_ffff)
+}
+
+fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn time_ago(ts: u64, now: u64, en: bool) -> String {
+    let diff = now.saturating_sub(ts);
+    if diff < 60 {
+        if en { "just now".into() } else { "baru saja".into() }
+    } else if diff < 3600 {
+        let m = diff / 60;
+        if en { format!("{m}m ago") } else { format!("{m} mnt lalu") }
+    } else if diff < 86400 {
+        let h = diff / 3600;
+        if en { format!("{h}h ago") } else { format!("{h} jam lalu") }
+    } else {
+        let d = diff / 86400;
+        if en { format!("{d}d ago") } else { format!("{d} hr lalu") }
+    }
+}
+
+pub fn render_html(app: &App) -> String {
+    let c = theme::colors(app.theme);
+    let en = app.language.is_en();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let body = match app.panel_tab {
+        PanelTab::Kapsul | PanelTab::Klaim => render_catatan(app, now, en),
+        PanelTab::Jejak => render_jejak(app, now, en),
+        PanelTab::Pantau => render_pantau(app, now, en),
+        PanelTab::Prompt => render_prompt(app, en),
+        PanelTab::Izin => render_izin(app, en),
+        PanelTab::Hemat => render_hemat(app, en),
+        PanelTab::Ai => String::new(),
+    };
+
+    format!(
+        r#"<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+:root {{
+  --bar: {bar};
+  --page: {page};
+  --field: {field};
+  --hover: {hover};
+  --text: {text};
+  --dim: {dim};
+  --accent: {accent};
+  --deep: {deep};
+  --grad-a: {grad_a};
+  --grad-b: {grad_b};
+  --border: rgba(255,255,255,0.08);
+  --border-strong: rgba(255,255,255,0.14);
+  --green: #22c55e;
+  --amber: #f59e0b;
+  --red: #ef4444;
+}}
+* {{ box-sizing: border-box; margin: 0; padding: 0; }}
+html, body {{
+  background: var(--page);
+  color: var(--text);
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+  user-select: none;
+}}
+::-webkit-scrollbar {{ width: 6px; }}
+::-webkit-scrollbar-track {{ background: transparent; }}
+::-webkit-scrollbar-thumb {{ background: rgba(255,255,255,0.14); border-radius: 99px; }}
+::-webkit-scrollbar-thumb:hover {{ background: rgba(255,255,255,0.24); }}
+
+.wrap {{ padding: 12px 14px 28px; display: flex; flex-direction: column; gap: 12px; }}
+
+/* Segmented switcher (Catatan: Kapsul | Klaim) */
+.seg {{
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+  background: var(--bar); border: 1px solid var(--border);
+  border-radius: 9px; padding: 3px;
+}}
+.seg button {{
+  border: 0; background: transparent; color: var(--dim);
+  font: inherit; font-size: 12.5px; font-weight: 600;
+  padding: 6px 8px; border-radius: 6px; cursor: pointer;
+  transition: background .15s, color .15s;
+}}
+.seg button:hover {{ color: var(--text); }}
+.seg button.active {{
+  background: var(--field); color: var(--text);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.35);
+}}
+
+/* Primary CTA button */
+.btn-primary {{
+  width: 100%; border: 1px solid rgba(255,255,255,0.14);
+  background: linear-gradient(135deg, var(--deep), var(--grad-a));
+  color: #fff; font: inherit; font-size: 12.5px; font-weight: 600;
+  padding: 9px 12px; border-radius: 9px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  transition: filter .15s, transform .1s;
+}}
+.btn-primary:hover {{ filter: brightness(1.12); }}
+.btn-primary:active {{ transform: scale(0.99); }}
+
+.btn-row {{ display: flex; gap: 6px; }}
+.btn-sec {{
+  flex: 1; border: 1px solid var(--border-strong);
+  background: var(--field); color: var(--text);
+  font: inherit; font-size: 12px; font-weight: 500;
+  padding: 7px 10px; border-radius: 8px; cursor: pointer;
+  transition: background .15s;
+}}
+.btn-sec:hover {{ background: var(--hover); }}
+
+/* Inputs */
+.input-row {{ display: flex; gap: 6px; }}
+input[type="text"], textarea {{
+  width: 100%; background: var(--bar); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 8px;
+  padding: 7px 10px; font: inherit; font-size: 12.5px; outline: none;
+  transition: border-color .15s;
+}}
+input[type="text"]:focus, textarea:focus {{ border-color: var(--accent); }}
+input::placeholder, textarea::placeholder {{ color: var(--dim); opacity: .75; }}
+textarea {{ resize: vertical; min-height: 70px; }}
+
+/* Section headers */
+.sec-title {{
+  font-size: 11px; font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--dim);
+  display: flex; align-items: center; justify-content: space-between;
+  margin-top: 2px;
+}}
+
+/* Cards (Linear aesthetic) */
+.card {{
+  background: var(--field); border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 6px;
+  transition: border-color .15s, background .15s;
+}}
+.card:hover {{ border-color: var(--border-strong); }}
+.card.current {{
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 0 var(--accent);
+}}
+
+.meta {{
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  font-size: 11px; color: var(--dim);
+}}
+.badge {{
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 7px; border-radius: 99px; font-size: 10.5px; font-weight: 600;
+  background: rgba(255,255,255,0.07); color: var(--text);
+}}
+.badge.ai {{ background: rgba(168,85,247,0.18); color: #d8b4fe; }}
+.badge.green {{ background: rgba(34,197,94,0.16); color: #4ade80; }}
+.badge.amber {{ background: rgba(245,158,11,0.16); color: #fbbf24; }}
+.badge.muted {{ background: rgba(255,255,255,0.06); color: var(--dim); }}
+
+.title {{ font-size: 13px; font-weight: 600; color: var(--text); word-break: break-word; }}
+.sub {{ font-size: 11.5px; color: var(--dim); word-break: break-word; }}
+
+.quote {{
+  border-left: 2.5px solid var(--accent);
+  padding: 2px 0 2px 10px;
+  font-size: 12.5px; color: var(--text);
+  line-height: 1.5; word-break: break-word;
+  user-select: text;
+}}
+
+.actions {{
+  display: flex; align-items: center; gap: 5px; margin-top: 2px; flex-wrap: wrap;
+}}
+.chip-btn {{
+  border: 1px solid var(--border); background: transparent;
+  color: var(--dim); font: inherit; font-size: 11.5px; font-weight: 500;
+  padding: 3px 8px; border-radius: 6px; cursor: pointer;
+  transition: background .12s, color .12s, border-color .12s;
+}}
+.chip-btn:hover {{ background: var(--hover); color: var(--text); border-color: var(--border-strong); }}
+.chip-btn.danger:hover {{ background: rgba(239,68,68,0.16); color: #fca5a5; border-color: rgba(239,68,68,0.35); }}
+.chip-btn.allow {{ background: rgba(34,197,94,0.18); color: #4ade80; border-color: rgba(34,197,94,0.35); }}
+.chip-btn.allow:hover {{ background: rgba(34,197,94,0.28); }}
+
+/* Toggle row */
+.toggle-row {{
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  cursor: pointer;
+}}
+.switch {{
+  width: 34px; height: 19px; border-radius: 99px; flex: none;
+  background: var(--bar); border: 1px solid var(--border-strong);
+  position: relative; transition: background .15s;
+}}
+.switch::after {{
+  content: ""; position: absolute; top: 2px; left: 2px;
+  width: 13px; height: 13px; border-radius: 50%; background: #fff;
+  transition: transform .15s;
+}}
+.switch.on {{ background: linear-gradient(135deg, var(--grad-a), var(--grad-b)); border-color: transparent; }}
+.switch.on::after {{ transform: translateX(15px); }}
+
+/* Timeline (Jejak) */
+.tree-item {{
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 8px; cursor: pointer;
+  background: transparent; border: 1px solid transparent;
+  transition: background .12s;
+}}
+.tree-item:hover {{ background: var(--field); }}
+.tree-item.active {{
+  background: var(--field); border-color: var(--border-strong);
+  box-shadow: inset 2.5px 0 0 var(--accent);
+}}
+.dot {{ width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; }}
+.tree-item.active .dot {{ background: var(--accent); }}
+.tree-txt {{ min-width: 0; flex: 1; }}
+.tree-txt b {{ display: block; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+.tree-txt span {{ display: block; font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+
+/* Diff box (Pantau) */
+.diff-old {{ font-size: 11.5px; color: var(--dim); text-decoration: line-through; }}
+.diff-new {{ font-size: 12px; color: #4ade80; font-weight: 500; }}
+
+.empty {{
+  text-align: center; padding: 26px 14px; color: var(--dim);
+  border: 1px dashed var(--border-strong); border-radius: 10px;
+  font-size: 12px; line-height: 1.55;
+}}
+.empty b {{ display: block; color: var(--text); margin-bottom: 4px; font-size: 13px; }}
+</style>
+</head>
+<body>
+<div class="wrap">{body}</div>
+<script>
+function send(msg) {{
+  if (window.chrome && window.chrome.webview) {{
+    window.chrome.webview.postMessage(msg);
+  }}
+}}
+function filterCards(q) {{
+  q = (q || '').toLowerCase();
+  document.querySelectorAll('[data-search]').forEach(el => {{
+    el.style.display = el.getAttribute('data-search').includes(q) ? '' : 'none';
+  }});
+}}
+</script>
+</body>
+</html>"#,
+        bar = hex(c.bar),
+        page = hex(c.page),
+        field = hex(c.field),
+        hover = hex(c.hover),
+        text = hex(c.text),
+        dim = hex(c.dim),
+        accent = hex(c.accent),
+        deep = hex(c.deep),
+        grad_a = hex(c.grad_a),
+        grad_b = hex(c.grad_b),
+        body = body,
+    )
+}
+
+fn render_catatan(app: &App, now: u64, en: bool) -> String {
+    let is_klaim = app.panel_tab == PanelTab::Klaim;
+    let kapsuls: Vec<_> = app
+        .kapsuls
+        .iter()
+        .filter(|k| k.ruang == app.active_ruang)
+        .collect();
+    let klaims: Vec<_> = app
+        .klaims
+        .iter()
+        .filter(|k| k.ruang == app.active_ruang)
+        .collect();
+
+    let mut out = format!(
+        r#"<div class="seg">
+  <button class="{}" onclick="send('tab:kapsul')">{} ({})</button>
+  <button class="{}" onclick="send('tab:klaim')">{} ({})</button>
+</div>"#,
+        if !is_klaim { "active" } else { "" },
+        if en { "Capsules" } else { "Kapsul" },
+        kapsuls.len(),
+        if is_klaim { "active" } else { "" },
+        if en { "Claims" } else { "Klaim" },
+        klaims.len(),
+    );
+
+    if !is_klaim {
+        out.push_str(&format!(
+            r#"<button class="btn-primary" onclick="send('kapsul:capture')">+ {}</button>
+<input type="text" placeholder="{}" oninput="filterCards(this.value)">"#,
+            if en { "Capture Selection / Page" } else { "Tangkap Kutipan / Halaman" },
+            if en { "Filter capsules..." } else { "Cari kapsul..." },
+        ));
+        if kapsuls.is_empty() {
+            out.push_str(&format!(
+                r#"<div class="empty"><b>{}</b>{}</div>"#,
+                if en { "No capsules yet" } else { "Belum ada kapsul di ruang ini" },
+                if en {
+                    "Select text on any page and press Ctrl+Shift+K, or click the button above."
+                } else {
+                    "Blok teks penting di halaman lalu tekan Ctrl+Shift+K, atau klik tombol di atas."
+                }
+            ));
+        } else {
+            for k in kapsuls.iter().rev() {
+                let dom = bukti::domain_of(&k.url).unwrap_or_else(|| "halaman".into());
+                let ago = time_ago(k.unix, now, en);
+                let display_quote = if k.ai && !k.result.trim().is_empty() {
+                    k.result.as_str()
+                } else {
+                    k.quote.as_str()
+                };
+                let search_key = esc(&format!("{} {} {}", display_quote, k.title, dom).to_lowercase());
+                let ai_badge = if k.ai {
+                    r#"<span class="badge ai">AI</span>"#
+                } else {
+                    ""
+                };
+                let quote_html = if display_quote.trim().is_empty() {
+                    format!(r#"<div class="title">{}</div>"#, esc(&k.title))
+                } else {
+                    format!(
+                        r#"<div class="quote">{}</div><div class="sub">{}</div>"#,
+                        esc(display_quote),
+                        esc(&k.title)
+                    )
+                };
+                out.push_str(&format!(
+                    r#"<div class="card" data-search="{search_key}">
+  <div class="meta"><span class="badge">{dom}</span>{ai_badge}<span>{ago}</span></div>
+  {quote_html}
+  <div class="actions">
+    <button class="chip-btn" onclick="send('kapsul:open:{id}')">{open_lbl}</button>
+    <button class="chip-btn" onclick="send('kapsul:copy:{id}')">{copy_lbl}</button>
+    <button class="chip-btn danger" onclick="send('kapsul:del:{id}')">{del_lbl}</button>
+  </div>
+</div>"#,
+                    dom = esc(&dom),
+                    id = k.id,
+                    open_lbl = if en { "Open" } else { "Buka" },
+                    copy_lbl = if en { "Copy" } else { "Salin" },
+                    del_lbl = if en { "Delete" } else { "Hapus" },
+                ));
+            }
+        }
+    } else {
+        out.push_str(&format!(
+            r#"<div class="input-row">
+  <input id="klaimIn" type="text" placeholder="{}" onkeydown="if(event.key==='Enter'&&this.value.trim()){{send('klaim:add:'+this.value.trim());this.value='';}}">
+  <button class="btn-sec" style="flex:none" onclick="var i=document.getElementById('klaimIn');if(i.value.trim()){{send('klaim:add:'+i.value.trim());i.value='';}}">+</button>
+</div>"#,
+            if en { "Write a new claim + Enter..." } else { "Tulis klaim baru + Enter..." }
+        ));
+        if klaims.is_empty() {
+            out.push_str(&format!(
+                r#"<div class="empty"><b>{}</b>{}</div>"#,
+                if en { "No claims yet" } else { "Belum ada klaim" },
+                if en {
+                    "Write a statement above and link capsules from different domains to check evidence."
+                } else {
+                    "Tulis kesimpulan di atas lalu tautkan kapsul dari beberapa domain sebagai bukti."
+                }
+            ));
+        } else {
+            for kl in klaims.iter().rev() {
+                let status = bukti::claim_status(kl, &app.kapsuls);
+                let (st_cls, st_lbl) = match status {
+                    ClaimStatus::Cukup => ("green", status.label(en)),
+                    ClaimStatus::Lemah => ("amber", status.label(en)),
+                    ClaimStatus::BelumAda => ("muted", status.label(en)),
+                };
+                let mut linked_html = String::new();
+                for &kid in &kl.kapsul_ids {
+                    if let Some(kp) = app.kapsuls.iter().find(|x| x.id == kid) {
+                        let dom = bukti::domain_of(&kp.url).unwrap_or_else(|| "sumber".into());
+                        linked_html.push_str(&format!(
+                            r#"<div class="meta" style="justify-content:space-between;background:var(--bar);padding:4px 8px;border-radius:6px">
+  <span><b>{}</b> · {}</span>
+  <button class="chip-btn danger" style="padding:1px 6px" onclick="send('klaim:unlink:{}:{}')">×</button>
+</div>"#,
+                            esc(&dom),
+                            esc(kp.title.chars().take(28).collect::<String>().as_str()),
+                            kl.id,
+                            kp.id
+                        ));
+                    }
+                }
+                let mut unlinked_btns = String::new();
+                for kp in kapsuls.iter().rev().filter(|kp| !kl.kapsul_ids.contains(&kp.id)).take(3) {
+                    let dom = bukti::domain_of(&kp.url).unwrap_or_else(|| "kapsul".into());
+                    unlinked_btns.push_str(&format!(
+                        r#"<button class="chip-btn" onclick="send('klaim:link:{}:{}')">+ {}</button>"#,
+                        kl.id,
+                        kp.id,
+                        esc(&dom)
+                    ));
+                }
+                out.push_str(&format!(
+                    r#"<div class="card">
+  <div class="meta"><span class="badge {st_cls}">{st_lbl}</span></div>
+  <div class="title">{}</div>
+  {linked_html}
+  <div class="actions">
+    {unlinked_btns}
+    <button class="chip-btn danger" onclick="send('klaim:del:{}')">{}</button>
+  </div>
+</div>"#,
+                    esc(&kl.text),
+                    kl.id,
+                    if en { "Delete" } else { "Hapus" },
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn render_jejak(app: &App, now: u64, en: bool) -> String {
+    let mut out = String::new();
+    if let Some(tab) = app.tabs.get(app.active) {
+        let domain = bukti::domain_of(&tab.url).unwrap_or_default();
+        let awake = !domain.is_empty() && settings::is_whitelisted(&app.awake, &tab.url);
+
+        out.push_str(&format!(
+            r#"<div class="sec-title">{}</div>
+<div class="input-row">
+  <input id="purpIn" type="text" value="{}" placeholder="{}" onkeydown="if(event.key==='Enter')send('jejak:purpose:'+this.value);">
+  <button class="btn-sec" style="flex:none" onclick="send('jejak:purpose:'+document.getElementById('purpIn').value)">{}</button>
+</div>"#,
+            if en { "Tab Purpose" } else { "Tujuan Tab Ini" },
+            esc(&tab.purpose),
+            if en { "Why did you open this tab?" } else { "Untuk apa tab ini dibuka?" },
+            if en { "Save" } else { "Simpan" },
+        ));
+
+        if !domain.is_empty() {
+            out.push_str(&format!(
+                r#"<div class="card">
+  <div class="toggle-row" onclick="send('jejak:awake')">
+    <div>
+      <div class="title" style="font-size:12.5px">{}</div>
+      <div class="sub">{}</div>
+    </div>
+    <div class="switch {}"></div>
+  </div>
+</div>"#,
+                if en { "Never sleep this site" } else { "Jangan tidurkan situs ini" },
+                esc(&domain),
+                if awake { "on" } else { "" },
+            ));
+        }
+
+        // Silsilah tab di ruang aktif
+        out.push_str(&format!(
+            r#"<div class="sec-title">{}</div><div style="display:flex;flex-direction:column;gap:3px">"#,
+            if en { "Tab Lineage" } else { "Silsilah Tab" }
+        ));
+        for idx in app.visible_tabs() {
+            let t = &app.tabs[idx];
+            let active = idx == app.active;
+            let indent = if t.parent != 0 { 16 } else { 0 };
+            let state_badge = match t.state {
+                TabState::Sleeping => r#"<span class="badge muted">tidur</span>"#,
+                TabState::Discarded => r#"<span class="badge muted">discard</span>"#,
+                _ => "",
+            };
+            out.push_str(&format!(
+                r#"<div class="tree-item {}" style="margin-left:{}px" onclick="send('jejak:switch:{}')">
+  <div class="dot"></div>
+  <div class="tree-txt"><b>{}</b><span>{}</span></div>
+  {}
+</div>"#,
+                if active { "active" } else { "" },
+                indent,
+                idx,
+                esc(&t.title),
+                esc(&t.url),
+                state_badge
+            ));
+        }
+        out.push_str("</div>");
+
+        // Riwayat tab ini
+        if !tab.history.is_empty() {
+            out.push_str(&format!(
+                r#"<div class="sec-title">{}</div><div style="display:flex;flex-direction:column;gap:4px">"#,
+                if en { "Tab History" } else { "Riwayat Tab Ini" }
+            ));
+            for h in tab.history.iter().rev().take(12) {
+                let ago = time_ago(h.unix, now, en);
+                out.push_str(&format!(
+                    r#"<div class="card" style="padding:7px 10px;cursor:pointer" onclick="send('jejak:nav:{}')">
+  <div class="title" style="font-size:12px">{}</div>
+  <div class="meta"><span>{}</span><span>·</span><span>{}</span></div>
+</div>"#,
+                    esc(&h.url),
+                    esc(&h.title),
+                    ago,
+                    esc(h.url.chars().take(36).collect::<String>().as_str()),
+                ));
+            }
+            out.push_str("</div>");
+        }
+    }
+    out
+}
+
+fn render_pantau(app: &App, now: u64, en: bool) -> String {
+    let mut out = format!(
+        r#"<div class="btn-row">
+  <button class="btn-primary" style="flex:1.4" onclick="send('pantau:add')">+ {}</button>
+  <button class="btn-sec" onclick="send('pantau:check_all')">{}</button>
+</div>"#,
+        if en { "Watch This Page" } else { "Pantau Halaman Ini" },
+        if en { "Check All" } else { "Cek Semua" },
+    );
+
+    let list: Vec<_> = app
+        .pantaus
+        .iter()
+        .filter(|p| p.ruang == app.active_ruang)
+        .collect();
+
+    if list.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="empty"><b>{}</b>{}</div>"#,
+            if en { "No watched pages" } else { "Belum ada halaman dipantau" },
+            if en {
+                "Watch prices, announcements, or articles. Launara checks on startup and every 30 min."
+            } else {
+                "Pantau harga produk, pengumuman, atau artikel. Launara cek saat mulai & tiap 30 menit."
+            }
+        ));
+    } else {
+        for p in list.iter().rev() {
+            let dom = bukti::domain_of(&p.url).unwrap_or_else(|| "halaman".into());
+            let ago = time_ago(p.last_check_unix, now, en);
+            let badge = if p.changed {
+                format!(r#"<span class="badge green">{}</span>"#, if en { "CHANGED" } else { "BERUBAH" })
+            } else {
+                format!(r#"<span class="badge muted">{}</span>"#, if en { "Unchanged" } else { "Belum berubah" })
+            };
+            let diff_html = if p.changed {
+                let newer = if p.new_snippet.is_empty() { &p.snippet } else { &p.new_snippet };
+                format!(
+                    r#"<div class="diff-old">{}</div><div class="diff-new">→ {}</div>"#,
+                    esc(p.prev_snippet.chars().take(80).collect::<String>().as_str()),
+                    esc(newer.chars().take(100).collect::<String>().as_str()),
+                )
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                r#"<div class="card">
+  <div class="meta"><span class="badge">{dom}</span>{badge}<span>{ago}</span></div>
+  <div class="title">{title}</div>
+  {diff_html}
+  <div class="actions">
+    <button class="chip-btn" onclick="send('pantau:open:{id}')">{open_lbl}</button>
+    <button class="chip-btn" onclick="send('pantau:check:{id}')">{chk_lbl}</button>
+    <button class="chip-btn danger" onclick="send('pantau:del:{id}')">{del_lbl}</button>
+  </div>
+</div>"#,
+                dom = esc(&dom),
+                title = esc(&p.title),
+                id = p.id,
+                open_lbl = if en { "Open" } else { "Buka" },
+                chk_lbl = if en { "Check" } else { "Cek" },
+                del_lbl = if en { "Delete" } else { "Hapus" },
+            ));
+        }
+    }
+    out
+}
+
+fn render_prompt(app: &App, en: bool) -> String {
+    let mut out = format!(
+        r#"<div class="btn-row">
+  <button class="btn-sec" onclick="send('tab:ai')">← {}</button>
+</div>
+<div class="card">
+  <input id="pTitle" type="text" placeholder="{}">
+  <textarea id="pBody" placeholder="{}"></textarea>
+  <button class="btn-primary" onclick="var t=document.getElementById('pTitle').value.trim(),b=document.getElementById('pBody').value.trim();if(t&&b){{send('prompt:add:'+t+'\n'+b);}}">+ {}</button>
+</div>"#,
+        if en { "Back to AI Chat" } else { "Kembali ke Chat AI" },
+        if en { "Prompt title..." } else { "Judul prompt..." },
+        if en { "Write reusable prompt template..." } else { "Tulis isi template prompt..." },
+        if en { "Save Prompt" } else { "Simpan Prompt" },
+    );
+
+    let list: Vec<_> = app
+        .prompts
+        .iter()
+        .filter(|p| p.ruang == app.active_ruang)
+        .collect();
+    if list.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="empty"><b>{}</b>{}</div>"#,
+            if en { "No prompts saved" } else { "Belum ada prompt tersimpan" },
+            if en { "Save prompts you reuse often per Space." } else { "Simpan prompt yang sering dipakai per Ruang." }
+        ));
+    } else {
+        for pr in list.iter().rev() {
+            let ver = pr.versions.len().max(1);
+            let body = pr.versions.last().map(|v| v.body.as_str()).unwrap_or("");
+            out.push_str(&format!(
+                r#"<div class="card">
+  <div class="meta"><span class="badge">v{ver}</span></div>
+  <div class="title">{}</div>
+  <div class="sub">{}</div>
+  <div class="actions">
+    <button class="chip-btn" onclick="send('prompt:use:{}')">{}</button>
+    <button class="chip-btn" onclick="send('prompt:copy:{}')">{}</button>
+    <button class="chip-btn danger" onclick="send('prompt:del:{}')">{}</button>
+  </div>
+</div>"#,
+                esc(&pr.title),
+                esc(body.chars().take(120).collect::<String>().as_str()),
+                pr.id,
+                if en { "Use + Page" } else { "Pakai + Halaman" },
+                pr.id,
+                if en { "Copy" } else { "Salin" },
+                pr.id,
+                if en { "Delete" } else { "Hapus" },
+            ));
+        }
+    }
+    out
+}
+
+fn render_izin(app: &App, en: bool) -> String {
+    let mut out = String::new();
+    if let Some((req_id, _tab_id, domain, kind)) = &app.pending_permission {
+        out.push_str(&format!(
+            r#"<div class="sec-title">{}</div>"#,
+            if en { "Permission Request" } else { "Permintaan Izin Baru" }
+        ));
+        let kind_lbl = bukti::permission_label(*kind, en);
+        out.push_str(&format!(
+            r#"<div class="card current">
+  <div class="meta"><span class="badge amber">{}</span></div>
+  <div class="title">{}</div>
+  <div class="actions">
+    <button class="chip-btn allow" onclick="send('izin:allow:{}')">{}</button>
+    <button class="chip-btn danger" onclick="send('izin:deny:{}')">{}</button>
+  </div>
+</div>"#,
+            esc(kind_lbl),
+            esc(domain),
+            req_id,
+            if en { "Allow" } else { "Izinkan" },
+            req_id,
+            if en { "Deny" } else { "Tolak" },
+        ));
+    }
+
+    out.push_str(&format!(
+        r#"<div class="sec-title">{} ({})</div>"#,
+        if en { "Saved Decisions" } else { "Keputusan Tersimpan" },
+        app.izins.len()
+    ));
+    if app.izins.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="empty"><b>{}</b>{}</div>"#,
+            if en { "No site permissions" } else { "Belum ada izin situs" },
+            if en {
+                "Sites requesting camera, mic, or location will appear here automatically."
+            } else {
+                "Situs yang meminta kamera, mikrofon, atau lokasi akan muncul otomatis di sini."
+            }
+        ));
+    } else {
+        for iz in &app.izins {
+            let kind_lbl = bukti::permission_label(iz.kind, en);
+            let st = if iz.allow {
+                format!(r#"<span class="badge green">{}</span>"#, if en { "Allowed" } else { "Diizinkan" })
+            } else {
+                format!(r#"<span class="badge muted">{}</span>"#, if en { "Denied" } else { "Ditolak" })
+            };
+            out.push_str(&format!(
+                r#"<div class="card">
+  <div class="meta"><span class="badge">{}</span>{}</div>
+  <div class="title">{}</div>
+  <div class="actions">
+    <button class="chip-btn danger" onclick="send('izin:revoke:{}:{}')">{}</button>
+  </div>
+</div>"#,
+                esc(kind_lbl),
+                st,
+                esc(&iz.domain),
+                esc(&iz.domain),
+                iz.kind,
+                if en { "Revoke" } else { "Cabut" },
+            ));
+        }
+    }
+    out
+}
+
+fn render_hemat(app: &App, en: bool) -> String {
+    let ram_str = app
+        .ram_bytes
+        .map(hemat::format_ram)
+        .unwrap_or_else(|| "…".into());
+    let active_ruang = app.active_ruang_name();
+    let visible = app.visible_tabs();
+    let can_sleep = visible
+        .iter()
+        .filter(|&&i| {
+            i != app.active
+                && app.tabs[i].state == TabState::Awake
+                && !settings::is_whitelisted(&app.awake, &app.tabs[i].url)
+        })
+        .count();
+
+    let mut rows = String::new();
+    for idx in &visible {
+        let idx = *idx;
+        let t = &app.tabs[idx];
+        let is_active = idx == app.active;
+        let wl = settings::is_whitelisted(&app.awake, &t.url);
+        let init = bukti::domain_of(&t.url)
+            .and_then(|d| d.chars().next())
+            .map(|c| c.to_ascii_uppercase().to_string())
+            .unwrap_or_else(|| "•".into());
+        let (dimmed, bar_pct, right_txt) = if is_active {
+            (false, 82, if en { "active" } else { "aktif" })
+        } else {
+            match t.state {
+                TabState::Awake => (false, 56, if wl { "awake" } else if en { "awake" } else { "bangun" }),
+                TabState::LowMemory => (false, 30, if en { "low" } else { "hemat" }),
+                TabState::Sleeping => (true, 8, if en { "sleep" } else { "tidur" }),
+                TabState::Discarded => (true, 0, "0 MB"),
+            }
+        };
+        let row_style = if dimmed { "opacity:.55" } else { "" };
+        rows.push_str(&format!(
+            r#"<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--border);cursor:pointer;{row_style}" onclick="send('hemat:switch:{idx}')">
+  <span style="width:18px;height:18px;border-radius:4px;background:var(--bar);border:1px solid var(--border-strong);display:grid;place-items:center;font-size:10px;font-weight:700;flex:none">{init}</span>
+  <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px">{title}</span>
+  <span style="width:62px;height:4px;border-radius:99px;background:var(--bar);overflow:hidden;flex:none"><i style="display:block;width:{bar_pct}%;height:100%;background:linear-gradient(90deg,var(--grad-a),var(--grad-b))"></i></span>
+  <span style="width:52px;text-align:right;font-size:11.5px;font-weight:600;color:var(--dim);flex:none">{right_txt}</span>
+</div>"#,
+            init = esc(&init),
+            title = esc(&t.title),
+        ));
+    }
+    let own_str = hemat::measure::own_private_bytes()
+        .map(hemat::format_ram)
+        .unwrap_or_else(|| "…".into());
+    rows.push_str(&format!(
+        r#"<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--border);color:var(--dim)">
+  <span style="flex:1;font-size:12px">{}</span>
+  <span style="width:62px;height:4px;border-radius:99px;background:var(--bar);overflow:hidden;flex:none"><i style="display:block;width:14%;height:100%;background:linear-gradient(90deg,var(--grad-a),var(--grad-b))"></i></span>
+  <span style="width:52px;text-align:right;font-size:11.5px;flex:none">{own_str}</span>
+</div>"#,
+        if en { "Launara (toolbar & panel)" } else { "Launara (toolbar dan panel)" },
+    ));
+
+    let sleep_label = if can_sleep > 0 {
+        if en {
+            format!("Sleep {can_sleep} other tab(s)")
+        } else {
+            format!("Tidurkan {can_sleep} tab lain")
+        }
+    } else if en {
+        "All other tabs are sleeping".into()
+    } else {
+        "Semua tab lain sudah tidur".into()
+    };
+
+    let blocked = crate::webview::blocked_tracker_count();
+    let active_domain = app
+        .tabs
+        .get(app.active)
+        .and_then(|t| settings::host_of(&t.url));
+    let site_block_html = if app.block_trackers {
+        if let Some(dom) = active_domain {
+            let allowed = settings::is_whitelisted(&app.adblock_allow, &format!("https://{dom}/"));
+            if allowed {
+                format!(
+                    r#"<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--bar);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px">
+  <div style="min-width:0">
+    <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{}</div>
+    <div class="sub">{}</div>
+  </div>
+  <button class="chip-btn allow" style="flex:none" onclick="send('hemat:toggle_adblock_site')">{}</button>
+</div>"#,
+                    esc(&dom),
+                    if en { "Blocker paused on this site" } else { "Blokir nonaktif di situs ini" },
+                    if en { "Enable" } else { "Aktifkan" },
+                )
+            } else {
+                format!(
+                    r#"<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--bar);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px">
+  <div style="min-width:0">
+    <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{}</div>
+    <div class="sub">{}</div>
+  </div>
+  <button class="chip-btn" style="flex:none" onclick="send('hemat:toggle_adblock_site')">{}</button>
+</div>"#,
+                    esc(&dom),
+                    if en { "Anti-adblock popup? Pause here" } else { "Ada popup anti-adblock?" },
+                    if en { "Allow site" } else { "Izinkan situs" },
+                )
+            }
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    let blocked_summary = if app.block_trackers {
+        if en {
+            format!("This session: <b>{blocked} trackers</b> blocked. ")
+        } else {
+            format!("Sesi ini: <b>{blocked} pelacak</b> diblokir. ")
+        }
+    } else if en {
+        "Tracker blocker is off. ".to_string()
+    } else {
+        "Pemblokir pelacak nonaktif. ".to_string()
+    };
+
+    format!(
+        r#"<div class="card" style="padding:14px;gap:4px">
+  <div style="font-size:14.5px;font-weight:700">{}</div>
+  <div class="sub" style="margin-bottom:6px">{} <b>{}</b>.</div>
+  {rows}
+  <div style="display:flex;justify-content:space-between;align-items:baseline;border-top:1px solid var(--border-strong);padding-top:10px;margin-top:4px;margin-bottom:10px">
+    <span style="font-size:13px;font-weight:600">{}</span>
+    <span style="font-size:16px;font-weight:700">±{ram_str}</span>
+  </div>
+  <button class="btn-primary" onclick="send('hemat:sleep_others')">🌙 {sleep_label}</button>
+  <div class="btn-row" style="margin-top:6px">
+    <button class="btn-sec" onclick="send('hemat:discard_sleeping')">{}</button>
+    <button class="btn-sec" onclick="send('hemat:open_settings')">{}</button>
+  </div>
+  {site_block_html}
+  <div class="sub" style="margin-top:8px;line-height:1.5">{blocked_summary}{}</div>
+</div>"#,
+        if en { "Memory Saver" } else { "Mode Hemat" },
+        if en { "Tabs & RAM in space" } else { "Tab & RAM di ruang" },
+        esc(active_ruang),
+        if en { "Total now" } else { "Total sekarang" },
+        if en { "Discard sleeping" } else { "Discard tab tidur" },
+        if en { "Settings" } else { "Pengaturan" },
+        if en {
+            "Tabs playing audio, downloading, or on your whitelist are never put to sleep."
+        } else {
+            "Tab yang memutar audio, mengunduh, atau masuk whitelist tidak ditidurkan."
+        },
+    )
+}
