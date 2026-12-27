@@ -56,7 +56,7 @@ pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bo
     }
     if ctrl && !alt {
         return match vk {
-            0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0xBC => true, // T (+Shift+T), W, L, R, D, F, J, ','
+            0x42 | 0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0xBC => true, // B, T (+Shift+T), W, L, R, D, F, J, ','
             0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true,               // Zoom + / - / 0
             0x4B | 0x41 | 0x4E if shift => true,                           // Ctrl+Shift+K, Ctrl+Shift+A, Ctrl+Shift+N (InPrivate)
             _ => false,

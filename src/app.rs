@@ -131,6 +131,8 @@ pub struct Suggestion {
 
 /// Timer Mode Hemat: meter RAM + cek idle tiap 2 detik.
 const TIMER_ID: usize = 1;
+/// Timer tunda tooltip hover (450 ms).
+const TOOLTIP_TIMER_ID: usize = 2;
 
 pub struct Tab {
     pub id: usize,
@@ -564,6 +566,8 @@ pub struct App {
     /// baru): dipertahankan saat menyimpan supaya tidak terhapus.
     preserved: Option<store::Data>,
     pub hover: Hit,
+    /// Tooltip aktif saat hover berhenti sejenak: (teks, rect jangkar klien).
+    pub tooltip: Option<(String, RECT)>,
     /// Elemen yang sedang ditekan (visual pressed sampai mouse up).
     pub pressed: Hit,
     /// Elemen fokus keyboard chrome (F6/Tab), cincin aksen.
@@ -690,13 +694,23 @@ impl App {
         }
     }
 
-    /// Gambar popover (menu Ruang atau dropdown autocomplete) satu frame Direct2D.
+    /// Gambar popover (menu Ruang, dropdown autocomplete, atau tooltip) satu frame Direct2D.
     fn paint_popup(&mut self) {
         let lay = ui::layout(self);
         let menu = if self.ruang_menu_open {
             lay.ruang_menu
-        } else {
+        } else if !self.suggestions.is_empty() {
             lay.suggest_menu
+        } else if let Some((ref text, _)) = self.tooltip {
+            let (tw, th) = ui::tooltip_size(self, text);
+            Some(RECT {
+                left: 0,
+                top: 0,
+                right: tw,
+                bottom: th,
+            })
+        } else {
+            None
         };
         let Some(menu) = menu else {
             return;
@@ -800,6 +814,45 @@ impl App {
                 }
                 let _ = InvalidateRect(Some(self.popup), None, false);
             }
+        } else if let Some((ref text, anchor)) = self.tooltip {
+            let (tw, th) = ui::tooltip_size(self, text);
+            let lay = ui::layout(self);
+            // Tombol di rel kiri: tampil di sebelah kanan ikon; tombol lain: di bawah tombol.
+            let mut origin = if anchor.right <= lay.rail_rect.right + self.scale(4) {
+                POINT {
+                    x: anchor.right + self.scale(8),
+                    y: (anchor.top + anchor.bottom - th) / 2,
+                }
+            } else {
+                let cx = (anchor.left + anchor.right - tw) / 2;
+                let clamped_x = cx.clamp(self.scale(8), (self.client_w - tw - self.scale(8)).max(self.scale(8)));
+                let y = if anchor.bottom + th + self.scale(8) > self.client_h {
+                    (anchor.top - th - self.scale(6)).max(self.scale(4))
+                } else {
+                    anchor.bottom + self.scale(6)
+                };
+                POINT { x: clamped_x, y }
+            };
+            unsafe {
+                let _ = ClientToScreen(self.hwnd, &mut origin);
+                let _ = SetWindowPos(
+                    self.popup,
+                    None,
+                    origin.x,
+                    origin.y,
+                    tw,
+                    th,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                if !self.popup_shown {
+                    let _ = ShowWindow(
+                        self.popup,
+                        windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(4),
+                    );
+                    self.popup_shown = true;
+                }
+                let _ = InvalidateRect(Some(self.popup), None, false);
+            }
         } else if self.popup_shown {
             unsafe {
                 let focus = GetFocus();
@@ -821,6 +874,18 @@ impl App {
 
     pub fn has_active_downloads(&self) -> bool {
         self.downloads.iter().any(|d| d.state == 0)
+    }
+
+    fn hide_tooltip(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TOOLTIP_TIMER_ID);
+        }
+        if self.tooltip.is_some() {
+            self.tooltip = None;
+            if !self.ruang_menu_open && self.suggestions.is_empty() {
+                self.sync_popup();
+            }
+        }
     }
 
     fn close_suggestions(&mut self) {
@@ -6182,6 +6247,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
+                app.hide_tooltip();
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 let hit = ui::hit_test(app, x, y);
@@ -6286,6 +6352,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let hit = ui::hit_test(app, x, y);
                 if hit != app.hover {
                     app.hover = hit;
+                    app.hide_tooltip();
+                    if ui::tooltip_text(app, hit).is_some() {
+                        let _ = SetTimer(Some(hwnd), TOOLTIP_TIMER_ID, 450, None);
+                    }
                     app.invalidate();
                 }
                 let mut tme = TRACKMOUSEEVENT {
@@ -6299,6 +6369,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_MOUSELEAVE => {
                 app.hover = Hit::None;
+                app.hide_tooltip();
                 app.invalidate();
                 LRESULT(0)
             }
@@ -6555,7 +6626,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_TIMER => {
-                app.on_timer();
+                if wparam.0 == TOOLTIP_TIMER_ID {
+                    let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
+                    if !app.ruang_menu_open && app.suggestions.is_empty() {
+                        if let (Some(text), Some(anchor)) =
+                            (ui::tooltip_text(app, app.hover), ui::hit_rect(app, app.hover))
+                        {
+                            app.tooltip = Some((text, anchor));
+                            app.sync_popup();
+                        }
+                    }
+                } else {
+                    app.on_timer();
+                }
                 LRESULT(0)
             }
             WM_CLOSE => {
@@ -6867,6 +6950,7 @@ pub fn run() -> Result<(), String> {
             confirm_clear_data: false,
             preserved,
             hover: Hit::None,
+            tooltip: None,
             client_w: client.right - client.left,
             client_h: client.bottom - client.top,
             dpi: GetDpiForWindow(hwnd).max(96),
@@ -7119,6 +7203,14 @@ fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, 
             (true, _, 0x4B) if shift => {
                 // Ctrl+Shift+K: kapsul bukti dari teks terpilih.
                 app.buat_kapsul();
+                true
+            }
+            (true, _, 0x42) => {
+                // Ctrl+B: buka/tutup sidebar kiri.
+                app.sidebar_open = !app.sidebar_open;
+                app.ruang_menu_open = false;
+                app.layout_children();
+                app.invalidate();
                 true
             }
             (true, _, 0x44) => {

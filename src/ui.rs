@@ -1502,6 +1502,20 @@ pub fn popup_hit_test(app: &App, x: i32, y: i32) -> Hit {
 pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
     let lay = layout(app);
     let found = match hit {
+        Hit::ToggleSidebar => Some(lay.toggle_sidebar),
+        Hit::RailPanel(i) => lay
+            .rail_panels
+            .iter()
+            .find(|(idx, _)| *idx == i)
+            .map(|(_, r)| *r),
+        Hit::Meter => Some(lay.meter),
+        Hit::FindPrev => lay.find_prev,
+        Hit::FindNext => lay.find_next,
+        Hit::FindClose => lay.find_close,
+        Hit::PanelClose => lay.panel_close,
+        Hit::PanelAiSend => lay.panel_ai_send,
+        Hit::PanelAiPrompt => lay.panel_ai_prompt,
+        Hit::PanelAiService => lay.panel_ai_service,
         Hit::RuangButton => Some(lay.ruang_button),
         Hit::ThemeButton => Some(lay.theme_button),
         Hit::SettingsButton => Some(lay.settings_button),
@@ -1533,6 +1547,79 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
             .map(|(_, r)| *r),
     };
     found
+}
+
+/// Teks tooltip saat kursor berhenti sejenak di atas tombol/ikon chrome.
+pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
+    let s = match hit {
+        Hit::ToggleSidebar => {
+            if app.sidebar_open {
+                tr(app, "Sembunyikan sidebar (Ctrl+B)", "Hide sidebar (Ctrl+B)")
+            } else {
+                tr(app, "Tampilkan sidebar (Ctrl+B)", "Show sidebar (Ctrl+B)")
+            }
+        }
+        Hit::RailPanel(idx) => match PanelTab::ALL.get(idx).copied() {
+            Some(PanelTab::Ai) => tr(app, "Panel AI (Ctrl+Shift+A)", "AI Panel (Ctrl+Shift+A)"),
+            Some(PanelTab::Kapsul) => tr(app, "Catatan: Kapsul & Klaim", "Notes: Capsules & Claims"),
+            Some(PanelTab::Jejak) => {
+                tr(app, "Jejak Tab & Riwayat Global", "Tab Trail & Global History")
+            }
+            Some(PanelTab::Pantau) => tr(app, "Pantau Perubahan Halaman", "Page Watch"),
+            Some(PanelTab::Unduhan) => tr(app, "Unduhan", "Downloads"),
+            Some(PanelTab::Izin) => tr(app, "Izin Situs", "Site Permissions"),
+            _ => return None,
+        },
+        Hit::SleepOthers => tr(app, "Tidurkan tab lain (Mode Hemat)", "Sleep other tabs"),
+        Hit::ThemeButton => tr(app, "Tema tampilan", "Appearance theme"),
+        Hit::SettingsButton => tr(app, "Pengaturan (Ctrl+,)", "Settings (Ctrl+,)"),
+        Hit::Back => tr(app, "Mundur (Alt+←)", "Back (Alt+←)"),
+        Hit::Forward => tr(app, "Maju (Alt+→)", "Forward (Alt+→)"),
+        Hit::Reload => tr(app, "Muat ulang (Ctrl+R)", "Reload (Ctrl+R)"),
+        Hit::Home => tr(app, "Beranda", "Home"),
+        Hit::NewTab => tr(app, "Tab baru (Ctrl+T)", "New tab (Ctrl+T)"),
+        Hit::KapsulButton => {
+            tr(app, "Tangkap Kapsul Bukti (Ctrl+Shift+K)", "Capture Capsule (Ctrl+Shift+K)")
+        }
+        Hit::PanelButton => tr(app, "Buka/tutup panel samping (Ctrl+J)", "Toggle side panel (Ctrl+J)"),
+        Hit::BookmarkStar => {
+            if app.active_bookmarked() {
+                tr(app, "Sudah di-bookmark (Ctrl+D)", "Bookmarked (Ctrl+D)")
+            } else {
+                tr(app, "Tambahkan ke bookmark (Ctrl+D)", "Add to bookmarks (Ctrl+D)")
+            }
+        }
+        Hit::Meter => tr(app, "Mode Hemat & RAM", "Memory Saver & RAM"),
+        Hit::MuteTab(i) => {
+            if app.tabs.get(i).map(|t| t.muted).unwrap_or(false) {
+                tr(app, "Bunyikan tab", "Unmute tab")
+            } else {
+                tr(app, "Bisukan tab", "Mute tab")
+            }
+        }
+        Hit::CloseTab(_) => tr(app, "Tutup tab", "Close tab"),
+        Hit::FindPrev => tr(app, "Hasil sebelumnya (Shift+Enter)", "Previous match (Shift+Enter)"),
+        Hit::FindNext => tr(app, "Hasil berikutnya (Enter)", "Next match (Enter)"),
+        Hit::FindClose => tr(app, "Tutup pencarian (Esc)", "Close find (Esc)"),
+        Hit::PanelClose => tr(app, "Tutup panel", "Close panel"),
+        Hit::Minimize => tr(app, "Kecilkan", "Minimize"),
+        Hit::Maximize => {
+            if app.is_maximized {
+                tr(app, "Kembalikan ukuran", "Restore")
+            } else {
+                tr(app, "Perbesar", "Maximize")
+            }
+        }
+        Hit::CloseWindow => tr(app, "Tutup Launara", "Close Launara"),
+        _ => return None,
+    };
+    Some(s.to_string())
+}
+
+/// Ukuran kotak tooltip (piksel fisik) untuk satu baris teks.
+pub fn tooltip_size(app: &App, text: &str) -> (i32, i32) {
+    let w = (text.chars().count() as i32 * 7 + 26).clamp(64, 340);
+    (app.scale(w), app.scale(30))
 }
 
 /// Urutan fokus keyboard chrome (F6/Tab saat fokus di chrome).
@@ -3386,6 +3473,17 @@ pub fn draw_popup(p: &mut Painter, app: &App) {
     let c: Colors = theme::colors(app.theme);
     let lay = layout(app);
     let s = |v: i32| app.scale(v);
+    if !app.ruang_menu_open && app.suggestions.is_empty() {
+        if let Some((ref text, _)) = app.tooltip {
+            let (tw, th) = tooltip_size(app, text);
+            let box_r = rect(0, 0, tw, th);
+            p.clear(c.field);
+            p.round_fill(&box_r, 6.0, c.field);
+            p.round_outline(&rect(0, 0, tw - 1, th - 1), 6.0, c.hover, 1.0);
+            p.text(text, &box_r, c.text, 12.5, Weight::Normal, Align::Center);
+            return;
+        }
+    }
     if !app.ruang_menu_open && !app.suggestions.is_empty() {
         let Some(menu) = lay.suggest_menu else {
             return;
