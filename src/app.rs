@@ -26,25 +26,24 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, PCWSTR};
+use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
     GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWM_BB_ENABLE, DWM_BLURBEHIND,
-    DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, GetMonitorInfoW,
-    InvalidateRect, MonitorFromWindow, ScreenToClient, SetBkColor, SetBkMode, SetTextColor,
-    FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HDC, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, OPAQUE, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
+    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, SetBkColor, SetBkMode,
+    SetTextColor, SetWindowRgn, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
+    FONT_QUALITY, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, OPAQUE, PAINTSTRUCT,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -55,7 +54,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW,
+    DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW, GetParent,
     GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
     MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
@@ -435,6 +434,9 @@ pub struct App {
     peek_hwnd: HWND,
     peek_shown: bool,
     edit_in_peek: bool,
+    /// Kontainer anak untuk WebView2 tab agar sudut kiri atas konten bisa
+    /// dibulatkan halus (`SetWindowRgn` + `CreateRoundRectRgn`) menyatu ke chrome.
+    content_host: HWND,
     /// EDIT baris tunggal sedang menjadi anak popover (menulis
     /// nama ruang baru di dalam menu Ruang).
     edit_in_popup: bool,
@@ -694,31 +696,13 @@ impl App {
                     &corner_small as *const i32 as *const core::ffi::c_void,
                     4,
                 );
-                // DWMWA_SYSTEMBACKDROP_TYPE (38) = DWMSBT_TRANSIENTWINDOW (3 = Acrylic blur) pada Windows 11.
-                let backdrop: i32 = 3;
-                let _ = DwmSetWindowAttribute(
-                    self.peek_hwnd,
-                    windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(38),
-                    &backdrop as *const i32 as *const core::ffi::c_void,
-                    4,
-                );
-                let glass = MARGINS {
-                    cxLeftWidth: -1,
-                    cxRightWidth: -1,
-                    cyTopHeight: -1,
-                    cyBottomHeight: -1,
-                };
-                let _ = DwmExtendFrameIntoClientArea(self.peek_hwnd, &glass);
-                // Aktifkan blur belakang jendela (DWM Acrylic / BlurBehind) tanpa LWA_ALPHA
-                // sehingga HANYA background (alpha 0.60) yang transparan & blur, sedangkan
-                // seluruh teks, ikon, dan tombol tetap 100% solid tajam.
-                let bb = DWM_BLURBEHIND {
-                    dwFlags: DWM_BB_ENABLE,
-                    fEnable: true.into(),
-                    hRgnBlur: Default::default(),
-                    fTransitionOnMaximized: false.into(),
-                };
-                let _ = DwmEnableBlurBehindWindow(self.peek_hwnd, &bb);
+                // Acrylic blur hitam gelap transparan (~40% tembus) lewat SetWindowCompositionAttribute
+                // agar warna kaca tetap gelap mengikuti tema sidebar, bukan abu-abu terang bawaan Windows.
+                let r = ((c.bar >> 16) & 0xff) as u32;
+                let g = ((c.bar >> 8) & 0xff) as u32;
+                let b = (c.bar & 0xff) as u32;
+                let abgr: u32 = (0xA4u32 << 24) | (b << 16) | (g << 8) | r;
+                apply_acrylic_blur(self.peek_hwnd, abgr);
             }
         }
     }
@@ -3748,6 +3732,11 @@ return window.__lnrFindIdx+"/"+count;
                 right: self.client_w.max(1),
                 bottom: self.client_h.max(1),
             };
+            unsafe {
+                let _ = MoveWindow(self.content_host, 0, 0, full.right, full.bottom, true);
+                let _ = SetWindowRgn(self.content_host, None, true);
+                let _ = ShowWindow(self.content_host, SW_SHOW);
+            }
             for (i, tab) in self.tabs.iter().enumerate() {
                 if let Some(view) = &tab.view {
                     view.set_bounds(full);
@@ -3861,16 +3850,35 @@ return window.__lnrFindIdx+"/"+count;
             .find_bar
             .map(|r| r.bottom)
             .unwrap_or(lay.chrome_h);
-        let bounds = RECT {
-            left: lay.left_w,
-            top: content_top,
-            right: lay.content_w,
-            bottom: self.client_h.max(content_top),
+        let cw = (lay.content_w - lay.left_w).max(1);
+        let ch = (self.client_h - content_top).max(1);
+        let show_web = !self.firstrun_open && !self.settings_open;
+        unsafe {
+            let _ = MoveWindow(self.content_host, lay.left_w, content_top, cw, ch, true);
+            // Bulatkan sudut kiri atas area web (radius ~10px) agar menyatu halus ke chrome,
+            // kecuali di mode FullScreen/Zen atau saat bilah Find-in-Page terbuka.
+            if show_web && !self.zen_mode && lay.find_bar.is_none() && lay.left_w > 0 {
+                let rad = self.scale(20);
+                let rgn = CreateRoundRectRgn(0, 0, cw + rad, ch + rad, rad, rad);
+                let _ = SetWindowRgn(self.content_host, Some(rgn), true);
+            } else {
+                let _ = SetWindowRgn(self.content_host, None, true);
+            }
+            let _ = ShowWindow(
+                self.content_host,
+                if show_web { SW_SHOW } else { SW_HIDE },
+            );
+        }
+        let local_bounds = RECT {
+            left: 0,
+            top: 0,
+            right: cw,
+            bottom: ch,
         };
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(view) = &tab.view {
-                view.set_bounds(bounds);
-                view.set_visible(i == self.active && !self.firstrun_open && !self.settings_open);
+                view.set_bounds(local_bounds);
+                view.set_visible(i == self.active && show_web);
             }
         }
         // Panel AI: controller tersendiri di area panel di bawah
@@ -3935,8 +3943,14 @@ return window.__lnrFindIdx+"/"+count;
         if let Some(env) = self.env.clone() {
             self.creating = true;
             let prof = webview::profile_name_for_ruang(ruang, self.is_private);
-            let result =
-                webview::create_tab_view(&env, self.hwnd, id, &url, Some(&prof), self.is_private);
+            let result = webview::create_tab_view(
+                &env,
+                self.content_host,
+                id,
+                &url,
+                Some(&prof),
+                self.is_private,
+            );
             self.creating = false;
             match result {
                 Ok(view) => {
@@ -6342,6 +6356,69 @@ extern "system" fn multi_edit_proc(
     }
 }
 
+/// Aktifkan efek Acrylic Blur kaca gelap transparan dengan warna tint ABGR kustom
+/// via `SetWindowCompositionAttribute` (user32.dll) pada Windows 10 & Windows 11.
+unsafe fn apply_acrylic_blur(hwnd: HWND, abgr: u32) {
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attrib: u32,
+        pv_data: *mut core::ffi::c_void,
+        cb_data: usize,
+    }
+    type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+    let Ok(u32_mod) = GetModuleHandleW(w!("user32.dll")) else {
+        return;
+    };
+    let Some(proc) = GetProcAddress(u32_mod, s!("SetWindowCompositionAttribute")) else {
+        return;
+    };
+    let set_wca: SetWcaFn = std::mem::transmute(proc);
+    let mut policy = AccentPolicy {
+        accent_state: 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+        accent_flags: 2, // ACCENT_FLAG_USE_GRADIENT_COLOR
+        gradient_color: abgr,
+        animation_id: 0,
+    };
+    let mut data = WindowCompositionAttribData {
+        attrib: 19, // WCA_ACCENT_POLICY
+        pv_data: &mut policy as *mut AccentPolicy as *mut core::ffi::c_void,
+        cb_data: std::mem::size_of::<AccentPolicy>(),
+    };
+    let _ = set_wca(hwnd, &mut data);
+}
+
+/// Wndproc kontainer WebView2 (`content_host`): meneruskan pesan event WebView2
+/// ke jendela utama agar sudut kiri atas konten dapat dibulatkan dengan `SetWindowRgn`.
+extern "system" fn content_host_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        if msg == webview::WM_TAB_EVENT
+            || msg == webview::WM_ACCELERATOR
+            || msg == webview::WM_PANEL_MSG
+        {
+            if let Ok(parent) = GetParent(hwnd) {
+                let _ = PostMessageW(Some(parent), msg, wparam, lparam);
+            }
+            return LRESULT(0);
+        }
+        if msg == WM_ERASEBKGND {
+            return LRESULT(1);
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
 /// Wndproc jendela overlay sidebar peek transparan + DWM Acrylic blur (mode FullScreen).
 /// Melayang di atas halaman WebView2 tanpa menggeser lebar halaman web.
 extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -7262,6 +7339,14 @@ pub fn run() -> Result<(), String> {
             ..Default::default()
         };
         RegisterClassW(&peek_class);
+        let host_class = WNDCLASSW {
+            lpfnWndProc: Some(content_host_proc),
+            hInstance: instance,
+            lpszClassName: w!("LaunaraContentHost"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&host_class);
 
         let is_private = std::env::args().any(|a| a == "--private");
         let hwnd = CreateWindowExW(
@@ -7310,6 +7395,22 @@ pub fn run() -> Result<(), String> {
             0,
             0,
             294,
+            600,
+            Some(hwnd),
+            None,
+            Some(instance),
+            None,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+
+        let content_host = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            w!("LaunaraContentHost"),
+            PCWSTR::null(),
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+            0,
+            0,
+            800,
             600,
             Some(hwnd),
             None,
@@ -7427,6 +7528,7 @@ pub fn run() -> Result<(), String> {
             peek_hwnd,
             peek_shown: false,
             edit_in_peek: false,
+            content_host,
             edit_in_popup: false,
             last_popup_deactivate: None,
             renderer: Renderer::new(),

@@ -2100,16 +2100,18 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     if force_peek {
         p.clear_transparent();
     } else {
-        p.clear(c.page);
+        // Latar utama memakai c.bar agar sudut kiri atas WebView2 yang membulat
+        // menyatu mulus ke bingkai rel + baris atas (tanpa celah).
+        p.clear(c.bar);
     }
 
     // --- 1. Rel Ikon Paling Kiri (46px, gaya Linear) ---
     if lay.rail_rect.right > 0 {
         let peek = force_peek || (app.zen_mode && app.zen_peek);
         if peek {
-            // Tint tipis (alpha 0.22) di atas DWM Acrylic blur bawaan Windows 11
-            // agar blur & transparansi ~40% terasa jelas, sementara teks/ikon 100% solid.
-            p.fill_alpha(&lay.rail_rect, c.bar, 0.22);
+            // Biarkan Acrylic blur hitam transparan dari SetWindowCompositionAttribute
+            // tampil bersih; cukup tint ultra-tipis (alpha 0.08) agar warna tema terasa.
+            p.fill_alpha(&lay.rail_rect, c.bar, 0.08);
         } else {
             p.fill(&lay.rail_rect, c.bar);
         }
@@ -2271,7 +2273,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         let peek = force_peek || (app.zen_mode && app.zen_peek);
         // Warna latar sidebar sama persis dengan rel kiri (`c.bar`) agar menyatu & senada.
         if peek {
-            p.fill_alpha(&sb, c.bar, 0.22);
+            p.fill_alpha(&sb, c.bar, 0.08);
         } else {
             p.fill(&sb, c.bar);
         }
