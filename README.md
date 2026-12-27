@@ -37,7 +37,7 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
   - **Profil/Cookie Terpisah per Ruang + Jendela Privat (`Ctrl+Shift+N`):** Setiap Ruang memakai profil WebView2 terisolasi (`ruang-<id>` via `ICoreWebView2Environment10`) sehingga sesi login antar Ruang tidak bercampur; `launara.exe --private` membuka jendela InPrivate yang tidak menulis sesi/riwayat ke disk.
   - **Ekspor Markdown & Import Bookmark:** Ekspor Kapsul Bukti + Buku Klaim ruang aktif ke Markdown (`.md`), serta impor bookmark otomatis dari Chrome/Edge (`Bookmarks` JSON) maupun berkas HTML (`bookmarks.html`).
   - **BYOK AI Langsung (Windows Credential Manager):** Panel **BYOK AI** mendukung OpenAI, DeepSeek, OpenRouter, dan Gemini via WinHTTP native dengan kunci API tersimpan aman di **Windows Credential Manager** (tidak pernah disimpan di file teks).
-  - **Installer Windows:** Skrip Inno Setup (`installer/launara.iss`) dan installer/uninstaller PowerShell tanpa admin (`installer/install-launara.ps1`, `installer/uninstall-launara.ps1`) lengkap dengan pintasan Start Menu dan registrasi Default Browser Windows.
+  - **Installer Windows (`launara-setup.exe`):** Installer & uninstaller single-file native Rust (`src/bin/launara_setup.rs`) yang menanam `launara.exe` langsung di dalamnya — tanpa admin, tanpa Inno Setup/PowerShell, lengkap dengan pintasan Start Menu & Desktop, registrasi Default Browser Windows, serta entri Uninstall di **Settings > Installed Apps**.
 
 ### 2. Ruang Launara (F7)
 - Setiap ruang memiliki daftar tab, jejak, catatan, pantauan, dan kotak prompt terpisah.
@@ -86,11 +86,13 @@ Panel samping dirender via HTML/CSS di WebView2 (`src/panel_ui.rs`) yang otomati
 # Jalankan seluruh unit test (55/55)
 cargo test
 
-# Build rilis
-cargo build --release
+# Build rilis browser + installer tunggal
+cargo build --release --bin launara
+cargo build --release --bin launara-setup
 
-# Jalankan aplikasi
+# Jalankan aplikasi langsung atau pasang lewat installer
 .\target\release\launara.exe
+.\target\release\launara-setup.exe
 ```
 
 ---
@@ -113,7 +115,9 @@ Dependensi sengaja dijaga minimal — hanya `windows = "0.62"` dan `webview2-com
 | `src/bukti.rs` | Logika Kapsul Bukti, status Buku Klaim, hash Pantau Ubah, dan keputusan Izin Terlihat |
 | `src/prompt.rs` | Logika Kotak Prompt berversi dan penyusunan konteks halaman untuk clipboard |
 | `src/theme.rs` | 8 tema resmi Launara berbasis palet netral |
-| `build.rs` & `assets/launara.rc` | Penyematan ikon `.exe` (`favicon.ico`) saat build Windows |
+| `src/ai_byok.rs` | BYOK AI langsung via WinHTTP + penyimpanan kunci aman di Windows Credential Manager |
+| `src/bin/launara_setup.rs` | Installer & uninstaller single-file native Windows (`launara-setup.exe`) |
+| `build.rs` & `assets/launara.rc` | Penyematan ikon `.exe` (`favicon.ico`) & penanaman `launara.exe` ke `launara-setup.exe` |
 
 ---
 
