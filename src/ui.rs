@@ -115,6 +115,10 @@ pub enum Hit {
     Minimize,
     Maximize,
     CloseWindow,
+    FindPrev,
+    FindNext,
+    FindClose,
+    Suggestion(usize),
 }
 
 /// Geometri chrome untuk lebar jendela dan keadaan saat ini.
@@ -203,6 +207,13 @@ pub struct Layout {
     pub multi_rect: Option<RECT>,
     pub firstrun_card: Option<RECT>,
     pub firstrun_hits: Vec<(Hit, RECT)>,
+    pub find_bar: Option<RECT>,
+    pub find_input: Option<RECT>,
+    pub find_prev: Option<RECT>,
+    pub find_next: Option<RECT>,
+    pub find_close: Option<RECT>,
+    pub suggest_menu: Option<RECT>,
+    pub suggest_items: Vec<(usize, RECT)>,
     pub chrome_h: i32,
 }
 
@@ -296,11 +307,11 @@ pub fn layout(app: &App) -> Layout {
     let rbtn = s(32);
     let rx0 = rail_cx - rbtn / 2;
     let toggle_sidebar = rect(rx0, s(44), rx0 + rbtn, s(44) + rbtn);
-    // 4 mode utama di rel kiri: AI(0), Catatan/Kapsul(3), Jejak(2), Pantau(5).
+    // 5 mode utama di rel kiri: AI(0), Catatan/Kapsul(3), Jejak(2), Pantau(5), Unduhan(7).
     // Izin tidak jadi ikon permanen — muncul otomatis saat situs minta izin
     // atau lewat Pengaturan -> Privasi & Izin.
     let mut rail_panels = Vec::new();
-    for (pos, tab_idx) in [0usize, 3, 2, 5].iter().enumerate() {
+    for (pos, tab_idx) in [0usize, 3, 2, 5, 7].iter().enumerate() {
         let ry = s(88) + pos as i32 * s(38);
         rail_panels.push((*tab_idx, rect(rx0, ry, rx0 + rbtn, ry + rbtn)));
     }
@@ -777,6 +788,42 @@ pub fn layout(app: &App) -> Layout {
         )
     };
 
+    // Bilah Cari di Halaman (Ctrl+F): strip tipis 38px di atas WebView2 agar bebas airspace.
+    let (find_bar, find_input, find_prev, find_next, find_close) =
+        if app.find_open && !app.settings_open && !app.firstrun_open {
+            let fh = s(38);
+            let bar = rect(left_w, chrome_h, content_w, chrome_h + fh);
+            let close_r = rect(bar.right - s(34), bar.top + s(6), bar.right - s(8), bar.bottom - s(6));
+            let next_r = rect(close_r.left - s(28), bar.top + s(6), close_r.left - s(2), bar.bottom - s(6));
+            let prev_r = rect(next_r.left - s(28), bar.top + s(6), next_r.left - s(2), bar.bottom - s(6));
+            let inp_r = rect(
+                bar.left + s(10),
+                bar.top + s(5),
+                (prev_r.left - s(68)).max(bar.left + s(120)),
+                bar.bottom - s(5),
+            );
+            (Some(bar), Some(inp_r), Some(prev_r), Some(next_r), Some(close_r))
+        } else {
+            (None, None, None, None, None)
+        };
+
+    // Dropdown Autocomplete Address Bar (koordinat lokal jendela popover).
+    let (suggest_menu, suggest_items) = if !app.ruang_menu_open && !app.suggestions.is_empty() {
+        let row_h = s(40);
+        let pad = s(6);
+        let menu_w = (address.right - address.left).max(s(320)).min(s(520));
+        let menu_h = pad * 2 + app.suggestions.len() as i32 * row_h;
+        let mut items = Vec::with_capacity(app.suggestions.len());
+        let mut iy = pad;
+        for i in 0..app.suggestions.len() {
+            items.push((i, rect(pad, iy, menu_w - pad, iy + row_h - s(2))));
+            iy += row_h;
+        }
+        (Some(rect(0, 0, menu_w, menu_h)), items)
+    } else {
+        (None, Vec::new())
+    };
+
     Layout {
         left_w,
         content_w,
@@ -845,6 +892,13 @@ pub fn layout(app: &App) -> Layout {
         multi_rect,
         firstrun_card,
         firstrun_hits,
+        find_bar,
+        find_input,
+        find_prev,
+        find_next,
+        find_close,
+        suggest_menu,
+        suggest_items,
         chrome_h,
     }
 }
@@ -1265,6 +1319,21 @@ pub fn hit_test(app: &App, x: i32, y: i32) -> Hit {
             return Hit::Panel;
         }
     }
+    if let Some(r) = lay.find_close {
+        if contains(&r, x, y) {
+            return Hit::FindClose;
+        }
+    }
+    if let Some(r) = lay.find_next {
+        if contains(&r, x, y) {
+            return Hit::FindNext;
+        }
+    }
+    if let Some(r) = lay.find_prev {
+        if contains(&r, x, y) {
+            return Hit::FindPrev;
+        }
+    }
     if contains(&lay.toggle_sidebar, x, y) {
         return Hit::ToggleSidebar;
     }
@@ -1390,9 +1459,17 @@ pub fn hit_test(app: &App, x: i32, y: i32) -> Hit {
     Hit::None
 }
 
-/// Elemen apa di titik lokal jendela popover menu Ruang.
+/// Elemen apa di titik lokal jendela popover (menu Ruang atau autocomplete).
 pub fn popup_hit_test(app: &App, x: i32, y: i32) -> Hit {
     let lay = layout(app);
+    if !app.ruang_menu_open && !app.suggestions.is_empty() {
+        for (i, row) in &lay.suggest_items {
+            if contains(row, x, y) {
+                return Hit::Suggestion(*i);
+            }
+        }
+        return Hit::None;
+    }
     for (id, row, del) in &lay.ruang_items {
         if contains(del, x, y) && app.ruangs.len() > 1 {
             return Hit::RuangDelete(*id);
@@ -1881,6 +1958,7 @@ pub fn draw(p: &mut Painter, app: &App) {
             PanelTab::Kapsul => Icon::Kapsul,
             PanelTab::Pantau => Icon::Eye,
             PanelTab::Izin => Icon::Shield,
+            PanelTab::Unduhan => Icon::Download,
             _ => Icon::Panel,
         };
         let (cx, cy) = center(r);
@@ -1893,6 +1971,9 @@ pub fn draw(p: &mut Painter, app: &App) {
         );
         if tab == PanelTab::Pantau && app.pantau_changed_unread() {
             p.ellipse_fill(r.right - s(6), r.top + s(6), 3.5, 3.5, 0x22c55e);
+        }
+        if tab == PanelTab::Unduhan && app.has_active_downloads() {
+            p.ellipse_fill(r.right - s(6), r.top + s(6), 3.5, 3.5, 0xf59e0b);
         }
     }
     // Bawah rel: Tidurkan, Tema (swatch gradien), Pengaturan
@@ -2583,6 +2664,41 @@ pub fn draw(p: &mut Painter, app: &App) {
 
     // Garis bawah tipis baris atas sudah digambar di atas saat chrome_h > 0.
 
+    // Bilah Cari di Halaman (Ctrl+F) di atas WebView2.
+    if let Some(bar) = lay.find_bar {
+        p.fill(&bar, c.bar);
+        p.line(
+            bar.left,
+            bar.bottom - 1,
+            bar.right,
+            bar.bottom - 1,
+            c.hover,
+            1.0,
+        );
+        if let Some(inp) = lay.find_input {
+            p.round_fill(&inp, 7.0, c.field);
+            p.round_outline(&inp, 7.0, c.accent, 1.0);
+        }
+        if let (Some(inp), Some(prev_r)) = (lay.find_input, lay.find_prev) {
+            let status_r = rect(inp.right + s(6), bar.top, prev_r.left - s(4), bar.bottom);
+            let txt = if app.find_status.is_empty() {
+                tr(app, "Cari...", "Find...")
+            } else {
+                app.find_status.as_str()
+            };
+            p.text(txt, &status_r, c.dim, 12.0, Weight::Normal, Align::Center);
+        }
+        if let Some(r) = lay.find_prev {
+            ghost_icon(p, app, &r, Hit::FindPrev, Icon::Back, c.text, &c);
+        }
+        if let Some(r) = lay.find_next {
+            ghost_icon(p, app, &r, Hit::FindNext, Icon::Forward, c.text, &c);
+        }
+        if let Some(r) = lay.find_close {
+            ghost_icon(p, app, &r, Hit::FindClose, Icon::Close, c.dim, &c);
+        }
+    }
+
     if lay.panel.is_some() {
         draw_panel(p, app, &lay, &c);
     }
@@ -2634,6 +2750,7 @@ fn draw_panel(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
         PanelTab::Pantau => tr(app, "Pantau", "Watch"),
         PanelTab::Izin => tr(app, "Izin Situs", "Permissions"),
         PanelTab::Hemat => tr(app, "Mode Hemat & RAM", "Memory & RAM"),
+        PanelTab::Unduhan => tr(app, "Unduhan", "Downloads"),
     };
     let title_right = lay
         .panel_ai_send
@@ -3211,6 +3328,63 @@ pub fn draw_popup(p: &mut Painter, app: &App) {
     let c: Colors = theme::colors(app.theme);
     let lay = layout(app);
     let s = |v: i32| app.scale(v);
+    if !app.ruang_menu_open && !app.suggestions.is_empty() {
+        let Some(menu) = lay.suggest_menu else {
+            return;
+        };
+        p.clear(c.bar);
+        p.round_fill(&menu, 8.0, c.bar);
+        p.round_outline(
+            &rect(menu.left, menu.top, menu.right - 1, menu.bottom - 1),
+            8.0,
+            c.hover,
+            1.0,
+        );
+        for (i, row) in &lay.suggest_items {
+            let Some(item) = app.suggestions.get(*i) else {
+                continue;
+            };
+            let selected = app.suggestion_sel == Some(*i);
+            let hover = app.hover == Hit::Suggestion(*i);
+            if selected || hover {
+                p.round_fill_alpha(row, 6.0, c.hover, if selected { 0.9 } else { 0.55 });
+            }
+            let ic = if item.is_bookmark {
+                Icon::Star
+            } else {
+                Icon::Search
+            };
+            p.icon(
+                ic,
+                row.left + s(14),
+                (row.top + row.bottom) / 2,
+                12.5,
+                if item.is_bookmark { c.accent } else { c.dim },
+            );
+            let title_r = rect(
+                row.left + s(28),
+                row.top + s(3),
+                row.right - s(8),
+                row.top + s(20),
+            );
+            let url_r = rect(
+                row.left + s(28),
+                row.top + s(20),
+                row.right - s(8),
+                row.bottom - s(2),
+            );
+            p.text(
+                &item.title,
+                &title_r,
+                c.text,
+                12.5,
+                Weight::SemiBold,
+                Align::Left,
+            );
+            p.text(&item.url, &url_r, c.dim, 11.0, Weight::Normal, Align::Left);
+        }
+        return;
+    }
     let Some(menu) = lay.ruang_menu else {
         return;
     };

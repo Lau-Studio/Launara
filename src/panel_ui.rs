@@ -58,6 +58,7 @@ pub fn render_html(app: &App) -> String {
         PanelTab::Prompt => render_prompt(app, en),
         PanelTab::Izin => render_izin(app, en),
         PanelTab::Hemat => render_hemat(app, en),
+        PanelTab::Unduhan => render_unduhan(app, en),
         PanelTab::Ai => String::new(),
     };
 
@@ -537,6 +538,53 @@ fn render_jejak(app: &App, now: u64, en: bool) -> String {
             out.push_str("</div>");
         }
     }
+
+    // Riwayat Global lintas tab & ruang (dengan pencarian cepat)
+    out.push_str(&format!(
+        r#"<div class="sec-title"><span>{} ({})</span>{}</div>"#,
+        if en { "Global History" } else { "Riwayat Global" },
+        app.global_history.len(),
+        if app.global_history.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<button class="chip-btn danger" onclick="send('jejak:clear_history')">{}</button>"#,
+                if en { "Clear" } else { "Hapus" }
+            )
+        }
+    ));
+    if app.global_history.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="empty">{}</div>"#,
+            if en {
+                "Visited pages across all spaces will appear here."
+            } else {
+                "Halaman yang pernah dibuka lintas ruang akan tampil di sini."
+            }
+        ));
+    } else {
+        out.push_str(&format!(
+            r#"<input type="text" placeholder="{}" oninput="filterCards(this.value)">
+<div style="display:flex;flex-direction:column;gap:4px">"#,
+            if en { "Search global history..." } else { "Cari riwayat global..." }
+        ));
+        for h in app.global_history.iter().rev().take(60) {
+            let ago = time_ago(h.unix, now, en);
+            let search_key = format!("{} {}", h.title, h.url).to_lowercase();
+            out.push_str(&format!(
+                r#"<div class="card" data-search="{}" style="padding:7px 10px;cursor:pointer" onclick="send('jejak:nav:{}')">
+  <div class="title" style="font-size:12px">{}</div>
+  <div class="meta"><span>{}</span><span>·</span><span>{}</span></div>
+</div>"#,
+                esc(&search_key),
+                esc(&h.url),
+                esc(&h.title),
+                ago,
+                esc(h.url.chars().take(40).collect::<String>().as_str()),
+            ));
+        }
+        out.push_str("</div>");
+    }
     out
 }
 
@@ -888,4 +936,101 @@ fn render_hemat(app: &App, en: bool) -> String {
             "Tab yang memutar audio, mengunduh, atau masuk whitelist tidak ditidurkan."
         },
     )
+}
+
+fn format_bytes(b: i64) -> String {
+    let b = b.max(0) as f64;
+    if b < 1024.0 {
+        format!("{} B", b as i64)
+    } else if b < 1024.0 * 1024.0 {
+        format!("{:.1} KB", b / 1024.0)
+    } else if b < 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1} MB", b / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GB", b / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+fn render_unduhan(app: &App, en: bool) -> String {
+    let mut out = format!(
+        r#"<div class="sec-title"><span>{} ({})</span>{}</div>"#,
+        if en { "Downloads" } else { "Unduhan" },
+        app.downloads.len(),
+        if app.downloads.iter().any(|d| d.state != 0) {
+            format!(
+                r#"<button class="chip-btn" onclick="send('dl:clear')">{}</button>"#,
+                if en { "Clear finished" } else { "Bersihkan selesai" }
+            )
+        } else {
+            String::new()
+        }
+    );
+    if app.downloads.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="empty"><b>{}</b>{}</div>"#,
+            if en { "No downloads yet" } else { "Belum ada unduhan" },
+            if en {
+                "Files you download in Launara will appear here with live progress, open file, and reveal in Explorer."
+            } else {
+                "Berkas yang diunduh di Launara akan tampil di sini lengkap dengan progres, buka berkas, dan buka folder."
+            }
+        ));
+        return out;
+    }
+    for d in app.downloads.iter().rev() {
+        let (badge_cls, badge_txt) = match d.state {
+            2 => ("green", if en { "Completed" } else { "Selesai" }),
+            1 => ("muted", if en { "Cancelled" } else { "Dibatalkan" }),
+            _ => ("amber", if en { "Downloading" } else { "Mengunduh" }),
+        };
+        let pct = if d.total > 0 {
+            ((d.received as f64 / d.total as f64) * 100.0).clamp(0.0, 100.0)
+        } else if d.state == 2 {
+            100.0
+        } else {
+            0.0
+        };
+        let size_str = if d.total > 0 {
+            format!("{} / {}", format_bytes(d.received), format_bytes(d.total))
+        } else {
+            format_bytes(d.received)
+        };
+        let bar_html = if d.state == 0 {
+            format!(
+                r#"<div style="height:5px;border-radius:99px;background:var(--bar);overflow:hidden;margin:2px 0">
+  <div style="height:100%;width:{pct:.1}%;background:linear-gradient(90deg,var(--grad-a),var(--grad-b));transition:width .2s"></div>
+</div>"#
+            )
+        } else {
+            String::new()
+        };
+        let actions_html = match d.state {
+            0 => format!(
+                r#"<button class="chip-btn danger" onclick="send('dl:cancel:{}')">{}</button>"#,
+                d.id,
+                if en { "Cancel" } else { "Batal" }
+            ),
+            2 => format!(
+                r#"<button class="chip-btn allow" onclick="send('dl:open:{}')">{}</button>
+<button class="chip-btn" onclick="send('dl:folder:{}')">{}</button>"#,
+                d.id,
+                if en { "Open file" } else { "Buka berkas" },
+                d.id,
+                if en { "Show in folder" } else { "Buka folder" }
+            ),
+            _ => String::new(),
+        };
+        out.push_str(&format!(
+            r#"<div class="card">
+  <div class="meta"><span class="badge {badge_cls}">{badge_txt}</span><span>{size_str}</span></div>
+  <div class="title">{}</div>
+  <div class="sub">{}</div>
+  {bar_html}
+  <div class="actions">{actions_html}</div>
+</div>"#,
+            esc(&d.filename),
+            esc(d.uri.chars().take(52).collect::<String>().as_str()),
+        ));
+    }
+    out
 }

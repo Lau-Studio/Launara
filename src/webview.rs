@@ -13,25 +13,28 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2Environment, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
-    ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2Environment,
+    ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
+    ICoreWebView2Environment, ICoreWebView2NewWindowRequestedEventArgs,
     ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2_2,
-    ICoreWebView2_3, ICoreWebView2_8, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_DOWNLOAD_STATE,
+    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, CoTaskMemPWSTR,
+    AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler, CoTaskMemPWSTR,
     ContainsFullScreenElementChangedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, GetFaviconCompletedHandler,
-    IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
-    NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, SourceChangedEventHandler, TrySuspendCompletedHandler,
-    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
+    GetFaviconCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
+    IsMutedChangedEventHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
+    TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    WindowCloseRequestedEventHandler,
 };
 
 /// Pesan kustom saat panel samping HTML/CSS mengirim aksi via postMessage.
@@ -44,7 +47,7 @@ pub const ACCEL_SHIFT: isize = 2;
 pub const ACCEL_ALT: isize = 4;
 
 /// Pintasan tingkat browser yang tetap aktif walau fokus di dalam WebView2.
-/// Sengaja tidak mencegat Ctrl+C/V/X/A/Z/F atau tombol ketik halaman.
+/// Sengaja tidak mencegat Ctrl+C/V/X/A/Z atau tombol ketik halaman.
 pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
     if !ctrl && !alt && (vk == 0x75 || vk == 0x7A) {
         // F6 (fokus chrome) / F11 (fullscreen browser)
@@ -52,9 +55,9 @@ pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bo
     }
     if ctrl && !alt {
         return match vk {
-            0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x4A | 0xBC => true, // T (+Shift+T), W, L, R, D, J, ','
-            0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true,        // Zoom + / - / 0
-            0x4B | 0x41 if shift => true,                           // Ctrl+Shift+K, Ctrl+Shift+A
+            0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0xBC => true, // T (+Shift+T), W, L, R, D, F, J, ','
+            0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true,               // Zoom + / - / 0
+            0x4B | 0x41 if shift => true,                                  // Ctrl+Shift+K, Ctrl+Shift+A
             _ => false,
         };
     }
@@ -100,6 +103,10 @@ pub const EVENT_FAVICON: isize = 9;
 pub const EVENT_FULLSCREEN: isize = 10;
 /// Status audio (memutar suara / mute) tab berubah.
 pub const EVENT_AUDIO: isize = 11;
+/// Pembaruan progres atau status unduhan antre di `take_download_updates`.
+pub const EVENT_DOWNLOAD: isize = 12;
+/// Permintaan popup OAuth/window.open dengan `window.opener` antre di `take_popup_requests`.
+pub const EVENT_POPUP_WINDOW: isize = 13;
 
 /// Antrean favicon PNG: (id tab, byte PNG).
 static FAVICONS: std::sync::Mutex<Vec<(usize, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
@@ -217,6 +224,7 @@ pub const SCRIPT_PANTAU_CEK: usize = 3;
 /// clipboard panel AI (F10). Hanya berjalan saat pengguna menekan
 /// tombol kirim/salin konteks secara eksplisit.
 pub const SCRIPT_AI_KONTEKS: usize = 4;
+pub const SCRIPT_FIND: usize = 5;
 
 /// Antrean hasil skrip: (id tab, tujuan, hasil JSON mentah).
 static SCRIPT_RESULTS: std::sync::Mutex<Vec<(usize, usize, String)>> =
@@ -334,6 +342,259 @@ pub fn take_new_windows() -> Vec<(usize, String)> {
     }
 }
 
+/// Status satu unduhan yang sedang berjalan / selesai / dibatalkan.
+#[derive(Clone, Debug)]
+pub struct DownloadItem {
+    pub id: usize,
+    pub uri: String,
+    pub path: String,
+    pub filename: String,
+    pub received: i64,
+    pub total: i64,
+    /// 0 = berjalan, 1 = dibatalkan/terputus, 2 = selesai.
+    pub state: u8,
+}
+
+struct DownloadOpHolder(ICoreWebView2DownloadOperation);
+unsafe impl Send for DownloadOpHolder {}
+
+static NEXT_DOWNLOAD_ID: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(1);
+static DOWNLOAD_OPS: std::sync::Mutex<Vec<(usize, DownloadOpHolder)>> =
+    std::sync::Mutex::new(Vec::new());
+static DOWNLOAD_UPDATES: std::sync::Mutex<Vec<DownloadItem>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn snapshot_download(id: usize, op: &ICoreWebView2DownloadOperation, path: &str) -> DownloadItem {
+    let mut uri_pw = PWSTR::null();
+    let uri = unsafe {
+        if op.Uri(&mut uri_pw).is_ok() {
+            CoTaskMemPWSTR::from(uri_pw).to_string()
+        } else {
+            String::new()
+        }
+    };
+    let mut received = 0i64;
+    let mut total = 0i64;
+    let mut st = COREWEBVIEW2_DOWNLOAD_STATE(0);
+    unsafe {
+        let _ = op.BytesReceived(&mut received);
+        let _ = op.TotalBytesToReceive(&mut total);
+        let _ = op.State(&mut st);
+    }
+    let state = if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+        2
+    } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+        1
+    } else {
+        0
+    };
+    let filename = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            uri.rsplit('/')
+                .next()
+                .unwrap_or("unduhan")
+                .split('?')
+                .next()
+                .unwrap_or("unduhan")
+                .to_string()
+        });
+    DownloadItem {
+        id,
+        uri,
+        path: path.to_string(),
+        filename,
+        received: received.max(0),
+        total: total.max(0),
+        state,
+    }
+}
+
+/// Ambil semua pembaruan unduhan yang antre.
+pub fn take_download_updates() -> Vec<DownloadItem> {
+    match DOWNLOAD_UPDATES.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Batalkan unduhan yang sedang berjalan berdasarkan id.
+pub fn cancel_download(id: usize) {
+    if let Ok(ops) = DOWNLOAD_OPS.lock() {
+        if let Some((_, holder)) = ops.iter().find(|(did, _)| *did == id) {
+            unsafe {
+                let _ = holder.0.Cancel();
+            }
+        }
+    }
+}
+
+/// Deteksi apakah permintaan jendela baru adalah popup OAuth / dialog
+/// `window.open` berukuran khusus yang membutuhkan `window.opener`.
+pub fn is_oauth_or_popup(uri: &str, has_pos: bool, has_size: bool) -> bool {
+    if has_pos || has_size {
+        return true;
+    }
+    let low = uri.to_ascii_lowercase();
+    let patterns = [
+        "accounts.google.com/",
+        "github.com/login/oauth",
+        "login.microsoftonline.com/",
+        "appleid.apple.com/",
+        "/oauth/",
+        "/oauth2/",
+        "authorize?",
+        "auth/popup",
+    ];
+    patterns.iter().any(|p| low.contains(p))
+}
+
+/// Permintaan popup OAuth yang ditahan deferral sampai jendela popup dibuat.
+pub struct PendingPopup {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+    pub width: i32,
+    pub height: i32,
+}
+unsafe impl Send for PendingPopup {}
+
+static PENDING_POPUPS: std::sync::Mutex<Vec<PendingPopup>> = std::sync::Mutex::new(Vec::new());
+
+/// Ambil semua permintaan popup OAuth yang antre.
+pub fn take_popup_requests() -> Vec<PendingPopup> {
+    match PENDING_POPUPS.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Lepas semua deferral popup yang masih menunggu saat aplikasi ditutup.
+pub fn complete_all_pending_popups() {
+    let pending = take_popup_requests();
+    for p in pending {
+        unsafe {
+            let _ = p.args.SetHandled(true);
+            let _ = p.deferral.Complete();
+        }
+    }
+}
+
+/// Controller WebView2 milik jendela popup OAuth (mempertahankan `window.opener`).
+pub struct PopupView {
+    controller: ICoreWebView2Controller,
+    webview: ICoreWebView2,
+    token_close: i64,
+    token_title: i64,
+}
+
+/// Pasang WebView2 baru ke jendela popup Win32 dan sambungkan `args.SetNewWindow`.
+pub fn attach_popup_window(
+    env: &ICoreWebView2Environment,
+    popup_hwnd: HWND,
+    req: PendingPopup,
+) -> Result<PopupView, String> {
+    let env = env.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let create_res = CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            env.CreateCoreWebView2Controller(popup_hwnd, &handler)
+                .map_err(webview2_com::Error::WindowsError)
+        }),
+        Box::new(move |error_code, controller| {
+            error_code?;
+            let controller = controller.ok_or_else(|| WinError::from(E_POINTER))?;
+            tx.send(controller).expect("kirim popup controller");
+            Ok(())
+        }),
+    );
+    let controller = match create_res.and_then(|_| rx.recv().map_err(|_| webview2_com::Error::TaskCanceled)) {
+        Ok(c) => c,
+        Err(e) => {
+            unsafe {
+                let _ = req.args.SetHandled(true);
+                let _ = req.deferral.Complete();
+            }
+            return Err(format!("{e:?}"));
+        }
+    };
+    let webview = match unsafe { controller.CoreWebView2() } {
+        Ok(w) => w,
+        Err(e) => {
+            unsafe {
+                let _ = req.args.SetHandled(true);
+                let _ = req.deferral.Complete();
+                let _ = controller.Close();
+            }
+            return Err(format!("{e:?}"));
+        }
+    };
+    let mut token_close = 0i64;
+    let mut token_title = 0i64;
+    unsafe {
+        let _ = webview.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                let _ = PostMessageW(
+                    Some(popup_hwnd),
+                    windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+                Ok(())
+            })),
+            &mut token_close,
+        );
+        let _ = webview.add_DocumentTitleChanged(
+            &DocumentTitleChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(wv) = sender {
+                    let mut pwstr = PWSTR::null();
+                    if wv.DocumentTitle(&mut pwstr).is_ok() {
+                        let title = CoTaskMemPWSTR::from(pwstr).to_string();
+                        if !title.is_empty() {
+                            let full = format!("{title} — Launara");
+                            let wide: Vec<u16> = full.encode_utf16().chain(Some(0)).collect();
+                            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(
+                                popup_hwnd,
+                                PCWSTR(wide.as_ptr()),
+                            );
+                        }
+                    }
+                }
+                Ok(())
+            })),
+            &mut token_title,
+        );
+        let _ = req.args.SetNewWindow(&webview);
+        let _ = req.args.SetHandled(true);
+        let _ = req.deferral.Complete();
+    }
+    Ok(PopupView {
+        controller,
+        webview,
+        token_close,
+        token_title,
+    })
+}
+
+impl PopupView {
+    pub fn set_bounds(&self, bounds: RECT) {
+        unsafe {
+            let _ = self.controller.SetBounds(bounds);
+        }
+    }
+
+    pub fn close(self) {
+        unsafe {
+            let _ = self.webview.remove_WindowCloseRequested(self.token_close);
+            let _ = self.webview.remove_DocumentTitleChanged(self.token_title);
+            let _ = self.controller.Close();
+        }
+    }
+}
+
 /// Satu tab yang hidup: controller + webview + token event untuk dilepas.
 pub struct TabView {
     controller: ICoreWebView2Controller,
@@ -349,6 +610,7 @@ pub struct TabView {
     token_fullscreen: i64,
     token_audio: Option<i64>,
     token_muted: Option<i64>,
+    token_download: Option<i64>,
 }
 
 /// Buat environment WebView2 bersama untuk semua tab.
@@ -464,29 +726,61 @@ pub fn create_tab_view(
                 &mut token_nav,
             )
             .map_err(|e| format!("{e:?}"))?;
-        // Tautan yang meminta jendela baru tidak dibuka sebagai
-        // jendela popup WebView2; Launara membukanya sebagai tab anak
-        // supaya Jejak Tab mencatat induknya (F2). SetHandled(true)
-        // menahan popup bawaan. Konsekuensi jujur: window.open dari
-        // situs (mis. jendela login OAuth) juga menjadi tab biasa.
+        // Tautan target="_blank" biasa dibuka sebagai tab anak supaya
+        // Jejak Tab mencatat induknya (F2). Namun popup OAuth / dialog
+        // window.open berukuran khusus ditahan deferral dan dibuka di
+        // jendela popup ringan agar `window.opener` tetap hidup.
         webview
             .add_NewWindowRequested(
                 &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
-                        {
-                            let mut pwstr = PWSTR::null();
-                            let uri = if args.Uri(&mut pwstr).is_ok() {
-                                CoTaskMemPWSTR::from(pwstr).to_string()
-                            } else {
-                                String::new()
-                            };
-                            let _ = args.SetHandled(true);
-                            if !uri.is_empty() {
-                                if let Ok(mut q) = NEW_WINDOWS.lock() {
-                                    q.push((tab_id, uri));
-                                }
-                                post(EVENT_NEW_WINDOW);
+                        let mut pwstr = PWSTR::null();
+                        let uri = if args.Uri(&mut pwstr).is_ok() {
+                            CoTaskMemPWSTR::from(pwstr).to_string()
+                        } else {
+                            String::new()
+                        };
+                        let (mut has_pos, mut has_size, mut w, mut h) = (false, false, 540i32, 680i32);
+                        if let Ok(feat) = args.WindowFeatures() {
+                            let mut bp = windows::core::BOOL(0);
+                            let mut bs = windows::core::BOOL(0);
+                            let mut fw = 0u32;
+                            let mut fh = 0u32;
+                            if feat.HasPosition(&mut bp).is_ok() {
+                                has_pos = bp.as_bool();
                             }
+                            if feat.HasSize(&mut bs).is_ok() {
+                                has_size = bs.as_bool();
+                            }
+                            if has_size {
+                                if feat.Width(&mut fw).is_ok() && fw > 0 {
+                                    w = fw as i32;
+                                }
+                                if feat.Height(&mut fh).is_ok() && fh > 0 {
+                                    h = fh as i32;
+                                }
+                            }
+                        }
+                        if is_oauth_or_popup(&uri, has_pos, has_size) {
+                            if let Ok(deferral) = args.GetDeferral() {
+                                if let Ok(mut q) = PENDING_POPUPS.lock() {
+                                    q.push(PendingPopup {
+                                        args,
+                                        deferral,
+                                        width: w.clamp(380, 960),
+                                        height: h.clamp(420, 820),
+                                    });
+                                }
+                                post(EVENT_POPUP_WINDOW);
+                                return Ok(());
+                            }
+                        }
+                        let _ = args.SetHandled(true);
+                        if !uri.is_empty() {
+                            if let Ok(mut q) = NEW_WINDOWS.lock() {
+                                q.push((tab_id, uri));
+                            }
+                            post(EVENT_NEW_WINDOW);
                         }
                     }
                     Ok(())
@@ -693,6 +987,88 @@ pub fn create_tab_view(
         }
     }
 
+    let mut token_download = None;
+    {
+        use windows::core::Interface;
+        if let Ok(wv4) = webview.cast::<ICoreWebView2_4>() {
+            let mut tok = 0i64;
+            let p = post;
+            let res = unsafe {
+                wv4.add_DownloadStarting(
+                    &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        // Sembunyikan popup unduhan bawaan Edge agar panel Unduhan Launara yang menangani.
+                        let _ = args.SetHandled(true);
+                        let mut path_pw = PWSTR::null();
+                        let path = if args.ResultFilePath(&mut path_pw).is_ok() {
+                            CoTaskMemPWSTR::from(path_pw).to_string()
+                        } else {
+                            String::new()
+                        };
+                        if let Ok(op) = args.DownloadOperation() {
+                            let dl_id = NEXT_DOWNLOAD_ID
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let snap = snapshot_download(dl_id, &op, &path);
+                            if let Ok(mut ops) = DOWNLOAD_OPS.lock() {
+                                ops.push((dl_id, DownloadOpHolder(op.clone())));
+                            }
+                            if let Ok(mut upd) = DOWNLOAD_UPDATES.lock() {
+                                upd.push(snap);
+                            }
+                            p(EVENT_DOWNLOAD);
+
+                            let path_b = path.clone();
+                            let mut tb = 0i64;
+                            let _ = op.add_BytesReceivedChanged(
+                                &BytesReceivedChangedEventHandler::create(Box::new(
+                                    move |sender, _| {
+                                        if let Some(op) = sender {
+                                            let snap = snapshot_download(dl_id, &op, &path_b);
+                                            if let Ok(mut upd) = DOWNLOAD_UPDATES.lock() {
+                                                upd.push(snap);
+                                            }
+                                            p(EVENT_DOWNLOAD);
+                                        }
+                                        Ok(())
+                                    },
+                                )),
+                                &mut tb,
+                            );
+                            let path_s = path;
+                            let mut ts = 0i64;
+                            let _ = op.add_StateChanged(
+                                &StateChangedEventHandler::create(Box::new(move |sender, _| {
+                                    if let Some(op) = sender {
+                                        let snap = snapshot_download(dl_id, &op, &path_s);
+                                        let done = snap.state != 0;
+                                        if let Ok(mut upd) = DOWNLOAD_UPDATES.lock() {
+                                            upd.push(snap);
+                                        }
+                                        if done {
+                                            if let Ok(mut ops) = DOWNLOAD_OPS.lock() {
+                                                ops.retain(|(id, _)| *id != dl_id);
+                                            }
+                                        }
+                                        p(EVENT_DOWNLOAD);
+                                    }
+                                    Ok(())
+                                })),
+                                &mut ts,
+                            );
+                        }
+                        Ok(())
+                    })),
+                    &mut tok,
+                )
+            };
+            if res.is_ok() {
+                token_download = Some(tok);
+            }
+        }
+    }
+
     let view = TabView {
         controller,
         webview,
@@ -707,6 +1083,7 @@ pub fn create_tab_view(
         token_fullscreen,
         token_audio,
         token_muted,
+        token_download,
     };
     view.navigate(url);
     Ok(view)
@@ -973,6 +1350,12 @@ impl TabView {
                     let _ = wv15.remove_FaviconChanged(tok);
                 }
             }
+            if let Some(tok) = self.token_download {
+                use windows::core::Interface;
+                if let Ok(wv4) = self.webview.cast::<ICoreWebView2_4>() {
+                    let _ = wv4.remove_DownloadStarting(tok);
+                }
+            }
             let _ = self
                 .controller
                 .remove_AcceleratorKeyPressed(self.token_accel);
@@ -1092,7 +1475,7 @@ pub fn runtime_missing_message() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::is_browser_accelerator;
+    use super::{is_browser_accelerator, is_oauth_or_popup};
 
     #[test]
     fn browser_accelerator_filter() {
@@ -1100,6 +1483,7 @@ mod tests {
         assert!(is_browser_accelerator(true, false, false, 0x57)); // Ctrl+W
         assert!(is_browser_accelerator(true, false, false, 0x4C)); // Ctrl+L
         assert!(is_browser_accelerator(true, false, false, 0x52)); // Ctrl+R
+        assert!(is_browser_accelerator(true, false, false, 0x46)); // Ctrl+F
         assert!(is_browser_accelerator(true, true, false, 0x4B)); // Ctrl+Shift+K
         assert!(is_browser_accelerator(true, true, false, 0x41)); // Ctrl+Shift+A
         assert!(is_browser_accelerator(false, false, true, 0x25)); // Alt+Left
@@ -1114,5 +1498,22 @@ mod tests {
         assert!(!is_browser_accelerator(true, false, false, 0x56)); // Ctrl+V
         assert!(!is_browser_accelerator(true, false, false, 0x41)); // Ctrl+A
         assert!(!is_browser_accelerator(false, false, false, 0x41)); // 'a'
+    }
+
+    #[test]
+    fn oauth_popup_detection() {
+        assert!(is_oauth_or_popup("https://example.com/x", false, true));
+        assert!(is_oauth_or_popup("https://example.com/x", true, false));
+        assert!(is_oauth_or_popup(
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=1",
+            false,
+            false
+        ));
+        assert!(is_oauth_or_popup(
+            "https://github.com/login/oauth/authorize?client_id=1",
+            false,
+            false
+        ));
+        assert!(!is_oauth_or_popup("https://rust-lang.org/learn", false, false));
     }
 }

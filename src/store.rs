@@ -135,6 +135,9 @@ pub struct Data {
     pub arsip: Vec<TabRecord>,
     /// Bookmark pengguna, urutan tampil di baris bookmark.
     pub bookmarks: Vec<Bookmark>,
+    /// Riwayat global lintas tab dan ruang (terbaru di belakang),
+    /// dibatasi `GLOBAL_HISTORY_MAKS` untuk autocomplete & pencarian.
+    pub global_history: Vec<HistEntry>,
     /// Domain whitelist anti-tidur Mode Hemat (mis. web.whatsapp.com).
     /// Kosong secara bawaan; pengguna menambah sendiri dari
     /// Pengaturan atau toggle cepat di panel Jejak.
@@ -163,6 +166,7 @@ pub struct Data {
 
 pub const ARSIP_MAKS: usize = 200;
 pub const RIWAYAT_MAKS: usize = 50;
+pub const GLOBAL_HISTORY_MAKS: usize = 500;
 
 impl Default for Data {
     fn default() -> Self {
@@ -177,6 +181,7 @@ impl Default for Data {
             tabs: Vec::new(),
             arsip: Vec::new(),
             bookmarks: Vec::new(),
+            global_history: Vec::new(),
             awake: Vec::new(),
             adblock_allow: Vec::new(),
             kapsuls: Vec::new(),
@@ -259,6 +264,40 @@ pub fn push_history(history: &mut Vec<HistEntry>, unix: u64, url: &str, title: &
     if history.len() > RIWAYAT_MAKS {
         let excess = history.len() - RIWAYAT_MAKS;
         history.drain(..excess);
+    }
+    true
+}
+
+/// Catat kunjungan ke riwayat global lintas tab/ruang.
+/// URL yang sama dipindah ke posisi paling baru (tanpa duplikat),
+/// dibatasi `GLOBAL_HISTORY_MAKS`.
+pub fn push_global_history(history: &mut Vec<HistEntry>, unix: u64, url: &str, title: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() || url == "about:blank" || url.starts_with("data:") {
+        return false;
+    }
+    let clean_title = title.trim();
+    if let Some(pos) = history.iter().position(|h| h.url == url) {
+        let mut entry = history.remove(pos);
+        entry.unix = unix;
+        if !clean_title.is_empty() {
+            entry.title = clean_title.to_string();
+        }
+        history.push(entry);
+    } else {
+        history.push(HistEntry {
+            unix,
+            url: url.to_string(),
+            title: if clean_title.is_empty() {
+                url.to_string()
+            } else {
+                clean_title.to_string()
+            },
+        });
+        if history.len() > GLOBAL_HISTORY_MAKS {
+            let excess = history.len() - GLOBAL_HISTORY_MAKS;
+            history.drain(..excess);
+        }
     }
     true
 }
@@ -468,6 +507,14 @@ pub fn render(data: &Data) -> String {
     for b in &data.bookmarks {
         out.push_str(&format!("bookmark\t{}\t{}\n", esc(&b.title), esc(&b.url)));
     }
+    for h in &data.global_history {
+        out.push_str(&format!(
+            "ghist\t{}\t{}\t{}\n",
+            h.unix,
+            esc(&h.url),
+            esc(&h.title)
+        ));
+    }
     for domain in &data.awake {
         out.push_str(&format!("awake\t{}\n", esc(domain)));
     }
@@ -613,6 +660,16 @@ pub fn parse(content: &str) -> Data {
             Some("bookmark") if fields.len() >= 3 => {
                 // Duplikat di file (edit manual) hanya diambil sekali.
                 add_bookmark(&mut data.bookmarks, &unesc(fields[1]), &unesc(fields[2]));
+            }
+            Some("ghist") if fields.len() >= 4 => {
+                if let Ok(unix) = fields[1].parse::<u64>() {
+                    push_global_history(
+                        &mut data.global_history,
+                        unix,
+                        &unesc(fields[2]),
+                        &unesc(fields[3]),
+                    );
+                }
             }
             Some("awake") if fields.len() >= 2 => {
                 // Duplikat di file hanya diambil sekali.
@@ -1102,5 +1159,35 @@ mod tests {
         assert_eq!(back.kapsuls, d.kapsuls);
         assert_eq!(back.next_prompt_id, 2);
         assert_eq!(back.prompts[0].current_no(), 2);
+    }
+
+    #[test]
+    fn riwayat_global_bulat_balik() {
+        let mut data = Data::default();
+        assert!(push_global_history(
+            &mut data.global_history,
+            100,
+            "https://rust-lang.org/",
+            "Rust"
+        ));
+        assert!(push_global_history(
+            &mut data.global_history,
+            200,
+            "https://docs.rs/",
+            "Docs.rs"
+        ));
+        // Kunjungan ulang memindah ke paling belakang tanpa duplikat
+        assert!(push_global_history(
+            &mut data.global_history,
+            300,
+            "https://rust-lang.org/",
+            "Rust Lang"
+        ));
+        assert_eq!(data.global_history.len(), 2);
+        assert_eq!(data.global_history[1].url, "https://rust-lang.org/");
+        assert_eq!(data.global_history[1].title, "Rust Lang");
+
+        let parsed = parse(&render(&data));
+        assert_eq!(parsed.global_history, data.global_history);
     }
 }

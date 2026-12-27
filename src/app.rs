@@ -51,7 +51,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
     TME_NONCLIENT, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_LMENU, VK_RETURN, VK_RIGHT,
 };
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect,
@@ -110,6 +110,19 @@ pub const HOME_URL: &str = "https://duckduckgo.com/";
 const WM_ADDRESS_ENTER: u32 = WM_APP + 2;
 /// Pesan kustom: Esc ditekan di kontrol EDIT (batal menulis).
 const WM_EDIT_CANCEL: u32 = WM_APP + 3;
+/// Pesan kustom: Panah atas/bawah di address bar saat dropdown autocomplete tampil.
+const WM_ADDR_NAV: u32 = WM_APP + 12;
+const EN_CHANGE: u32 = 0x0300;
+const VK_UP_CODE: usize = 0x26;
+const VK_DOWN_CODE: usize = 0x28;
+
+/// Satu saran autocomplete di address bar (bookmark atau riwayat global).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    pub title: String,
+    pub url: String,
+    pub is_bookmark: bool,
+}
 
 /// Timer Mode Hemat: meter RAM + cek idle tiap 2 detik.
 const TIMER_ID: usize = 1;
@@ -193,6 +206,8 @@ pub enum EditMode {
     AiResult,
     /// Lihat isi versi lama prompt (EDIT multiline read-only).
     PromptVersionView,
+    /// Isian Cari di Halaman (Ctrl+F).
+    Find,
 }
 
 impl EditMode {
@@ -217,10 +232,11 @@ pub enum PanelTab {
     Pantau,
     Izin,
     Hemat,
+    Unduhan,
 }
 
 impl PanelTab {
-    pub const ALL: [PanelTab; 7] = [
+    pub const ALL: [PanelTab; 8] = [
         PanelTab::Ai,
         PanelTab::Prompt,
         PanelTab::Jejak,
@@ -228,6 +244,7 @@ impl PanelTab {
         PanelTab::Klaim,
         PanelTab::Pantau,
         PanelTab::Izin,
+        PanelTab::Unduhan,
     ];
     pub fn label(self, en: bool) -> &'static str {
         match (self, en) {
@@ -245,6 +262,8 @@ impl PanelTab {
             (PanelTab::Izin, true) => "Permissions",
             (PanelTab::Hemat, false) => "RAM",
             (PanelTab::Hemat, true) => "RAM",
+            (PanelTab::Unduhan, false) => "Unduhan",
+            (PanelTab::Unduhan, true) => "Downloads",
         }
     }
 }
@@ -418,6 +437,19 @@ pub struct App {
     /// Bookmark milik pengguna; kosong sampai pengguna menambah
     /// sendiri (bintang di address bar / Ctrl+D). Tidak ada bawaan.
     pub bookmarks: Vec<Bookmark>,
+    /// Riwayat global lintas tab & ruang untuk autocomplete dan pencarian.
+    pub global_history: Vec<HistEntry>,
+    /// Daftar unduhan aktif & selesai pada sesi ini.
+    pub downloads: Vec<webview::DownloadItem>,
+    /// Bilah Cari di Halaman (Ctrl+F) terbuka.
+    pub find_open: bool,
+    pub find_query: String,
+    pub find_status: String,
+    /// Saran autocomplete address bar yang sedang tampil.
+    pub suggestions: Vec<Suggestion>,
+    pub suggestion_sel: Option<usize>,
+    /// Abaikan EN_CHANGE saat teks EDIT diubah secara programatik.
+    suppress_edit_change: std::cell::Cell<bool>,
     /// Tab aktif terakhir per ruang (id ruang -> id tab).
     last_tab_per_ruang: std::collections::HashMap<usize, usize>,
     pub panel_open: bool,
@@ -632,10 +664,15 @@ impl App {
         }
     }
 
-    /// Gambar popover menu Ruang satu frame Direct2D.
+    /// Gambar popover (menu Ruang atau dropdown autocomplete) satu frame Direct2D.
     fn paint_popup(&mut self) {
         let lay = ui::layout(self);
-        let Some(menu) = lay.ruang_menu else {
+        let menu = if self.ruang_menu_open {
+            lay.ruang_menu
+        } else {
+            lay.suggest_menu
+        };
+        let Some(menu) = menu else {
             return;
         };
         let Some(mut renderer) = self.renderer.take() else {
@@ -662,9 +699,7 @@ impl App {
         }
     }
 
-    /// Samakan jendela popover menu Ruang dengan keadaan:
-    /// tampil di bawah chip Ruang, sembunyi, dan pindahkan EDIT
-    /// nama ruang baru menjadi anak popover selama menu terbuka.
+    /// Samakan jendela popover (menu Ruang atau dropdown autocomplete) dengan keadaan.
     fn sync_popup(&mut self) {
         if self.popup.is_invalid() {
             return;
@@ -704,12 +739,40 @@ impl App {
                 }
                 self.edit_in_popup = true;
             } else if self.edit_mode != EditMode::NewRuang && self.edit_in_popup {
-                // Esc membatalkan nama ruang: EDIT kembali ke
-                // jendela utama walau menu masih terbuka.
                 unsafe {
                     let _ = SetParent(self.edit, Some(self.hwnd));
                 }
                 self.edit_in_popup = false;
+            }
+        } else if !self.suggestions.is_empty() && self.edit_mode == EditMode::Address {
+            let lay = ui::layout(self);
+            let Some(menu) = lay.suggest_menu else {
+                return;
+            };
+            let mut origin = POINT {
+                x: lay.address.left,
+                y: lay.address.bottom + self.scale(4),
+            };
+            unsafe {
+                let _ = ClientToScreen(self.hwnd, &mut origin);
+                let _ = SetWindowPos(
+                    self.popup,
+                    None,
+                    origin.x,
+                    origin.y,
+                    menu.right - menu.left,
+                    menu.bottom - menu.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                if !self.popup_shown {
+                    // SW_SHOWNOACTIVATE (4): tampilkan dropdown tanpa mencuri fokus ketik dari EDIT.
+                    let _ = ShowWindow(
+                        self.popup,
+                        windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(4),
+                    );
+                    self.popup_shown = true;
+                }
+                let _ = InvalidateRect(Some(self.popup), None, false);
             }
         } else if self.popup_shown {
             unsafe {
@@ -726,6 +789,239 @@ impl App {
                     let _ = SetParent(self.edit, Some(self.hwnd));
                 }
                 self.edit_in_popup = false;
+            }
+        }
+    }
+
+    pub fn has_active_downloads(&self) -> bool {
+        self.downloads.iter().any(|d| d.state == 0)
+    }
+
+    fn close_suggestions(&mut self) {
+        if !self.suggestions.is_empty() || self.suggestion_sel.is_some() {
+            self.suggestions.clear();
+            self.suggestion_sel = None;
+            self.sync_popup();
+        }
+    }
+
+    fn update_suggestions(&mut self) {
+        if self.edit_mode != EditMode::Address || !self.address_focused || self.ruang_menu_open {
+            self.close_suggestions();
+            return;
+        }
+        let q = self.address_text();
+        let next = address_suggestions(&q, &self.bookmarks, &self.global_history, 7);
+        self.suggestions = next;
+        self.suggestion_sel = None;
+        self.sync_popup();
+    }
+
+    fn open_find(&mut self) {
+        self.close_suggestions();
+        self.ruang_menu_open = false;
+        self.settings_open = false;
+        self.find_open = true;
+        self.edit_mode = EditMode::Find;
+        self.layout_children();
+        let q = self.find_query.clone();
+        self.set_address_text(&q);
+        unsafe {
+            let _ = SetFocus(Some(self.edit));
+            SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+        if !self.find_query.is_empty() {
+            self.run_find(0);
+        }
+        self.invalidate();
+    }
+
+    fn close_find(&mut self) {
+        if !self.find_open {
+            return;
+        }
+        self.find_open = false;
+        self.find_status.clear();
+        if self.edit_mode == EditMode::Find {
+            self.edit_mode = EditMode::Address;
+            let url = self
+                .tabs
+                .get(self.active)
+                .map(|t| t.url.clone())
+                .unwrap_or_default();
+            self.set_address_text(&url);
+        }
+        if let Some(view) = self.active_view() {
+            let id = self.tabs[self.active].id;
+            view.execute_script(
+                self.hwnd,
+                id,
+                webview::SCRIPT_FIND,
+                "try{window.getSelection().removeAllRanges();}catch(e){};''",
+            );
+        }
+        self.layout_children();
+        unsafe {
+            let _ = SetFocus(Some(self.hwnd));
+        }
+        self.invalidate();
+    }
+
+    /// Cari teks di halaman tab aktif (`dir`: 1 = maju, -1 = mundur, 0 = cari awal).
+    fn run_find(&mut self, dir: i32) {
+        let q = self.find_query.clone();
+        if q.trim().is_empty() {
+            self.find_status.clear();
+            self.invalidate_chrome();
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let Some(view) = &tab.view else {
+            return;
+        };
+        let escaped = q
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', " ")
+            .replace('\r', "");
+        let backwards = if dir < 0 { "true" } else { "false" };
+        let reset = if dir == 0 {
+            "try{window.getSelection().removeAllRanges();}catch(e){}"
+        } else {
+            ""
+        };
+        let script = format!(
+            r#"(()=>{{
+const q="{escaped}";
+if(!q)return "";
+{reset}
+const found=window.find(q,false,{backwards},true,false,false,false);
+const body=(document.body&&document.body.innerText)||"";
+const low=body.toLowerCase(), ql=q.toLowerCase();
+let count=0, pos=0;
+while((pos=low.indexOf(ql,pos))!==-1){{count++;pos+=ql.length;}}
+if(count===0)return "0/0";
+window.__lnrFindIdx=(window.__lnrFindIdx&&window.__lnrFindQ===ql)?window.__lnrFindIdx:0;
+window.__lnrFindQ=ql;
+if({dir}>0)window.__lnrFindIdx=(window.__lnrFindIdx%count)+1;
+else if({dir}<0)window.__lnrFindIdx=window.__lnrFindIdx<=1?count:window.__lnrFindIdx-1;
+else window.__lnrFindIdx=found?1:0;
+return window.__lnrFindIdx+"/"+count;
+}})()"#
+        );
+        view.execute_script(self.hwnd, tab.id, webview::SCRIPT_FIND, &script);
+    }
+
+    fn on_download_events(&mut self) {
+        let updates = webview::take_download_updates();
+        if updates.is_empty() {
+            return;
+        }
+        let mut started_new = false;
+        for item in updates {
+            if let Some(existing) = self.downloads.iter_mut().find(|d| d.id == item.id) {
+                *existing = item;
+            } else {
+                started_new = true;
+                self.downloads.push(item);
+            }
+        }
+        if started_new {
+            self.show_panel(PanelTab::Unduhan);
+        } else if self.panel_open && self.panel_tab == PanelTab::Unduhan {
+            self.refresh_panel_ui();
+        }
+        self.invalidate_chrome();
+    }
+
+    fn open_oauth_popups(&mut self) {
+        let reqs = webview::take_popup_requests();
+        if reqs.is_empty() {
+            return;
+        }
+        let Some(env) = self.env.clone() else {
+            for req in reqs {
+                drop(req);
+            }
+            return;
+        };
+        for req in reqs {
+            let (pw, ph) = (self.scale(req.width), self.scale(req.height));
+            let mut wr = RECT::default();
+            unsafe {
+                let _ = GetWindowRect(self.hwnd, &mut wr);
+            }
+            let px = wr.left + ((wr.right - wr.left - pw) / 2).max(24);
+            let py = wr.top + ((wr.bottom - wr.top - ph) / 2).max(24);
+            unsafe {
+                let instance = GetModuleHandleW(None)
+                    .map(|h| HINSTANCE(h.0))
+                    .unwrap_or_default();
+                let title = w!("Masuk — Launara");
+                let Ok(popup_hwnd) = CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("LaunaraOAuthPopup"),
+                    title,
+                    WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_VISIBLE,
+                    px,
+                    py,
+                    pw,
+                    ph,
+                    Some(self.hwnd),
+                    None,
+                    Some(instance),
+                    None,
+                ) else {
+                    continue;
+                };
+                let dark: i32 = 1;
+                let _ = DwmSetWindowAttribute(
+                    popup_hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    &dark as *const i32 as *const core::ffi::c_void,
+                    std::mem::size_of::<i32>() as u32,
+                );
+                let mut rc = RECT::default();
+                let _ = GetClientRect(popup_hwnd, &mut rc);
+                if let Ok(view) = webview::attach_popup_window(&env, popup_hwnd, req) {
+                    view.set_bounds(rc);
+                    let boxed = Box::into_raw(Box::new(view));
+                    SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, boxed as isize);
+                } else {
+                    let _ = DestroyWindow(popup_hwnd);
+                }
+            }
+        }
+    }
+
+    fn open_path_shell(path: &str, select_in_folder: bool) {
+        if path.trim().is_empty() {
+            return;
+        }
+        unsafe {
+            if select_in_folder {
+                let arg = format!("/select,\"{}\"", path.replace('"', ""));
+                let arg_w: Vec<u16> = arg.encode_utf16().chain(Some(0)).collect();
+                let _ = ShellExecuteW(
+                    None,
+                    w!("open"),
+                    w!("explorer.exe"),
+                    PCWSTR(arg_w.as_ptr()),
+                    PCWSTR::null(),
+                    SW_SHOW,
+                );
+            } else {
+                let path_w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+                let _ = ShellExecuteW(
+                    None,
+                    w!("open"),
+                    PCWSTR(path_w.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOW,
+                );
             }
         }
     }
@@ -943,7 +1239,7 @@ impl App {
             PanelTab::Klaim => self.klaim_entries(),
             PanelTab::Pantau => self.pantau_entries(),
             PanelTab::Izin => self.izin_entries(),
-            PanelTab::Hemat => Vec::new(),
+            PanelTab::Hemat | PanelTab::Unduhan => Vec::new(),
         }
     }
 
@@ -2080,6 +2376,33 @@ impl App {
             self.refresh_panel_ui();
             return;
         }
+        if msg == "jejak:clear_history" {
+            self.global_history.clear();
+            self.dirty = true;
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("dl:cancel:").and_then(|s| s.parse::<usize>().ok()) {
+            webview::cancel_download(id);
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("dl:open:").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
+                Self::open_path_shell(&d.path, false);
+            }
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("dl:folder:").and_then(|s| s.parse::<usize>().ok()) {
+            if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
+                Self::open_path_shell(&d.path, true);
+            }
+            return;
+        }
+        if msg == "dl:clear" {
+            self.downloads.retain(|d| d.state == 0);
+            self.refresh_panel_ui();
+            return;
+        }
         if msg == "hemat:discard_sleeping" {
             let mut count = 0usize;
             for i in 0..self.tabs.len() {
@@ -2796,6 +3119,10 @@ impl App {
             webview::SCRIPT_PANTAU_AWAL => self.simpan_pantau_awal(tab_id, text),
             webview::SCRIPT_PANTAU_CEK => self.pantau_selesai_cek(text),
             webview::SCRIPT_AI_KONTEKS => self.selesai_kirim_ke_ai(tab_id, text),
+            webview::SCRIPT_FIND if self.find_open => {
+                self.find_status = text;
+                self.invalidate_chrome();
+            }
             _ => {}
         }
     }
@@ -2954,6 +3281,7 @@ impl App {
                 .unwrap_or(lay.address),
             EditMode::AwakeDomain => lay.awake_input.unwrap_or(lay.address),
             EditMode::AiCustomUrl => lay.ai_input.or(lay.purpose_rect).unwrap_or(lay.address),
+            EditMode::Find => lay.find_input.unwrap_or(lay.address),
             EditMode::Address => lay.address,
             EditMode::PromptBody | EditMode::AiResult | EditMode::PromptVersionView => lay.address,
         };
@@ -3017,11 +3345,15 @@ impl App {
                 }
             }
         }
+        let content_top = lay
+            .find_bar
+            .map(|r| r.bottom)
+            .unwrap_or(lay.chrome_h);
         let bounds = RECT {
             left: lay.left_w,
-            top: lay.chrome_h,
+            top: content_top,
             right: lay.content_w,
-            bottom: self.client_h.max(lay.chrome_h),
+            bottom: self.client_h.max(content_top),
         };
         for (i, tab) in self.tabs.iter().enumerate() {
             if let Some(view) = &tab.view {
@@ -3055,10 +3387,12 @@ impl App {
     }
 
     fn set_address_text(&self, text: &str) {
+        self.suppress_edit_change.set(true);
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
             let _ = SetWindowTextW(self.edit, PCWSTR(wide.as_ptr()));
         }
+        self.suppress_edit_change.set(false);
     }
 
     fn address_text(&self) -> String {
@@ -3896,6 +4230,14 @@ impl App {
     /// Enter di address bar: tab yang masih segar (belum ada riwayat)
     /// mencatat asal lahirnya dari pencarian/alamat yang diketik.
     fn address_enter(&mut self) {
+        if let Some(sel) = self.suggestion_sel {
+            if let Some(item) = self.suggestions.get(sel).cloned() {
+                self.close_suggestions();
+                self.navigate_active(&item.url);
+                return;
+            }
+        }
+        self.close_suggestions();
         let text = self.address_text();
         let (url, is_search) = settings::resolve_address(&text, self.search);
         if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -4102,6 +4444,7 @@ impl App {
             self.cancel_edit_state();
         }
         self.bookmarks.clear();
+        self.global_history.clear();
         self.awake.clear();
         self.adblock_allow.clear();
         self.kapsuls.clear();
@@ -4271,6 +4614,18 @@ impl App {
             Hit::Tab(i) => self.switch_tab(i),
             Hit::CloseTab(i) => self.close_tab(i),
             Hit::MuteTab(i) => self.toggle_mute_tab(i),
+            Hit::FindPrev => self.run_find(-1),
+            Hit::FindNext => self.run_find(1),
+            Hit::FindClose => self.close_find(),
+            Hit::Suggestion(i) => {
+                if let Some(item) = self.suggestions.get(i).cloned() {
+                    self.close_suggestions();
+                    self.navigate_active(&item.url);
+                    unsafe {
+                        let _ = SetFocus(Some(self.hwnd));
+                    }
+                }
+            }
             Hit::NewTab => {
                 let home = self.home_url();
                 self.new_tab(&home, Origin::Manual, 0);
@@ -4830,6 +5185,14 @@ impl App {
             self.on_permission_requests();
             return;
         }
+        if kind == webview::EVENT_DOWNLOAD {
+            self.on_download_events();
+            return;
+        }
+        if kind == webview::EVENT_POPUP_WINDOW {
+            self.open_oauth_popups();
+            return;
+        }
         if tab_id == AI_VIEW_ID {
             // Event Panel AI: tidak ada state tab yang diubah.
             // Permintaan jendela baru dari layanan AI (mis. login)
@@ -4978,11 +5341,18 @@ impl App {
                 }
             }
         }
-        // Catat riwayat navigasi tab ini (ringkas, tanpa duplikat).
+        // Catat riwayat navigasi tab ini + riwayat global (ringkas, tanpa duplikat).
         {
-            let tab = &mut self.tabs[index];
-            let (url, title) = (tab.url.clone(), tab.title.clone());
-            if store::push_history(&mut tab.history, store::now_unix(), &url, &title) {
+            let now = store::now_unix();
+            let (url, title) = {
+                let tab = &mut self.tabs[index];
+                let (url, title) = (tab.url.clone(), tab.title.clone());
+                if store::push_history(&mut tab.history, now, &url, &title) {
+                    self.dirty = true;
+                }
+                (url, title)
+            };
+            if store::push_global_history(&mut self.global_history, now, &url, &title) {
                 self.dirty = true;
             }
         }
@@ -5070,6 +5440,7 @@ impl App {
             tabs: self.tabs.iter().map(|t| t.record()).collect(),
             arsip: self.arsip.clone(),
             bookmarks: self.bookmarks.clone(),
+            global_history: self.global_history.clone(),
             awake: self.awake.clone(),
             adblock_allow: self.adblock_allow.clone(),
             kapsuls: self.kapsuls.clone(),
@@ -5144,13 +5515,25 @@ extern "system" fn edit_proc(
     unsafe {
         if msg == WM_KEYDOWN && wparam.0 == VK_RETURN.0 as usize {
             let parent = HWND(refdata as *mut core::ffi::c_void);
+            let shift = if GetKeyState(0x10) < 0 { 1 } else { 0 };
             let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                 Some(parent),
                 WM_ADDRESS_ENTER,
                 WPARAM(0),
-                LPARAM(0),
+                LPARAM(shift),
             );
             return LRESULT(0);
+        }
+        if msg == WM_KEYDOWN && (wparam.0 == VK_DOWN_CODE || wparam.0 == VK_UP_CODE) {
+            let parent = HWND(refdata as *mut core::ffi::c_void);
+            if let Some(app_ptr) = app_from_hwnd(parent) {
+                let app = &*app_ptr;
+                if app.edit_mode == EditMode::Address && !app.suggestions.is_empty() {
+                    let down = if wparam.0 == VK_DOWN_CODE { 1 } else { 0 };
+                    let _ = PostMessageW(Some(parent), WM_ADDR_NAV, WPARAM(down), LPARAM(0));
+                    return LRESULT(0);
+                }
+            }
         }
         if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE.0 as usize {
             let parent = HWND(refdata as *mut core::ffi::c_void);
@@ -5459,8 +5842,33 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         app.invalidate_chrome();
                     } else if notify == EN_KILLFOCUS {
                         app.address_focused = false;
+                        // Jangan tutup dropdown jika klik diarahkan ke jendela popup itu sendiri.
+                        let fg = GetFocus();
+                        if fg != app.popup {
+                            app.close_suggestions();
+                        }
                         app.invalidate_chrome();
+                    } else if notify == EN_CHANGE && !app.suppress_edit_change.get() {
+                        if app.edit_mode == EditMode::Find {
+                            app.find_query = app.address_text();
+                            app.run_find(0);
+                        } else if app.edit_mode == EditMode::Address {
+                            app.update_suggestions();
+                        }
                     }
+                }
+                LRESULT(0)
+            }
+            WM_ADDR_NAV => {
+                let len = app.suggestions.len();
+                if len > 0 {
+                    let down = wparam.0 != 0;
+                    app.suggestion_sel = Some(match app.suggestion_sel {
+                        None => if down { 0 } else { len - 1 },
+                        Some(i) if down => (i + 1) % len,
+                        Some(i) => (i + len - 1) % len,
+                    });
+                    let _ = InvalidateRect(Some(app.popup), None, false);
                 }
                 LRESULT(0)
             }
@@ -5669,6 +6077,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         app.address_enter();
                         let _ = SetFocus(Some(hwnd));
                     }
+                    EditMode::Find => {
+                        app.find_query = app.address_text();
+                        let dir = if lparam.0 != 0 { -1 } else { 1 };
+                        app.run_find(dir);
+                    }
                     EditMode::Purpose => {
                         let purpose = app.address_text().trim().to_string();
                         if let Some(tab) = app.tabs.get_mut(app.active) {
@@ -5792,9 +6205,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_EDIT_CANCEL => {
-                if app.edit_mode != EditMode::Address {
+                if app.edit_mode == EditMode::Find {
+                    app.close_find();
+                } else if app.edit_mode != EditMode::Address {
                     app.end_edit();
                 } else {
+                    app.close_suggestions();
                     let _ = SetFocus(Some(hwnd));
                 }
                 LRESULT(0)
@@ -5826,6 +6242,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = KillTimer(Some(hwnd), TIMER_ID);
                 app.save_data();
                 webview::deny_all_pending_permissions();
+                webview::complete_all_pending_popups();
                 if let Some(view) = app.pantau_view.take() {
                     view.close();
                 }
@@ -5873,6 +6290,16 @@ pub fn run() -> Result<(), String> {
             ..Default::default()
         };
         RegisterClassW(&popup_class);
+        // Kelas jendela popup OAuth (mempertahankan window.opener).
+        let oauth_class = WNDCLASSW {
+            lpfnWndProc: Some(oauth_popup_proc),
+            hInstance: instance,
+            hIcon: app_icon,
+            lpszClassName: w!("LaunaraOAuthPopup"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&oauth_class);
 
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
@@ -5982,6 +6409,7 @@ pub fn run() -> Result<(), String> {
                 tabs: Vec::new(),
                 arsip: Vec::new(),
                 bookmarks: data_full.bookmarks.clone(),
+                global_history: data_full.global_history.clone(),
                 awake: data_full.awake.clone(),
                 adblock_allow: data_full.adblock_allow.clone(),
                 kapsuls: data_full.kapsuls.clone(),
@@ -6016,6 +6444,14 @@ pub fn run() -> Result<(), String> {
             next_ruang_id: data.next_ruang_id,
             arsip: data.arsip.clone(),
             bookmarks: data.bookmarks.clone(),
+            global_history: data.global_history.clone(),
+            downloads: Vec::new(),
+            find_open: false,
+            find_query: String::new(),
+            find_status: String::new(),
+            suggestions: Vec::new(),
+            suggestion_sel: None,
+            suppress_edit_change: std::cell::Cell::new(false),
             awake: data.awake.clone(),
             adblock_allow: data.adblock_allow.clone(),
             last_tab_per_ruang: std::collections::HashMap::new(),
@@ -6344,6 +6780,11 @@ fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, 
                 app.add_current_bookmark();
                 true
             }
+            (true, _, 0x46) => {
+                // Ctrl+F: cari di halaman.
+                app.open_find();
+                true
+            }
             (true, _, 0x4A) => {
                 // Ctrl+J: panel samping buka/tutup
                 app.toggle_panel();
@@ -6419,9 +6860,125 @@ pub fn next_zoom(current: f64, dir: i32) -> f64 {
     }
 }
 
+/// Wndproc jendela popup OAuth (mempertahankan `window.opener`).
+extern "system" fn oauth_popup_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_SIZE => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut webview::PopupView;
+                if !ptr.is_null() {
+                    let mut rc = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut rc);
+                    (*ptr).set_bounds(rc);
+                }
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut webview::PopupView;
+                if !ptr.is_null() {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    let view = Box::from_raw(ptr);
+                    view.close();
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Filter saran autocomplete address bar dari bookmark + riwayat global.
+/// Bookmark diprioritaskan di atas riwayat; duplikat URL dibuang.
+pub fn address_suggestions(
+    query: &str,
+    bookmarks: &[Bookmark],
+    history: &[HistEntry],
+    limit: usize,
+) -> Vec<Suggestion> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for b in bookmarks {
+        if out.len() >= limit {
+            break;
+        }
+        if (b.url.to_ascii_lowercase().contains(&q) || b.title.to_ascii_lowercase().contains(&q))
+            && !out.iter().any(|s: &Suggestion| s.url == b.url)
+        {
+            out.push(Suggestion {
+                title: if b.title.is_empty() {
+                    b.url.clone()
+                } else {
+                    b.title.clone()
+                },
+                url: b.url.clone(),
+                is_bookmark: true,
+            });
+        }
+    }
+    for h in history.iter().rev() {
+        if out.len() >= limit {
+            break;
+        }
+        if (h.url.to_ascii_lowercase().contains(&q) || h.title.to_ascii_lowercase().contains(&q))
+            && !out.iter().any(|s: &Suggestion| s.url == h.url)
+        {
+            out.push(Suggestion {
+                title: if h.title.is_empty() {
+                    h.url.clone()
+                } else {
+                    h.title.clone()
+                },
+                url: h.url.clone(),
+                is_bookmark: false,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autocomplete_prioritizes_bookmarks_and_dedupes() {
+        let bms = vec![Bookmark {
+            title: "Rust Docs".into(),
+            url: "https://doc.rust-lang.org/".into(),
+        }];
+        let hist = vec![
+            HistEntry {
+                unix: 10,
+                url: "https://doc.rust-lang.org/".into(),
+                title: "Rust Docs".into(),
+            },
+            HistEntry {
+                unix: 20,
+                url: "https://crates.io/crates/windows".into(),
+                title: "windows crate".into(),
+            },
+            HistEntry {
+                unix: 30,
+                url: "https://rust-lang.org/".into(),
+                title: "Rust Lang".into(),
+            },
+        ];
+        let res = address_suggestions("rust", &bms, &hist, 5);
+        assert_eq!(res.len(), 2);
+        assert!(res[0].is_bookmark);
+        assert_eq!(res[0].url, "https://doc.rust-lang.org/");
+        assert!(!res[1].is_bookmark);
+        assert_eq!(res[1].url, "https://rust-lang.org/");
+        assert!(address_suggestions("   ", &bms, &hist, 5).is_empty());
+    }
 
     #[test]
     fn zoom_steps_clamp_and_reset() {

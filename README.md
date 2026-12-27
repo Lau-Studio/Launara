@@ -6,9 +6,9 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
 
 ---
 
-## Status Terkini (v0.9 — Fase B)
+## Status Terkini (v0.10 — Fase C)
 
-- **Build & Tes:** `47/47 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
+- **Build & Tes:** `50/50 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
 - **Identitas & Logo:** Ejaan resmi **Launara**, simbol **AL3 · Roda Orbit** solid tanpa gradien/glow (panduan lengkap di [`assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md`](assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md)).
 - **Bawaan Instalasi Segar:** Kosong — tidak ada ruang contoh, bookmark bawaan, kapsul contoh, atau prompt contoh. Ruang awal hanya satu: **Pribadi**.
 
@@ -22,12 +22,17 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
 - Chrome digambar dengan **Direct2D + DirectWrite** (fallback *software* otomatis + *recreate target* saat *device loss*), dipadukan dengan kontrol `EDIT` native untuk address bar agar caret, seleksi, dan IME Windows tetap akurat.
 - **8 tema resmi Launara:** Monokrom, Gameboy, Piksel Biru, Sakura, Kaset, Batu Bata, Giok, dan Sepia.
 - **Favicon situs asli:** Mengambil favicon PNG langsung dari WebView2 (`ICoreWebView2_15::GetFavicon`) dan merendernya via WIC + Direct2D di daftar tab & bookmark (jatuh ke inisial huruf bila belum tersedia).
-- **Pintasan keyboard dari dalam halaman:** Event `AcceleratorKeyPressed` WebView2 meneruskan `Ctrl+T/W/L/R/D/J/,`, `Ctrl+Shift+T/K/A`, `Ctrl++/-/0`, `Alt+←/→`, `F6`, dan `F11` meski fokus berada di dalam halaman web.
+- **Pintasan keyboard dari dalam halaman:** Event `AcceleratorKeyPressed` WebView2 meneruskan `Ctrl+T/W/L/R/D/F/J/,`, `Ctrl+Shift+T/K/A`, `Ctrl++/-/0`, `Alt+←/→`, `F6`, dan `F11` meski fokus berada di dalam halaman web.
 - **Fullscreen video & browser:** `ContainsFullScreenElementChanged` (mis. YouTube fullscreen) dan `F11` menyembunyikan seluruh chrome & memperluas jendela ke layar penuh monitor, lalu memulihkan posisi sebelumnya saat keluar.
 - **Zoom halaman (`Ctrl++` / `Ctrl+-` / `Ctrl+0`):** Langkah zoom 50%–300% per tab via `SetZoomFactor` + notifikasi persentase zoom.
 - **Reopen Closed Tab (`Ctrl+Shift+T`) & Middle-click tutup tab:** Buka kembali tab terakhir dari arsip dan tutup tab cepat dengan klik tengah.
 - **Audio & Mute per tab:** Deteksi tab bersuara via `ICoreWebView2_8` + ikon speaker/mute 1-klik di baris tab sidebar.
 - **Manajemen Tab & Sidebar (Fase B):** Gulir vertikal di sidebar untuk 20+ tab/bookmark (dengan clipping D2D + indikator scrollbar), **Pin Tab** (selalu di atas, tersimpan di `data.txt`, terlindungi dari Tutup Tab Lain), **menu konteks klik kanan tab** (Pin, Duplikat, Bisukan, Tidurkan, Pindah Ruang, Tutup Lainnya, Tutup), dan **drag-and-drop urutan tab** di sidebar.
+- **Utilitas Browser Inti (Fase C):**
+  - **Download Manager:** Hook `ICoreWebView2_4::DownloadStarting` + panel **Unduhan** sinkron tema (progres real-time, batal, buka berkas, tampilkan di Explorer, dan indikator aktif di rail kiri).
+  - **Find-in-Page (`Ctrl+F`):** Bilah pencarian sinkron tema bebas airspace di atas halaman dengan jumlah hasil, navigasi maju/mundur (`Enter` / `Shift+Enter`), dan `Esc` untuk menutup.
+  - **Autocomplete Address Bar & Riwayat Global:** Dropdown saran langsung di bawah address bar dari bookmark & riwayat global lintas ruang (`↑`/`↓`/`Enter`/klik), plus pencarian Riwayat Global di panel Jejak (`ghist` persisten di `data.txt`).
+  - **OAuth Popup (`window.opener`):** Permintaan popup login OAuth / `window.open` berukuran khusus dibuka di jendela popup Win32 ringan dengan `SetNewWindow` + *deferral* agar `window.opener` tetap hidup (sementara tautan `target="_blank"` biasa tetap membuka tab anak untuk Jejak Tab F2).
 
 ### 2. Ruang Launara (F7)
 - Setiap ruang memiliki daftar tab, jejak, catatan, pantauan, dan kotak prompt terpisah.
@@ -73,7 +78,7 @@ Panel samping dirender via HTML/CSS di WebView2 (`src/panel_ui.rs`) yang otomati
 
 ### Perintah Build & Tes
 ```powershell
-# Jalankan seluruh unit test (47/47)
+# Jalankan seluruh unit test (50/50)
 cargo test
 
 # Build rilis
