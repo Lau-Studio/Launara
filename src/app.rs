@@ -554,6 +554,8 @@ pub struct App {
     pub settings_open: bool,
     /// Sidebar kiri gaya Linear terbuka (true) atau diringkas ke rel ikon.
     pub sidebar_open: bool,
+    /// Mode Zen (Ctrl+Shift+B): sembunyikan rel ikon kiri 46px + sidebar + top strip.
+    pub zen_mode: bool,
     /// Tab kategori aktif di halaman Pengaturan (0..=5).
     pub settings_tab: usize,
     /// Gulir panel Pengaturan dalam piksel logis.
@@ -3669,9 +3671,14 @@ return window.__lnrFindIdx+"/"+count;
                 edit_h,
                 true,
             );
+            let hide_single_edit = self.edit_mode.is_multi()
+                || (self.zen_mode
+                    && !self.settings_open
+                    && !self.firstrun_open
+                    && self.edit_mode == EditMode::Address);
             let _ = ShowWindow(
                 self.edit,
-                if self.edit_mode.is_multi() {
+                if hide_single_edit {
                     windows::Win32::UI::WindowsAndMessaging::SW_HIDE
                 } else {
                     windows::Win32::UI::WindowsAndMessaging::SW_SHOW
@@ -6944,6 +6951,7 @@ pub fn run() -> Result<(), String> {
             language: cfg.language,
             settings_open: false,
             sidebar_open: true,
+            zen_mode: false,
             settings_tab: 0,
             settings_scroll: 0,
             firstrun_open: firstrun,
@@ -7205,9 +7213,24 @@ fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, 
                 app.buat_kapsul();
                 true
             }
+            (true, _, 0x42) if shift => {
+                // Ctrl+Shift+B: toggle Mode Zen (sembunyikan penuh rel kiri 46px + sidebar + strip atas).
+                app.zen_mode = !app.zen_mode;
+                app.ruang_menu_open = false;
+                app.close_suggestions();
+                app.hide_tooltip();
+                app.layout_children();
+                app.invalidate();
+                true
+            }
             (true, _, 0x42) => {
-                // Ctrl+B: buka/tutup sidebar kiri.
-                app.sidebar_open = !app.sidebar_open;
+                // Ctrl+B: buka/tutup sidebar kiri (keluar Mode Zen bila sedang aktif).
+                if app.zen_mode {
+                    app.zen_mode = false;
+                    app.sidebar_open = true;
+                } else {
+                    app.sidebar_open = !app.sidebar_open;
+                }
                 app.ruang_menu_open = false;
                 app.layout_children();
                 app.invalidate();
@@ -7248,7 +7271,12 @@ fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, 
                 true
             }
             (true, _, 0x4C) => {
-                // Ctrl+L: fokus address bar dan pilih semua teks.
+                // Ctrl+L: fokus address bar dan pilih semua teks (keluar Mode Zen bila aktif).
+                if app.zen_mode {
+                    app.zen_mode = false;
+                    app.layout_children();
+                    app.invalidate();
+                }
                 let _ = SetFocus(Some(app.edit));
                 SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                 true

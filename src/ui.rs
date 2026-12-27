@@ -283,8 +283,10 @@ pub fn layout(app: &App) -> Layout {
     let full_h = app.client_h.max(s(260));
 
     // --- Rel ikon paling kiri (46px) + sidebar kiri gaya Linear/Arc (248px) ---
-    let rail_w = s(RAIL_W);
-    let side_w = if app.sidebar_open && !app.settings_open {
+    // Mode Zen (Ctrl+Shift+B) menyembunyikan rel ikon + sidebar + strip atas di jendela biasa.
+    let zen = app.zen_mode && !app.settings_open && !app.firstrun_open;
+    let rail_w = if zen { 0 } else { s(RAIL_W) };
+    let side_w = if app.sidebar_open && !app.settings_open && !zen {
         s(SIDEBAR_W).min((full_w / 3).max(s(210)))
     } else {
         0
@@ -303,7 +305,7 @@ pub fn layout(app: &App) -> Layout {
         0
     };
     let content_w = (full_w - panel_w).max(left_w + s(240));
-    let top_h = s(TOPBAR_H);
+    let top_h = if zen { 0 } else { s(TOPBAR_H) };
 
     // --- Isi Rel Ikon Kiri (0..rail_w) ---
     let rail_cx = rail_w / 2;
@@ -315,9 +317,11 @@ pub fn layout(app: &App) -> Layout {
     // Izin tidak jadi ikon permanen — muncul otomatis saat situs minta izin
     // atau lewat Pengaturan -> Privasi & Izin.
     let mut rail_panels = Vec::new();
-    for (pos, tab_idx) in [0usize, 3, 2, 5, 7].iter().enumerate() {
-        let ry = s(88) + pos as i32 * s(38);
-        rail_panels.push((*tab_idx, rect(rx0, ry, rx0 + rbtn, ry + rbtn)));
+    if !zen {
+        for (pos, tab_idx) in [0usize, 3, 2, 5, 7].iter().enumerate() {
+            let ry = s(88) + pos as i32 * s(38);
+            rail_panels.push((*tab_idx, rect(rx0, ry, rx0 + rbtn, ry + rbtn)));
+        }
     }
     // Bawah rel: Pengaturan, Tema, Tidurkan tab lain
     let settings_button = rect(rx0, full_h - s(10) - rbtn, rx0 + rbtn, full_h - s(10));
@@ -1554,9 +1558,17 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
     let s = match hit {
         Hit::ToggleSidebar => {
             if app.sidebar_open {
-                tr(app, "Sembunyikan sidebar (Ctrl+B)", "Hide sidebar (Ctrl+B)")
+                tr(
+                    app,
+                    "Sembunyikan sidebar (Ctrl+B · Mode Zen: Ctrl+Shift+B)",
+                    "Hide sidebar (Ctrl+B · Zen Mode: Ctrl+Shift+B)",
+                )
             } else {
-                tr(app, "Tampilkan sidebar (Ctrl+B)", "Show sidebar (Ctrl+B)")
+                tr(
+                    app,
+                    "Tampilkan sidebar (Ctrl+B · Mode Zen: Ctrl+Shift+B)",
+                    "Show sidebar (Ctrl+B · Zen Mode: Ctrl+Shift+B)",
+                )
             }
         }
         Hit::RailPanel(idx) => match PanelTab::ALL.get(idx).copied() {

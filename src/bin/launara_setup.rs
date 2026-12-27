@@ -39,8 +39,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
@@ -49,7 +50,10 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    IShellLinkW, SHBrowseForFolderW, SHGetPathFromIDListW, ShellExecuteW, ShellLink,
+    BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, LoadIconW, MessageBoxW,
@@ -71,14 +75,19 @@ static INSTALL_RESULT: std::sync::Mutex<Option<Result<PathBuf, String>>> =
     std::sync::Mutex::new(None);
 
 const LOGICAL_W: i32 = 640;
-const LOGICAL_H: i32 = 420;
+const LOGICAL_H: i32 = 472;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit {
     None,
     LangEn,
     LangId,
+    WebView2Badge,
     Close,
+    ChangeDir,
+    ToggleDesktop,
+    ToggleDefault,
+    ToggleLaunch,
     PrimaryBtn,
     SecondaryBtn,
     UninstallLink,
@@ -98,7 +107,11 @@ struct SetupState {
     w: i32,
     h: i32,
     en: bool,
+    target_dir: PathBuf,
+    webview2_ver: Option<String>,
     desktop_shortcut: bool,
+    set_default_browser: bool,
+    launch_after: bool,
     phase: Phase,
     hover: Hit,
     tick: u32,
@@ -169,10 +182,149 @@ fn desktop_lnk() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("Desktop").join("Launara.lnk"))
 }
 
-fn is_installed() -> bool {
-    install_dir()
-        .map(|d| d.join("launara.exe").exists())
-        .unwrap_or(false)
+fn is_installed(dir: &Path) -> bool {
+    dir.join("launara.exe").exists()
+}
+
+/// Cek keberadaan Microsoft Edge WebView2 Runtime dari registry Windows.
+fn detect_webview2_runtime() -> Option<String> {
+    let subkeys = [
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        ),
+        (
+            HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        ),
+        (
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        ),
+    ];
+    for (root, sub) in subkeys {
+        let sub_w = to_wide(sub);
+        let mut hkey = HKEY::default();
+        unsafe {
+            if RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut hkey).0 != 0 {
+                continue;
+            }
+            let val_name = to_wide("pv");
+            let mut buf = vec![0u16; 128];
+            let mut cb = (buf.len() * 2) as u32;
+            let ok = RegQueryValueExW(
+                hkey,
+                PCWSTR(val_name.as_ptr()),
+                None,
+                None,
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut cb),
+            )
+            .0 == 0;
+            let _ = RegCloseKey(hkey);
+            if ok && cb >= 2 {
+                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                let ver = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+                if !ver.is_empty() && ver != "0.0.0.0" {
+                    return Some(ver);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Baca lokasi instalasi yang tersimpan di registry (bila pengguna pernah memilih folder khusus).
+fn saved_install_dir() -> Option<PathBuf> {
+    let sub_w = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Launara");
+    let mut hkey = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .0 != 0
+        {
+            return None;
+        }
+        let val_name = to_wide("InstallLocation");
+        let mut buf = vec![0u16; 520];
+        let mut cb = (buf.len() * 2) as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR(val_name.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut cb),
+        )
+        .0 == 0;
+        let _ = RegCloseKey(hkey);
+        if ok && cb >= 2 {
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let s = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+            if !s.is_empty() {
+                return Some(PathBuf::from(s));
+            }
+        }
+    }
+    None
+}
+
+/// Dialog pilih folder instalasi native Windows (`SHBrowseForFolderW`).
+fn browse_install_dir(owner: HWND, en: bool) -> Option<PathBuf> {
+    let title = to_wide(if en {
+        "Choose installation folder for Launara"
+    } else {
+        "Pilih folder instalasi Launara"
+    });
+    let bi = BROWSEINFOW {
+        hwndOwner: owner,
+        lpszTitle: PCWSTR(title.as_ptr()),
+        ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+        ..Default::default()
+    };
+    unsafe {
+        let pidl = SHBrowseForFolderW(&bi);
+        if pidl.is_null() {
+            return None;
+        }
+        let mut path_buf = [0u16; 260];
+        let ok = SHGetPathFromIDListW(pidl, &mut path_buf).as_bool();
+        windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
+        if !ok {
+            return None;
+        }
+        let len = path_buf.iter().position(|&c| c == 0).unwrap_or(path_buf.len());
+        let picked = PathBuf::from(String::from_utf16_lossy(&path_buf[..len]));
+        let is_launara = picked
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.eq_ignore_ascii_case("Launara"))
+            .unwrap_or(false);
+        Some(if is_launara {
+            picked
+        } else {
+            picked.join("Launara")
+        })
+    }
+}
+
+fn open_shell_uri(uri: &str) {
+    let w = to_wide(uri);
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOW,
+        );
+    }
 }
 
 fn reg_set_sz(subkey: &str, name: Option<&str>, value: &str) -> Result<(), String> {
@@ -345,9 +497,8 @@ fn register_windows(exe_path: &Path, uninst_path: &Path, dir: &Path) -> Result<(
     Ok(())
 }
 
-fn do_install(make_desktop: bool) -> Result<PathBuf, String> {
-    let dir = install_dir()?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Gagal membuat folder: {e}"))?;
+fn do_install(dir: &Path, make_desktop: bool) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("Gagal membuat folder: {e}"))?;
     let exe_dst = dir.join("launara.exe");
 
     if EMBEDDED_EXE.len() > 2 && &EMBEDDED_EXE[..2] == b"MZ" {
@@ -372,19 +523,23 @@ fn do_install(make_desktop: bool) -> Result<PathBuf, String> {
     }
 
     if let Some(lnk) = start_menu_lnk() {
-        create_shortcut(&lnk, &exe_dst, &dir)?;
+        create_shortcut(&lnk, &exe_dst, dir)?;
     }
     if make_desktop {
         if let Some(lnk) = desktop_lnk() {
-            let _ = create_shortcut(&lnk, &exe_dst, &dir);
+            let _ = create_shortcut(&lnk, &exe_dst, dir);
         }
     }
 
-    register_windows(&exe_dst, &uninst_dst, &dir)?;
+    register_windows(&exe_dst, &uninst_dst, dir)?;
     Ok(exe_dst)
 }
 
-fn do_uninstall() {
+fn do_uninstall(custom_dir: Option<&Path>) {
+    let target = custom_dir
+        .map(|p| p.to_path_buf())
+        .or_else(saved_install_dir)
+        .or_else(|| install_dir().ok());
     if let Some(lnk) = start_menu_lnk() {
         let _ = std::fs::remove_file(lnk);
     }
@@ -417,7 +572,7 @@ fn do_uninstall() {
             let _ = RegCloseKey(hkey);
         }
     }
-    if let Ok(dir) = install_dir() {
+    if let Some(dir) = target {
         let _ = std::fs::remove_file(dir.join("launara.exe"));
         let _ = std::fs::remove_file(dir.join("LICENSE"));
         let _ = std::fs::remove_file(dir.join("README.md"));
@@ -436,49 +591,117 @@ fn show_msg(
     unsafe { MessageBoxW(parent, PCWSTR(b.as_ptr()), PCWSTR(t.as_ptr()), flags).0 }
 }
 
+struct SetupRects {
+    lang_en: D2D_RECT_F,
+    lang_id: D2D_RECT_F,
+    wv2_badge: D2D_RECT_F,
+    close: D2D_RECT_F,
+    dir_box: D2D_RECT_F,
+    change_dir: D2D_RECT_F,
+    opt_desktop: D2D_RECT_F,
+    opt_default: D2D_RECT_F,
+    opt_launch: D2D_RECT_F,
+    primary: D2D_RECT_F,
+    secondary: D2D_RECT_F,
+    uninst: D2D_RECT_F,
+}
+
 impl SetupState {
     fn scale(&self) -> f32 {
         self.dpi as f32 / 96.0
     }
 
-    fn rects(&self) -> (D2D_RECT_F, D2D_RECT_F, D2D_RECT_F, D2D_RECT_F, D2D_RECT_F, D2D_RECT_F) {
+    fn rects(&self) -> SetupRects {
         let w = self.w as f32 / self.scale();
         let h = self.h as f32 / self.scale();
         let lang_en = rf(14.0, 14.0, 78.0, 40.0);
         let lang_id = rf(84.0, 14.0, 162.0, 40.0);
         let close = rf(w - 42.0, 14.0, w - 14.0, 42.0);
-        let btn_w = 174.0;
+        let wv2_badge = rf(close.left - 168.0, 14.0, close.left - 10.0, 40.0);
+
+        let dir_box = rf(56.0, 260.0, w - 56.0, 290.0);
+        let change_dir = rf(dir_box.right - 78.0, dir_box.top + 3.0, dir_box.right - 4.0, dir_box.bottom - 3.0);
+
+        let opt_y = 300.0;
+        let opt_h = 28.0;
+        let opt_gap = 8.0;
+        let opt_w = (w - 112.0 - opt_gap * 2.0) / 3.0;
+        let opt_desktop = rf(56.0, opt_y, 56.0 + opt_w, opt_y + opt_h);
+        let opt_default = rf(
+            opt_desktop.right + opt_gap,
+            opt_y,
+            opt_desktop.right + opt_gap + opt_w,
+            opt_y + opt_h,
+        );
+        let opt_launch = rf(
+            opt_default.right + opt_gap,
+            opt_y,
+            opt_default.right + opt_gap + opt_w,
+            opt_y + opt_h,
+        );
+
+        let btn_w = 178.0;
         let btn_h = 42.0;
         let gap = 12.0;
         let bx0 = (w - (btn_w * 2.0 + gap)) / 2.0;
-        let by = h - 102.0;
+        let by = h - 106.0;
         let primary = rf(bx0, by, bx0 + btn_w, by + btn_h);
         let secondary = rf(bx0 + btn_w + gap, by, bx0 + btn_w * 2.0 + gap, by + btn_h);
-        let uninst = rf(w / 2.0 - 70.0, by + btn_h + 10.0, w / 2.0 + 70.0, by + btn_h + 30.0);
-        (lang_en, lang_id, close, primary, secondary, uninst)
+        let uninst = rf(w / 2.0 - 76.0, by + btn_h + 10.0, w / 2.0 + 76.0, by + btn_h + 30.0);
+        SetupRects {
+            lang_en,
+            lang_id,
+            wv2_badge,
+            close,
+            dir_box,
+            change_dir,
+            opt_desktop,
+            opt_default,
+            opt_launch,
+            primary,
+            secondary,
+            uninst,
+        }
     }
 
     fn hit_test(&self, px: i32, py: i32) -> Hit {
         let x = px as f32 / self.scale();
         let y = py as f32 / self.scale();
-        let (lang_en, lang_id, close, primary, secondary, uninst) = self.rects();
-        if in_rect(close, x, y) {
+        let r = self.rects();
+        if in_rect(r.close, x, y) {
             return Hit::Close;
         }
-        if in_rect(lang_en, x, y) {
+        if in_rect(r.lang_en, x, y) {
             return Hit::LangEn;
         }
-        if in_rect(lang_id, x, y) {
+        if in_rect(r.lang_id, x, y) {
             return Hit::LangId;
         }
-        if in_rect(primary, x, y) {
-            return Hit::PrimaryBtn;
+        if self.webview2_ver.is_none() && in_rect(r.wv2_badge, x, y) {
+            return Hit::WebView2Badge;
         }
-        if in_rect(secondary, x, y) {
-            return Hit::SecondaryBtn;
-        }
-        if self.phase != Phase::Ready && in_rect(uninst, x, y) {
-            return Hit::UninstallLink;
+        if self.phase != Phase::Installing {
+            if in_rect(r.change_dir, x, y) {
+                return Hit::ChangeDir;
+            }
+            if in_rect(r.opt_desktop, x, y) {
+                return Hit::ToggleDesktop;
+            }
+            if in_rect(r.opt_default, x, y) {
+                return Hit::ToggleDefault;
+            }
+            if in_rect(r.opt_launch, x, y) {
+                return Hit::ToggleLaunch;
+            }
+            if in_rect(r.primary, x, y) {
+                return Hit::PrimaryBtn;
+            }
+            if in_rect(r.secondary, x, y) {
+                return Hit::SecondaryBtn;
+            }
+            if self.phase != Phase::Ready && in_rect(r.uninst, x, y) {
+                return Hit::UninstallLink;
+            }
         }
         Hit::None
     }
@@ -626,7 +849,15 @@ impl SetupState {
         };
         let w = self.w as f32 / self.scale();
         let h = self.h as f32 / self.scale();
-        let (lang_en, lang_id, close, primary, secondary, uninst) = self.rects();
+        let rc = self.rects();
+        let (lang_en, lang_id, close, primary, secondary, uninst) = (
+            rc.lang_en,
+            rc.lang_id,
+            rc.close,
+            rc.primary,
+            rc.secondary,
+            rc.uninst,
+        );
 
         unsafe {
             rt.BeginDraw();
@@ -752,6 +983,42 @@ impl SetupState {
                 self.draw_text(&rt, &self.fmt_small, label, r, fg);
             }
 
+            // Badge status Microsoft Edge WebView2 Runtime (kanan atas sebelum tombol ×)
+            {
+                let (bg, fg, lbl) = if self.webview2_ver.is_some() {
+                    (
+                        col(0x163322, 0.88),
+                        col(0x4ADE80, 1.0),
+                        if self.en {
+                            "WebView2 Runtime ✓"
+                        } else {
+                            "WebView2 Runtime ✓"
+                        },
+                    )
+                } else {
+                    (
+                        if self.hover == Hit::WebView2Badge {
+                            col(0x523110, 0.95)
+                        } else {
+                            col(0x3D250C, 0.90)
+                        },
+                        col(0xFBBF24, 1.0),
+                        if self.en {
+                            "WebView2 missing · Get"
+                        } else {
+                            "WebView2 belum ada · Unduh"
+                        },
+                    )
+                };
+                if let Ok(b) = rt.CreateSolidColorBrush(&bg, None) {
+                    rt.FillRoundedRectangle(
+                        &rr(rc.wv2_badge.left, rc.wv2_badge.top, rc.wv2_badge.right, rc.wv2_badge.bottom, 6.0),
+                        &b,
+                    );
+                }
+                self.draw_text(&rt, &self.fmt_small, lbl, rc.wv2_badge, fg);
+            }
+
             // Tombol tutup '×' (kanan atas)
             let close_bg = if self.hover == Hit::Close {
                 col(0x7A1E3C, 0.95)
@@ -835,6 +1102,117 @@ impl SetupState {
                 sub_col,
             );
 
+            // Baris lokasi instalasi + tombol Ubah folder
+            {
+                if let (Ok(bg), Ok(bd)) = (
+                    rt.CreateSolidColorBrush(&col(0x1D1727, 0.90), None),
+                    rt.CreateSolidColorBrush(&col(0xFFFFFF, 0.12), None),
+                ) {
+                    let dr = rr(rc.dir_box.left, rc.dir_box.top, rc.dir_box.right, rc.dir_box.bottom, 7.0);
+                    rt.FillRoundedRectangle(&dr, &bg);
+                    rt.DrawRoundedRectangle(&dr, &bd, 1.0, None);
+                }
+                let path_s = self.target_dir.to_string_lossy();
+                let short_path = if path_s.chars().count() > 54 {
+                    format!(
+                        "...{}",
+                        path_s
+                            .chars()
+                            .skip(path_s.chars().count() - 51)
+                            .collect::<String>()
+                    )
+                } else {
+                    path_s.into_owned()
+                };
+                self.draw_text(
+                    &rt,
+                    &self.fmt_small,
+                    &short_path,
+                    rf(rc.dir_box.left + 8.0, rc.dir_box.top, rc.change_dir.left - 6.0, rc.dir_box.bottom),
+                    col(0xD8D0E2, 0.92),
+                );
+                let cbg = if self.hover == Hit::ChangeDir {
+                    col(0x362C46, 0.96)
+                } else {
+                    col(0x282035, 0.92)
+                };
+                if let Ok(b) = rt.CreateSolidColorBrush(&cbg, None) {
+                    rt.FillRoundedRectangle(
+                        &rr(rc.change_dir.left, rc.change_dir.top, rc.change_dir.right, rc.change_dir.bottom, 5.0),
+                        &b,
+                    );
+                }
+                self.draw_text(
+                    &rt,
+                    &self.fmt_small,
+                    if self.en { "Browse" } else { "Ubah" },
+                    rc.change_dir,
+                    col(0xFFFFFF, 0.95),
+                );
+            }
+
+            // Tiga opsi cepat: Pintasan Desktop | Browser Default | Jalankan setelah selesai
+            for (r, on, hhit, lbl_id, lbl_en) in [
+                (
+                    rc.opt_desktop,
+                    self.desktop_shortcut,
+                    Hit::ToggleDesktop,
+                    "Pintasan Desktop",
+                    "Desktop Shortcut",
+                ),
+                (
+                    rc.opt_default,
+                    self.set_default_browser,
+                    Hit::ToggleDefault,
+                    "Browser Default",
+                    "Default Browser",
+                ),
+                (
+                    rc.opt_launch,
+                    self.launch_after,
+                    Hit::ToggleLaunch,
+                    "Jalankan Selesai",
+                    "Launch on Finish",
+                ),
+            ] {
+                let bg = if on {
+                    col(0x3A192A, 0.92)
+                } else if self.hover == hhit {
+                    col(0x2B2338, 0.90)
+                } else {
+                    col(0x1D1727, 0.85)
+                };
+                let bd_col = if on {
+                    col(0x7A1E3C, 1.0)
+                } else {
+                    col(0xFFFFFF, 0.12)
+                };
+                if let (Ok(b), Ok(bd)) = (
+                    rt.CreateSolidColorBrush(&bg, None),
+                    rt.CreateSolidColorBrush(&bd_col, None),
+                ) {
+                    let orr = rr(r.left, r.top, r.right, r.bottom, 6.0);
+                    rt.FillRoundedRectangle(&orr, &b);
+                    rt.DrawRoundedRectangle(&orr, &bd, 1.0, None);
+                }
+                let text = format!(
+                    "{} {}",
+                    if on { "✓" } else { "○" },
+                    if self.en { lbl_en } else { lbl_id }
+                );
+                self.draw_text(
+                    &rt,
+                    &self.fmt_small,
+                    &text,
+                    r,
+                    if on {
+                        col(0xFFFFFF, 1.0)
+                    } else {
+                        col(0xB8AEBE, 0.90)
+                    },
+                );
+            }
+
             if self.phase == Phase::Installing {
                 // Progress bar halus aksen #7A1E3C
                 let bw = 360.0;
@@ -852,22 +1230,8 @@ impl SetupState {
             } else {
                 // Tombol aksi utama (aksen resmi Launara #7A1E3C) & sekunder (gelap outline)
                 let (p_label, s_label) = match (self.phase, self.en) {
-                    (Phase::Ready, false) => (
-                        "Pasang Launara",
-                        if self.desktop_shortcut {
-                            "Pintasan Desktop ✓"
-                        } else {
-                            "Tanpa Pintasan Desktop"
-                        },
-                    ),
-                    (Phase::Ready, true) => (
-                        "Install Launara",
-                        if self.desktop_shortcut {
-                            "Desktop Shortcut ✓"
-                        } else {
-                            "No Desktop Shortcut"
-                        },
-                    ),
+                    (Phase::Ready, false) => ("Pasang Launara", "Batal"),
+                    (Phase::Ready, true) => ("Install Launara", "Cancel"),
                     (_, false) => ("Buka Launara", "Pasang Ulang"),
                     (_, true) => ("Open Launara", "Reinstall"),
                 };
@@ -945,6 +1309,7 @@ impl SetupState {
         self.progress = 0.15;
         self.error_msg = None;
         self.invalidate();
+        let dir = self.target_dir.clone();
         let make_desktop = self.desktop_shortcut;
         let hwnd_raw = self.hwnd.0 as usize;
         std::thread::spawn(move || {
@@ -952,7 +1317,7 @@ impl SetupState {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             }
             std::thread::sleep(std::time::Duration::from_millis(280));
-            let res = do_install(make_desktop);
+            let res = do_install(&dir, make_desktop);
             unsafe {
                 CoUninitialize();
             }
@@ -987,12 +1352,36 @@ impl SetupState {
                 self.en = false;
                 self.invalidate();
             }
+            Hit::WebView2Badge => {
+                open_shell_uri("https://developer.microsoft.com/en-us/microsoft-edge/webview2/");
+            }
+            Hit::ChangeDir => {
+                if let Some(dir) = browse_install_dir(self.hwnd, self.en) {
+                    self.target_dir = dir;
+                    self.phase = if is_installed(&self.target_dir) {
+                        Phase::Installed
+                    } else {
+                        Phase::Ready
+                    };
+                    self.invalidate();
+                }
+            }
+            Hit::ToggleDesktop => {
+                self.desktop_shortcut = !self.desktop_shortcut;
+                self.invalidate();
+            }
+            Hit::ToggleDefault => {
+                self.set_default_browser = !self.set_default_browser;
+                self.invalidate();
+            }
+            Hit::ToggleLaunch => {
+                self.launch_after = !self.launch_after;
+                self.invalidate();
+            }
             Hit::PrimaryBtn => match self.phase {
                 Phase::Ready => self.start_install(),
                 Phase::Installed | Phase::Done => {
-                    if let Ok(dir) = install_dir() {
-                        let _ = std::process::Command::new(dir.join("launara.exe")).spawn();
-                    }
+                    let _ = std::process::Command::new(self.target_dir.join("launara.exe")).spawn();
                     unsafe {
                         let _ = DestroyWindow(self.hwnd);
                     }
@@ -1000,10 +1389,9 @@ impl SetupState {
                 Phase::Installing => {}
             },
             Hit::SecondaryBtn => match self.phase {
-                Phase::Ready => {
-                    self.desktop_shortcut = !self.desktop_shortcut;
-                    self.invalidate();
-                }
+                Phase::Ready => unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                },
                 Phase::Installed | Phase::Done => self.start_install(),
                 Phase::Installing => {}
             },
@@ -1019,7 +1407,7 @@ impl SetupState {
                     MB_YESNO | MB_ICONQUESTION,
                 );
                 if ans == IDYES.0 {
-                    do_uninstall();
+                    do_uninstall(Some(&self.target_dir));
                     self.phase = Phase::Ready;
                     self.invalidate();
                 }
@@ -1062,13 +1450,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_INSTALL_DONE => {
                 let res = INSTALL_RESULT.lock().ok().and_then(|mut s| s.take());
                 match res {
-                    Some(Ok(_)) => {
+                    Some(Ok(exe)) => {
                         st.progress = 1.0;
                         st.phase = Phase::Done;
+                        if st.set_default_browser {
+                            open_shell_uri("ms-settings:defaultapps");
+                        }
+                        if st.launch_after {
+                            let _ = std::process::Command::new(&exe).spawn();
+                        }
                         st.invalidate();
                     }
                     Some(Err(e)) => {
-                        st.phase = if is_installed() {
+                        st.phase = if is_installed(&st.target_dir) {
                             Phase::Installed
                         } else {
                             Phase::Ready
@@ -1189,7 +1583,7 @@ fn main() {
             MB_YESNO | MB_ICONQUESTION,
         );
         if ans == IDYES.0 {
-            do_uninstall();
+            do_uninstall(None);
             show_msg(
                 None,
                 "Uninstall Launara",
@@ -1202,7 +1596,9 @@ fn main() {
     }
 
     if args.iter().any(|a| a == "--silent") {
-        let _ = do_install(true);
+        if let Ok(dir) = install_dir() {
+            let _ = do_install(&dir, true);
+        }
         unsafe { CoUninitialize() };
         return;
     }
@@ -1318,14 +1714,22 @@ fn main() {
             )
             .ok();
 
+        let target_dir = saved_install_dir()
+            .or_else(|| install_dir().ok())
+            .unwrap_or_else(|| PathBuf::from(r"C:\Launara"));
+        let installed = is_installed(&target_dir);
         let state = Box::new(SetupState {
             hwnd,
             dpi,
             w: rc.right - rc.left,
             h: rc.bottom - rc.top,
             en: false,
+            target_dir,
+            webview2_ver: detect_webview2_runtime(),
             desktop_shortcut: true,
-            phase: if is_installed() {
+            set_default_browser: false,
+            launch_after: true,
+            phase: if installed {
                 Phase::Installed
             } else {
                 Phase::Ready
