@@ -8,7 +8,7 @@ Browser desktop native Windows dari **Lau Studio** yang dibangun 100% *clean-roo
 
 ## Status Terkini (v1.0 — Rilis Penuh Fase A–D)
 
-- **Build & Tes:** `56/56 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
+- **Build & Tes:** `55/55 cargo test` lulus, rilis binary di `target\release\launara.exe` (target `stable-x86_64-pc-windows-gnu`).
 - **Identitas & Logo:** Ejaan resmi **Launara**, simbol **AL3 · Roda Orbit** solid tanpa gradien/glow (panduan lengkap di [`assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md`](assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md)).
 - **Bawaan Instalasi Segar:** Kosong — tidak ada ruang contoh, bookmark bawaan, kapsul contoh, atau prompt contoh. Ruang awal hanya satu: **Pribadi**.
 
@@ -83,7 +83,7 @@ Panel samping dirender via HTML/CSS di WebView2 (`src/panel_ui.rs`) yang otomati
 
 ### Perintah Build & Tes
 ```powershell
-# Jalankan seluruh unit test (56/56)
+# Jalankan seluruh unit test (55/55)
 cargo test
 
 # Build rilis
