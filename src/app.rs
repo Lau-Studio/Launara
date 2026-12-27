@@ -54,7 +54,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+    DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetWindowLongPtrW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
     MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
     SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
@@ -133,6 +134,8 @@ pub struct Suggestion {
 const TIMER_ID: usize = 1;
 /// Timer tunda tooltip hover (450 ms).
 const TOOLTIP_TIMER_ID: usize = 2;
+/// Timer pantau tepi kiri saat mode FullScreen (150 ms) untuk auto-peek sidebar.
+const ZEN_TIMER_ID: usize = 3;
 
 pub struct Tab {
     pub id: usize,
@@ -554,8 +557,14 @@ pub struct App {
     pub settings_open: bool,
     /// Sidebar kiri gaya Linear terbuka (true) atau diringkas ke rel ikon.
     pub sidebar_open: bool,
-    /// Mode Zen (Ctrl+Shift+B): sembunyikan rel ikon kiri 46px + sidebar + top strip.
+    /// Mode FullScreen (Ctrl+Shift+B): sembunyikan rel ikon kiri 46px + sidebar + top strip.
     pub zen_mode: bool,
+    /// Sidebar muncul sementara (transparan/peek) saat kursor diam di tepi kiri di mode FullScreen.
+    pub zen_peek: bool,
+    zen_edge_ticks: u8,
+    zen_leave_ticks: u8,
+    /// Persentase zoom halaman bawaan dari Pengaturan (50..=200, bawaan 100).
+    pub default_zoom: u32,
     /// Tab kategori aktif di halaman Pengaturan (0..=5).
     pub settings_tab: usize,
     /// Gulir panel Pengaturan dalam piksel logis.
@@ -3673,6 +3682,7 @@ return window.__lnrFindIdx+"/"+count;
             );
             let hide_single_edit = self.edit_mode.is_multi()
                 || (self.zen_mode
+                    && !self.zen_peek
                     && !self.settings_open
                     && !self.firstrun_open
                     && self.edit_mode == EditMode::Address);
@@ -3831,6 +3841,7 @@ return window.__lnrFindIdx+"/"+count;
         } else {
             (String::new(), String::new())
         };
+        let default_zoom_f = self.default_zoom_factor();
         self.tabs.push(Tab {
             id,
             ruang: self.active_ruang,
@@ -3847,7 +3858,7 @@ return window.__lnrFindIdx+"/"+count;
             parent_url,
             parent_title,
             history: Vec::new(),
-            zoom: 1.0,
+            zoom: default_zoom_f,
             playing_audio: false,
             muted: false,
             pinned: false,
@@ -3917,12 +3928,109 @@ return window.__lnrFindIdx+"/"+count;
         self.invalidate();
     }
 
-    /// Ubah zoom tab aktif: `dir > 0` perbesar, `dir < 0` perkecil, `0` reset 100%.
+    /// Faktor zoom bawaan dari Pengaturan (mis. 125 -> 1.25).
+    fn default_zoom_factor(&self) -> f64 {
+        self.default_zoom as f64 / 100.0
+    }
+
+    /// Kembalikan zoom satu tab ke nilai bawaan Pengaturan.
+    fn reset_tab_zoom_to_default(&mut self, index: usize) {
+        let factor = self.default_zoom_factor();
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.zoom = factor;
+            if let Some(view) = &tab.view {
+                view.set_zoom(factor);
+            }
+        }
+    }
+
+    /// Aktif/nonaktifkan mode FullScreen (sembunyikan rel kiri + sidebar + auto-peek tepi kiri).
+    fn set_zen_mode(&mut self, on: bool) {
+        self.zen_mode = on;
+        self.zen_peek = false;
+        self.zen_edge_ticks = 0;
+        self.zen_leave_ticks = 0;
+        self.ruang_menu_open = false;
+        self.close_suggestions();
+        self.hide_tooltip();
+        unsafe {
+            if on {
+                let _ = SetTimer(Some(self.hwnd), ZEN_TIMER_ID, 150, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), ZEN_TIMER_ID);
+            }
+        }
+        self.layout_children();
+        self.invalidate();
+    }
+
+    /// Pantau posisi kursor saat mode FullScreen: diam di tepi kiri ~0,45 dtk -> peek sidebar;
+    /// keluar dari sidebar ~0,6 dtk -> sembunyikan lagi otomatis.
+    fn on_zen_timer(&mut self) {
+        if !self.zen_mode || self.settings_open || self.firstrun_open {
+            return;
+        }
+        let mut pt = POINT::default();
+        unsafe {
+            if GetForegroundWindow() != self.hwnd {
+                self.zen_edge_ticks = 0;
+                return;
+            }
+            if GetCursorPos(&mut pt).is_err() {
+                return;
+            }
+            let _ = ScreenToClient(self.hwnd, &mut pt);
+        }
+        if pt.y < 0 || pt.y > self.client_h {
+            self.zen_edge_ticks = 0;
+            return;
+        }
+        if !self.zen_peek {
+            if pt.x >= 0 && pt.x <= self.scale(8) {
+                self.zen_edge_ticks = self.zen_edge_ticks.saturating_add(1);
+                if self.zen_edge_ticks >= 3 {
+                    self.zen_peek = true;
+                    self.zen_edge_ticks = 0;
+                    self.zen_leave_ticks = 0;
+                    self.layout_children();
+                    self.invalidate();
+                }
+            } else {
+                self.zen_edge_ticks = 0;
+            }
+        } else {
+            let busy = self.address_focused
+                || self.ruang_menu_open
+                || !self.suggestions.is_empty()
+                || self.edit_mode != EditMode::Address;
+            let lay = ui::layout(self);
+            if !busy && pt.x > lay.left_w + self.scale(16) {
+                self.zen_leave_ticks = self.zen_leave_ticks.saturating_add(1);
+                if self.zen_leave_ticks >= 4 {
+                    self.zen_peek = false;
+                    self.zen_leave_ticks = 0;
+                    self.hide_tooltip();
+                    self.layout_children();
+                    self.invalidate();
+                }
+            } else {
+                self.zen_leave_ticks = 0;
+            }
+        }
+    }
+
+    /// Ubah zoom tab aktif sementara: `dir > 0` perbesar, `dir < 0` perkecil,
+    /// `0` reset ke zoom bawaan Pengaturan.
     fn adjust_zoom(&mut self, dir: i32) {
+        let base = self.default_zoom_factor();
         let Some(tab) = self.tabs.get_mut(self.active) else {
             return;
         };
-        let next = next_zoom(tab.zoom, dir);
+        let next = if dir == 0 {
+            base
+        } else {
+            next_zoom(tab.zoom, dir)
+        };
         tab.zoom = next;
         if let Some(view) = &tab.view {
             view.set_zoom(next);
@@ -4262,7 +4370,10 @@ return window.__lnrFindIdx+"/"+count;
             if self.edit_mode == EditMode::Purpose {
                 self.end_edit();
             }
-            if let Some(prev) = self.tabs.get_mut(self.active) {
+            // Zoom sementara (keyboard/mouse) kembali ke bawaan Pengaturan saat pindah tab.
+            let prev_idx = self.active;
+            self.reset_tab_zoom_to_default(prev_idx);
+            if let Some(prev) = self.tabs.get_mut(prev_idx) {
                 prev.last_active = Instant::now();
             }
             // Lompat ke tab ruang lain (dari panel Jejak) sekalian
@@ -4273,6 +4384,7 @@ return window.__lnrFindIdx+"/"+count;
                 self.dirty = true;
             }
             self.active = index;
+            self.reset_tab_zoom_to_default(index);
             let (ruang, id) = (self.tabs[index].ruang, self.tabs[index].id);
             self.last_tab_per_ruang.insert(ruang, id);
             self.sync_active();
@@ -4677,6 +4789,7 @@ return window.__lnrFindIdx+"/"+count;
     fn current_config(&self) -> settings::Config {
         settings::Config {
             theme: self.theme,
+            default_zoom: self.default_zoom,
             hemat: self.hemat_enabled,
             idle_minutes: self.idle_minutes,
             discard_minutes: self.discard_minutes,
@@ -5162,12 +5275,27 @@ return window.__lnrFindIdx+"/"+count;
                 self.invalidate_chrome();
             }
             Hit::ToggleFullScreen => {
-                self.zen_mode = !self.zen_mode;
-                if self.zen_mode {
+                let next = !self.zen_mode;
+                if next {
                     self.settings_open = false;
                 }
-                self.ruang_menu_open = false;
-                self.layout_children();
+                self.set_zen_mode(next);
+            }
+            Hit::ZoomChoice(i) => {
+                let pct = settings::ZOOM_CHOICES[i.min(settings::ZOOM_CHOICES.len() - 1)];
+                self.default_zoom = pct;
+                self.save_config();
+                let factor = self.default_zoom_factor();
+                for tab in &mut self.tabs {
+                    tab.zoom = factor;
+                    if let Some(view) = &tab.view {
+                        view.set_zoom(factor);
+                    }
+                }
+                self.toast(format!(
+                    "{} {pct}%",
+                    self.tr("Zoom bawaan", "Default zoom")
+                ));
                 self.invalidate();
             }
             Hit::ShortcutRow(_) => {}
@@ -6653,6 +6781,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             app.sync_popup();
                         }
                     }
+                } else if wparam.0 == ZEN_TIMER_ID {
+                    app.on_zen_timer();
                 } else {
                     app.on_timer();
                 }
@@ -6664,6 +6794,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_DESTROY => {
                 let _ = KillTimer(Some(hwnd), TIMER_ID);
+                let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), ZEN_TIMER_ID);
                 app.save_data();
                 webview::deny_all_pending_permissions();
                 webview::complete_all_pending_popups();
@@ -6962,6 +7094,10 @@ pub fn run() -> Result<(), String> {
             settings_open: false,
             sidebar_open: true,
             zen_mode: false,
+            zen_peek: false,
+            zen_edge_ticks: 0,
+            zen_leave_ticks: 0,
+            default_zoom: cfg.default_zoom,
             settings_tab: 0,
             settings_scroll: 0,
             firstrun_open: firstrun,
@@ -7044,7 +7180,7 @@ pub fn run() -> Result<(), String> {
                 parent_url: rec.parent_url.clone(),
                 parent_title: rec.parent_title.clone(),
                 history: rec.history.clone(),
-                zoom: 1.0,
+                zoom: cfg.default_zoom as f64 / 100.0,
                 playing_audio: false,
                 muted: false,
                 pinned: rec.pinned,
@@ -7224,26 +7360,22 @@ fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, 
                 true
             }
             (true, _, 0x42) if shift => {
-                // Ctrl+Shift+B: toggle Mode Zen (sembunyikan penuh rel kiri 46px + sidebar + strip atas).
-                app.zen_mode = !app.zen_mode;
-                app.ruang_menu_open = false;
-                app.close_suggestions();
-                app.hide_tooltip();
-                app.layout_children();
-                app.invalidate();
+                // Ctrl+Shift+B: toggle mode FullScreen (sembunyikan penuh rel kiri 46px + sidebar).
+                let next = !app.zen_mode;
+                app.set_zen_mode(next);
                 true
             }
             (true, _, 0x42) => {
-                // Ctrl+B: buka/tutup sidebar kiri (keluar Mode Zen bila sedang aktif).
+                // Ctrl+B: buka/tutup sidebar kiri (keluar FullScreen bila sedang aktif).
                 if app.zen_mode {
-                    app.zen_mode = false;
                     app.sidebar_open = true;
+                    app.set_zen_mode(false);
                 } else {
                     app.sidebar_open = !app.sidebar_open;
+                    app.ruang_menu_open = false;
+                    app.layout_children();
+                    app.invalidate();
                 }
-                app.ruang_menu_open = false;
-                app.layout_children();
-                app.invalidate();
                 true
             }
             (true, _, 0x44) => {
@@ -7281,11 +7413,9 @@ fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, 
                 true
             }
             (true, _, 0x4C) => {
-                // Ctrl+L: fokus address bar dan pilih semua teks (keluar Mode Zen bila aktif).
+                // Ctrl+L: fokus address bar dan pilih semua teks (keluar FullScreen bila aktif).
                 if app.zen_mode {
-                    app.zen_mode = false;
-                    app.layout_children();
-                    app.invalidate();
+                    app.set_zen_mode(false);
                 }
                 let _ = SetFocus(Some(app.edit));
                 SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));

@@ -125,6 +125,7 @@ pub enum Hit {
     OpenPrivateWindow,
     ToggleFullScreen,
     ShortcutRow(usize),
+    ZoomChoice(usize),
 }
 
 /// Geometri chrome untuk lebar jendela dan keadaan saat ini.
@@ -139,6 +140,7 @@ pub struct Layout {
     pub rail_rect: RECT,
     pub sidebar_rect: Option<RECT>,
     pub toggle_sidebar: RECT,
+    pub fullscreen_button: RECT,
     /// Tombol ikon mode di rel kiri (index ke PanelTab::ALL, rect).
     pub rail_panels: Vec<(usize, RECT)>,
     pub sidebar_header: Option<RECT>,
@@ -285,10 +287,14 @@ pub fn layout(app: &App) -> Layout {
     let full_h = app.client_h.max(s(260));
 
     // --- Rel ikon paling kiri (46px) + sidebar kiri gaya Linear/Arc (248px) ---
-    // Mode Zen (Ctrl+Shift+B) menyembunyikan rel ikon + sidebar + strip atas di jendela biasa.
-    let zen = app.zen_mode && !app.settings_open && !app.firstrun_open;
-    let rail_w = if zen { 0 } else { s(RAIL_W) };
-    let side_w = if app.sidebar_open && !app.settings_open && !zen {
+    // Mode FullScreen (Ctrl+Shift+B) menyembunyikan rel ikon + sidebar + strip atas;
+    // saat kursor diarahkan ke tepi kiri, `zen_peek` memunculkannya sementara.
+    let zen_hidden = app.zen_mode && !app.zen_peek && !app.settings_open && !app.firstrun_open;
+    let rail_w = if zen_hidden { 0 } else { s(RAIL_W) };
+    let side_w = if (app.sidebar_open || (app.zen_mode && app.zen_peek))
+        && !app.settings_open
+        && !zen_hidden
+    {
         s(SIDEBAR_W).min((full_w / 3).max(s(210)))
     } else {
         0
@@ -307,7 +313,7 @@ pub fn layout(app: &App) -> Layout {
         0
     };
     let content_w = (full_w - panel_w).max(left_w + s(240));
-    let top_h = if zen { 0 } else { s(TOPBAR_H) };
+    let top_h = if zen_hidden { 0 } else { s(TOPBAR_H) };
 
     // --- Isi Rel Ikon Kiri (0..rail_w) ---
     let rail_cx = rail_w / 2;
@@ -315,13 +321,14 @@ pub fn layout(app: &App) -> Layout {
     let rbtn = s(32);
     let rx0 = rail_cx - rbtn / 2;
     let toggle_sidebar = rect(rx0, s(44), rx0 + rbtn, s(44) + rbtn);
+    let fullscreen_button = rect(rx0, s(82), rx0 + rbtn, s(82) + rbtn);
     // 5 mode utama di rel kiri: AI(0), Catatan/Kapsul(3), Jejak(2), Pantau(5), Unduhan(7).
     // Izin tidak jadi ikon permanen — muncul otomatis saat situs minta izin
     // atau lewat Pengaturan -> Privasi & Izin.
     let mut rail_panels = Vec::new();
-    if !zen {
+    if !zen_hidden {
         for (pos, tab_idx) in [0usize, 3, 2, 5, 7].iter().enumerate() {
-            let ry = s(88) + pos as i32 * s(38);
+            let ry = s(124) + pos as i32 * s(38);
             rail_panels.push((*tab_idx, rect(rx0, ry, rx0 + rbtn, ry + rbtn)));
         }
     }
@@ -840,6 +847,7 @@ pub fn layout(app: &App) -> Layout {
         rail_rect,
         sidebar_rect,
         toggle_sidebar,
+        fullscreen_button,
         rail_panels,
         sidebar_header,
         sidebar_scroll_rect,
@@ -1034,7 +1042,27 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             hits.push((Hit::ToggleMeter, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::ToggleFullScreen, rect(in_l, y, in_r, y + row_h)));
-            y += row_h + s(10);
+            y += row_h + s(8);
+            headers.push((
+                tr(app, "Perbesar Halaman Bawaan (%)", "Default Page Zoom (%)").to_string(),
+                rect(in_l, y, in_r, y + s(24)),
+            ));
+            y += s(30);
+            y = chips(
+                &mut hits,
+                y,
+                &[
+                    (Hit::ZoomChoice(0), 62),
+                    (Hit::ZoomChoice(1), 62),
+                    (Hit::ZoomChoice(2), 68),
+                    (Hit::ZoomChoice(3), 68),
+                    (Hit::ZoomChoice(4), 68),
+                    (Hit::ZoomChoice(5), 68),
+                    (Hit::ZoomChoice(6), 68),
+                    (Hit::ZoomChoice(7), 68),
+                ],
+            );
+            y += s(6);
             cards.push(rect(left, card2_top, right, y));
             y += s(20);
         }
@@ -1370,8 +1398,11 @@ pub fn hit_test(app: &App, x: i32, y: i32) -> Hit {
             return Hit::FindPrev;
         }
     }
-    if contains(&lay.toggle_sidebar, x, y) {
+    if lay.rail_rect.right > 0 && contains(&lay.toggle_sidebar, x, y) {
         return Hit::ToggleSidebar;
+    }
+    if lay.rail_rect.right > 0 && contains(&lay.fullscreen_button, x, y) {
+        return Hit::ToggleFullScreen;
     }
     for (idx, r) in &lay.rail_panels {
         if contains(r, x, y) {
@@ -1527,6 +1558,7 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
     let lay = layout(app);
     let found = match hit {
         Hit::ToggleSidebar => Some(lay.toggle_sidebar),
+        Hit::ToggleFullScreen if !app.settings_open => Some(lay.fullscreen_button),
         Hit::RailPanel(i) => lay
             .rail_panels
             .iter()
@@ -1578,17 +1610,16 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
     let s = match hit {
         Hit::ToggleSidebar => {
             if app.sidebar_open {
-                tr(
-                    app,
-                    "Sembunyikan sidebar (Ctrl+B · FullScreen: Ctrl+Shift+B)",
-                    "Hide sidebar (Ctrl+B · FullScreen: Ctrl+Shift+B)",
-                )
+                tr(app, "Sembunyikan sidebar (Ctrl+B)", "Hide sidebar (Ctrl+B)")
             } else {
-                tr(
-                    app,
-                    "Tampilkan sidebar (Ctrl+B · FullScreen: Ctrl+Shift+B)",
-                    "Show sidebar (Ctrl+B · FullScreen: Ctrl+Shift+B)",
-                )
+                tr(app, "Tampilkan sidebar (Ctrl+B)", "Show sidebar (Ctrl+B)")
+            }
+        }
+        Hit::ToggleFullScreen => {
+            if app.zen_mode {
+                tr(app, "Keluar FullScreen (Ctrl+Shift+B)", "Exit FullScreen (Ctrl+Shift+B)")
+            } else {
+                tr(app, "FullScreen (Ctrl+Shift+B)", "FullScreen (Ctrl+Shift+B)")
             }
         }
         Hit::RailPanel(idx) => match PanelTab::ALL.get(idx).copied() {
@@ -2038,33 +2069,62 @@ pub fn draw(p: &mut Painter, app: &App) {
     p.clear(c.page);
 
     // --- 1. Rel Ikon Paling Kiri (46px, gaya Linear) ---
-    p.fill(&lay.rail_rect, c.bar);
-    p.line_alpha(
-        (lay.rail_rect.right - 1, 0),
-        (lay.rail_rect.right - 1, app.client_h),
-        c.hover,
-        1.0,
-        0.55,
-    );
-    p.logo(&lay.logo, c.accent, c.grad_a, c.grad_b);
-    // Tombol toggle sidebar kiri
-    {
-        let r = &lay.toggle_sidebar;
-        let active = app.sidebar_open && !app.settings_open;
-        if active {
-            p.round_fill(r, 8.0, c.field);
-            p.round_outline(r, 8.0, c.hover, 1.0);
-        } else if app.hover == Hit::ToggleSidebar {
-            p.round_fill_alpha(r, 8.0, c.hover, 0.55);
+    if lay.rail_rect.right > 0 {
+        let peek = app.zen_mode && app.zen_peek;
+        if peek {
+            p.fill_alpha(&lay.rail_rect, c.bar, 0.88);
+        } else {
+            p.fill(&lay.rail_rect, c.bar);
         }
-        let (cx, cy) = center(r);
-        p.icon(
-            Icon::Panel,
-            cx,
-            cy,
-            15.0,
-            if active { c.text } else { c.dim },
+        p.line_alpha(
+            (lay.rail_rect.right - 1, 0),
+            (lay.rail_rect.right - 1, app.client_h),
+            if peek { c.accent } else { c.hover },
+            1.0,
+            0.55,
         );
+        p.logo(&lay.logo, c.accent, c.grad_a, c.grad_b);
+        // Tombol toggle sidebar kiri
+        {
+            let r = &lay.toggle_sidebar;
+            let active = app.sidebar_open && !app.settings_open && !app.zen_mode;
+            if active {
+                p.round_fill(r, 8.0, c.field);
+                p.round_outline(r, 8.0, c.hover, 1.0);
+            } else if app.hover == Hit::ToggleSidebar {
+                p.round_fill_alpha(r, 8.0, c.hover, 0.55);
+            }
+            let (cx, cy) = center(r);
+            p.icon(
+                Icon::Panel,
+                cx,
+                cy,
+                15.0,
+                if active { c.text } else { c.dim },
+            );
+        }
+        // Tombol khusus toggle mode FullScreen (Ctrl+Shift+B)
+        {
+            let r = &lay.fullscreen_button;
+            let active = app.zen_mode;
+            let hover = app.hover == Hit::ToggleFullScreen;
+            if active {
+                p.round_fill(r, 8.0, c.field);
+                p.round_outline(r, 8.0, c.accent, 1.0);
+                let ind = rect(r.left - s(5), r.top + s(8), r.left - s(2), r.bottom - s(8));
+                p.gradient_round(&ind, 2.0, c.grad_a, c.grad_b);
+            } else if hover {
+                p.round_fill_alpha(r, 8.0, c.hover, 0.55);
+            }
+            let (cx, cy) = center(r);
+            p.icon(
+                Icon::Maximize,
+                cx,
+                cy,
+                14.0,
+                if active || hover { c.text } else { c.dim },
+            );
+        }
     }
     // 4 Ikon mode cepat di rel: AI, Catatan (Kapsul/Klaim), Jejak, Pantau
     for (tab_idx, r) in &lay.rail_panels {
@@ -2107,63 +2167,70 @@ pub fn draw(p: &mut Painter, app: &App) {
             p.ellipse_fill(r.right - s(6), r.top + s(6), 3.5, 3.5, 0xf59e0b);
         }
     }
-    // Bawah rel: Tidurkan, Tema (swatch gradien), Pengaturan
-    {
-        let r = &lay.sleep_button;
-        let bisa = app.visible_tabs().iter().any(|&i| {
-            i != app.active
-                && app.tabs[i].state == TabState::Awake
-                && !settings::is_whitelisted(&app.awake, &app.tabs[i].url)
-        });
-        if bisa {
-            ghost_icon(p, app, r, Hit::SleepOthers, Icon::Moon, c.dim, &c);
-        } else {
+    // Bawah rel: Tidurkan, Tema (swatch gradien), Pengaturan (hanya saat rel terlihat)
+    if lay.rail_rect.right > 0 {
+        {
+            let r = &lay.sleep_button;
+            let bisa = app.visible_tabs().iter().any(|&i| {
+                i != app.active
+                    && app.tabs[i].state == TabState::Awake
+                    && !settings::is_whitelisted(&app.awake, &app.tabs[i].url)
+            });
+            if bisa {
+                ghost_icon(p, app, r, Hit::SleepOthers, Icon::Moon, c.dim, &c);
+            } else {
+                let (cx, cy) = center(r);
+                p.icon_alpha(Icon::Moon, cx, cy, 15.0, c.dim, 0.35);
+            }
+        }
+        {
+            let r = &lay.theme_button;
+            if app.hover == Hit::ThemeButton || (app.settings_open && app.settings_tab == 0) {
+                p.round_fill_alpha(r, 8.0, c.hover, 0.65);
+            }
             let (cx, cy) = center(r);
-            p.icon_alpha(Icon::Moon, cx, cy, 15.0, c.dim, 0.35);
+            let swatch = rect(cx - s(8), cy - s(8), cx + s(8), cy + s(8));
+            p.gradient_round(&swatch, 5.0, c.grad_a, c.grad_b);
+            p.round_outline(&swatch, 5.0, c.accent, 1.0);
         }
-    }
-    {
-        let r = &lay.theme_button;
-        if app.hover == Hit::ThemeButton || (app.settings_open && app.settings_tab == 0) {
-            p.round_fill_alpha(r, 8.0, c.hover, 0.65);
+        {
+            let r = &lay.settings_button;
+            if app.settings_open {
+                p.round_fill(r, 8.0, c.field);
+                p.round_outline(r, 8.0, c.hover, 1.0);
+            } else if app.hover == Hit::SettingsButton {
+                p.round_fill_alpha(r, 8.0, c.hover, 0.55);
+            }
+            let (cx, cy) = center(r);
+            p.icon(
+                Icon::Gear,
+                cx,
+                cy,
+                15.0,
+                if app.settings_open { c.accent } else { c.dim },
+            );
         }
-        let (cx, cy) = center(r);
-        let swatch = rect(cx - s(8), cy - s(8), cx + s(8), cy + s(8));
-        p.gradient_round(&swatch, 5.0, c.grad_a, c.grad_b);
-        p.round_outline(&swatch, 5.0, c.accent, 1.0);
-    }
-    {
-        let r = &lay.settings_button;
-        if app.settings_open {
-            p.round_fill(r, 8.0, c.field);
-            p.round_outline(r, 8.0, c.hover, 1.0);
-        } else if app.hover == Hit::SettingsButton {
-            p.round_fill_alpha(r, 8.0, c.hover, 0.55);
+        // Jika sidebar ditutup, gambar tombol + tab baru di rel kiri
+        if lay.sidebar_rect.is_none() {
+            ghost_icon(p, app, &lay.new_tab, Hit::NewTab, Icon::Plus, c.dim, &c);
         }
-        let (cx, cy) = center(r);
-        p.icon(
-            Icon::Gear,
-            cx,
-            cy,
-            15.0,
-            if app.settings_open { c.accent } else { c.dim },
-        );
-    }
-    // Jika sidebar ditutup, gambar tombol + tab baru di rel kiri
-    if lay.sidebar_rect.is_none() {
-        ghost_icon(p, app, &lay.new_tab, Hit::NewTab, Icon::Plus, c.dim, &c);
     }
 
     // --- 2. Sidebar Kiri Gaya Linear (216px, bisa di-collapse) ---
     if let Some(sb) = lay.sidebar_rect {
+        let peek = app.zen_mode && app.zen_peek;
         let sb_bg = theme::lerp(c.bar, c.field, 0.14);
-        p.fill(&sb, sb_bg);
+        if peek {
+            p.fill_alpha(&sb, sb_bg, 0.84);
+        } else {
+            p.fill(&sb, sb_bg);
+        }
         p.line_alpha(
             (sb.right - 1, 0),
             (sb.right - 1, app.client_h),
-            c.hover,
-            1.0,
-            0.65,
+            if peek { c.accent } else { c.hover },
+            if peek { 1.5 } else { 1.0 },
+            if peek { 0.85 } else { 0.65 },
         );
 
         // Header sidebar: nama Ruang aktif + tombol kelola Ruang + lingkaran '+' Tab Baru
@@ -3104,6 +3171,18 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 hover,
                 c,
             ),
+            Hit::ZoomChoice(i) => {
+                let pct = settings::ZOOM_CHOICES[i];
+                chip(
+                    p,
+                    app,
+                    r,
+                    &format!("{pct}%"),
+                    app.default_zoom == pct,
+                    hover,
+                    c,
+                );
+            }
             Hit::ShortcutRow(i) => {
                 let (label, key) = match i {
                     0 => (tr(app, "Buka / tutup sidebar kiri", "Toggle left sidebar"), "Ctrl+B"),

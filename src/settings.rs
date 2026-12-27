@@ -227,10 +227,15 @@ pub fn normalize_custom_url(input: &str) -> Option<String> {
 /// dari memori, jadi pengguna yang mengaktifkannya sendiri.
 pub const DISCARD_CHOICES: [u32; 3] = [0, 60, 120];
 
+/// Pilihan persentase zoom halaman bawaan di Pengaturan > Tampilan.
+pub const ZOOM_CHOICES: [u32; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
+
 /// Seluruh pengaturan yang tersimpan di config.txt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub theme: usize,
+    /// Persentase zoom halaman bawaan (50..=200, bawaan 100).
+    pub default_zoom: u32,
     /// Mode Hemat aktif: tidur otomatis + meter RAM.
     pub hemat: bool,
     /// Ambang idle tidur otomatis dalam menit; 0 = tidak otomatis.
@@ -261,6 +266,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             theme: 0,
+            default_zoom: 100,
             hemat: true,
             idle_minutes: 15,
             discard_minutes: 0,
@@ -299,6 +305,11 @@ pub fn parse_config(content: &str) -> Config {
             "theme" => {
                 if let Ok(n) = value.parse::<usize>() {
                     cfg.theme = n;
+                }
+            }
+            "zoom_bawaan" => {
+                if let Ok(n) = value.parse::<u32>() {
+                    cfg.default_zoom = n.clamp(50, 200);
                 }
             }
             "hemat" => cfg.hemat = parse_bool(value, cfg.hemat),
@@ -343,8 +354,9 @@ pub fn render_config(cfg: &Config) -> String {
         format!("idle_menit={}", cfg.idle_minutes)
     };
     format!(
-        "theme={}\nhemat={}\n{}\ndiscard_menit={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
+        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
         cfg.theme,
+        cfg.default_zoom,
         b(cfg.hemat),
         idle_line,
         cfg.discard_minutes,
@@ -679,6 +691,7 @@ mod tests {
     fn config_bulat_balik_dan_lama_terbaca() {
         let cfg = Config {
             theme: 5,
+            default_zoom: 125,
             hemat: false,
             idle_minutes: 30,
             discard_minutes: 120,
