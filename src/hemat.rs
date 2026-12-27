@@ -117,54 +117,59 @@ pub mod measure {
     };
     use windows::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+        PROCESS_MEMORY_COUNTERS_EX2,
     };
     use windows::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION,
         PROCESS_VM_READ,
     };
 
-    /// Private memory (`PrivateUsage`) satu proses menurut PID — tidak
-    /// menghitung dobel DLL bersama (`msedge.dll`) di tiap proses anak
-    /// WebView2, sehingga lebih dekat ke angka Memory di Task Manager.
-    unsafe fn private_bytes(pid: u32) -> Option<u64> {
-        let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid).ok()?;
-        let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+    /// Baca `PrivateWorkingSetSize` (cocok dengan kolom "Memory" di Windows Task Manager).
+    /// Jatuh ke `PrivateUsage` bila OS lebih lama tidak mendukung `PROCESS_MEMORY_COUNTERS_EX2`.
+    unsafe fn query_private_ws(handle: windows::Win32::Foundation::HANDLE) -> Option<u64> {
+        let mut ex2 = PROCESS_MEMORY_COUNTERS_EX2 {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
+            ..Default::default()
+        };
+        if GetProcessMemoryInfo(
+            handle,
+            &mut ex2 as *mut PROCESS_MEMORY_COUNTERS_EX2 as *mut PROCESS_MEMORY_COUNTERS,
+            ex2.cb,
+        )
+        .is_ok()
+            && ex2.PrivateWorkingSetSize > 0
+        {
+            return Some(ex2.PrivateWorkingSetSize as u64);
+        }
+        let mut ex = PROCESS_MEMORY_COUNTERS_EX {
             cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
             ..Default::default()
         };
-        let ok = GetProcessMemoryInfo(
+        if GetProcessMemoryInfo(
             handle,
-            &mut counters as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
-            counters.cb,
+            &mut ex as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
+            ex.cb,
         )
-        .is_ok();
-        let _ = CloseHandle(handle);
-        if ok {
-            Some(counters.PrivateUsage as u64)
+        .is_ok()
+        {
+            Some(ex.PrivateUsage as u64)
         } else {
             None
         }
     }
 
-    /// Private memory proses shell Launara sendiri (tanpa WebView2).
+    /// Private Working Set satu proses menurut PID — cocok dengan angka
+    /// kolom "Memory" di Task Manager dan tidak menghitung dobel DLL bersama.
+    unsafe fn private_bytes(pid: u32) -> Option<u64> {
+        let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid).ok()?;
+        let val = query_private_ws(handle);
+        let _ = CloseHandle(handle);
+        val
+    }
+
+    /// Private Working Set proses shell Launara sendiri (tanpa WebView2).
     pub fn own_private_bytes() -> Option<u64> {
-        unsafe {
-            let mut counters = PROCESS_MEMORY_COUNTERS_EX {
-                cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
-                ..Default::default()
-            };
-            if GetProcessMemoryInfo(
-                GetCurrentProcess(),
-                &mut counters as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
-                counters.cb,
-            )
-            .is_ok()
-            {
-                Some(counters.PrivateUsage as u64)
-            } else {
-                None
-            }
-        }
+        unsafe { query_private_ws(GetCurrentProcess()) }
     }
 
     /// Total private memory proses Launara sendiri + semua proses
