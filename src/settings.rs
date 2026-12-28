@@ -283,6 +283,8 @@ pub struct Config {
     pub password_autosave: bool,
     /// Hapus data browsing otomatis saat jendela Launara ditutup.
     pub clear_on_exit: bool,
+    /// Cek pembaruan otomatis saat Launara dibuka (opt-in, bawaan mati demi Zero Telemetry).
+    pub auto_update_check: bool,
     /// Blokir pemutaran media otomatis sebelum pengguna berinteraksi.
     pub block_autoplay: bool,
     pub language: Language,
@@ -321,6 +323,7 @@ impl Default for Config {
             doh_enabled: true,
             password_autosave: true,
             clear_on_exit: false,
+            auto_update_check: false,
             block_autoplay: false,
             language: Language::English,
             ai_service: AiService::ChatGpt,
@@ -414,6 +417,9 @@ pub fn parse_config(content: &str) -> Config {
             "doh" => cfg.doh_enabled = parse_bool(value, cfg.doh_enabled),
             "simpan_sandi" => cfg.password_autosave = parse_bool(value, cfg.password_autosave),
             "hapus_saat_keluar" => cfg.clear_on_exit = parse_bool(value, cfg.clear_on_exit),
+            "cek_update_otomatis" => {
+                cfg.auto_update_check = parse_bool(value, cfg.auto_update_check)
+            }
             "blokir_autoplay" => cfg.block_autoplay = parse_bool(value, cfg.block_autoplay),
             "bahasa" => cfg.language = Language::from_code(value),
             "layanan_ai" => cfg.ai_service = AiService::from_code(value),
@@ -434,7 +440,7 @@ pub fn render_config(cfg: &Config) -> String {
         format!("idle_menit={}", cfg.idle_minutes)
     };
     format!(
-        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nbatas_ram_mb={}\ncache_ram={}\ntanpa_gpu={}\npaksa_gelap={}\ntanya_simpan={}\nfolder_unduh={}\nwin_x={}\nwin_y={}\nwin_w={}\nwin_h={}\nwin_max={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
+        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nbatas_ram_mb={}\ncache_ram={}\ntanpa_gpu={}\npaksa_gelap={}\ntanya_simpan={}\nfolder_unduh={}\nwin_x={}\nwin_y={}\nwin_w={}\nwin_h={}\nwin_max={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\ncek_update_otomatis={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
         cfg.theme,
         cfg.default_zoom,
         b(cfg.hemat),
@@ -461,6 +467,7 @@ pub fn render_config(cfg: &Config) -> String {
         b(cfg.doh_enabled),
         b(cfg.password_autosave),
         b(cfg.clear_on_exit),
+        b(cfg.auto_update_check),
         b(cfg.block_autoplay),
         cfg.language.code(),
         cfg.ai_service.code(),
@@ -919,6 +926,7 @@ mod tests {
             doh_enabled: false,
             password_autosave: false,
             clear_on_exit: true,
+            auto_update_check: true,
             block_autoplay: true,
             language: Language::Indonesia,
             ai_service: AiService::Claude,
@@ -926,6 +934,7 @@ mod tests {
         };
         assert_eq!(parse_config(&render_config(&cfg)), cfg);
         assert_eq!(Config::default().language, Language::English);
+        assert!(!Config::default().auto_update_check);
         assert_eq!(force_https("http://10.0.0.5/app"), "http://10.0.0.5/app");
         assert_eq!(
             force_https("http://172.20.1.2:8080"),

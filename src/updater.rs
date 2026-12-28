@@ -191,7 +191,7 @@ fn winhttp_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     let path_w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     unsafe {
         let session = WinHttpOpen(
-            w!("Launara-Updater/2.0"),
+            w!("Launara-Updater/2.1"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),

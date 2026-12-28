@@ -1878,8 +1878,16 @@ pub fn render_quick_menu_html(app: &App) -> String {
     } else {
         ""
     };
+    let split_chk = if app.split_index().is_some() {
+        r#"<span class="chk">✓</span>"#
+    } else {
+        ""
+    };
     let body = format!(
-        r#"<div class="mi" onclick="send('qm:burn')"><span>{}</span></div>
+        r#"<div class="mi" onclick="send('qm:palette')"><span>{}</span><span style="opacity:.6;font-size:11px">Ctrl+Shift+P</span></div>
+<div class="mi" onclick="send('qm:split')"><span>{}</span>{split_chk}</div>
+<div class="sep"></div>
+<div class="mi" onclick="send('qm:burn')"><span>{}</span></div>
 <div class="mi" onclick="send('qm:private')"><span>{}</span></div>
 <div class="sep"></div>
 <div class="grp-lbl">{}</div>
@@ -1892,6 +1900,16 @@ pub fn render_quick_menu_html(app: &App) -> String {
 <div class="sep"></div>
 <div class="mi" onclick="send('qm:extensions')"><span>{}</span>{ext_chk}</div>
 <div class="mi" onclick="send('qm:settings')"><span>{}</span>{set_chk}</div>"#,
+        if en {
+            "Command Palette"
+        } else {
+            "Palet Perintah"
+        },
+        if en {
+            "Split View (Side-by-Side)"
+        } else {
+            "Split View (2 Tab Berdampingan)"
+        },
         if en {
             "New Burn Tab (temporary)"
         } else {
@@ -1953,6 +1971,7 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
 
     let mut body = format!(
         r#"<div class="mi" onclick="send('tm:pin:{index}')"><span>{}</span></div>
+<div class="mi{split_cls}" onclick="send('tm:split:{index}')"><span>{}</span></div>
 <div class="mi" onclick="send('tm:dup:{index}')"><span>{}</span></div>
 <div class="mi" onclick="send('tm:mute:{index}')"><span>{}</span></div>
 <div class="mi{sleep_cls}" onclick="send('tm:sleep:{index}')"><span>{}</span></div>
@@ -1965,6 +1984,11 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
             (true, true) => "Unpin tab",
             (false, false) => "Pin tab",
             (false, true) => "Pin tab",
+        },
+        if en {
+            "Open in Split View"
+        } else {
+            "Buka di Split View"
         },
         if en { "Duplicate tab" } else { "Duplikat tab" },
         match (muted, en) {
@@ -1985,6 +2009,7 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
         } else {
             "Buka Burn Tab (sementara)"
         },
+        split_cls = if is_active { " dis" } else { "" },
         sleep_cls = if is_active { " dis" } else { "" },
     );
 

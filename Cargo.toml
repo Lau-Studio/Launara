@@ -1,8 +1,8 @@
 [package]
 name = "launara"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2021"
-description = "Launara — native Windows browser by Lau Studio (v2.0: CRX3 & Unpacked Extensions, Auto-Updater SHA-256, 0-warning clean-room Rust)"
+description = "Launara — native Windows browser by Lau Studio (v2.1: Split View, Command Palette, Opt-in Auto-Update Check, CRX3 Extensions, 0-warning clean-room Rust)"
 license = "MIT"
 repository = "https://github.com/Lau-Studio/Launara"
 readme = "README.md"

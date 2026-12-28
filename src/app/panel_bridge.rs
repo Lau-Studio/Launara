@@ -1,0 +1,631 @@
+//! Jembatan pesan JS -> Rust dari panel samping & popover WebView2.
+
+use super::*;
+
+impl App {
+    /// Tangani pesan aksi dari panel samping HTML/CSS modern.
+    pub(super) fn on_panel_msg(&mut self, msg: &str) {
+        if let Some(rest) = msg.strip_prefix("tab:") {
+            match rest {
+                "kapsul" => self.show_panel(PanelTab::Kapsul),
+                "klaim" => self.show_panel(PanelTab::Klaim),
+                "ai" => self.show_panel(PanelTab::Ai),
+                "prompt" => self.show_panel(PanelTab::Prompt),
+                _ => {}
+            }
+            return;
+        }
+        if msg == "kapsul:capture" {
+            self.buat_kapsul();
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("kapsul:open:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if let Some(k) = self.kapsuls.iter().find(|k| k.id == id) {
+                let (url, parent) = (k.url.clone(), k.tab_id);
+                if !url.is_empty() && url != "about:blank" {
+                    self.new_tab(&url, Origin::Kapsul, parent);
+                }
+            }
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("kapsul:copy:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if let Some(k) = self.kapsuls.iter().find(|k| k.id == id) {
+                let text = if k.ai && !k.result.trim().is_empty() {
+                    k.result.clone()
+                } else if !k.quote.trim().is_empty() {
+                    format!("{}\n— {} ({})", k.quote, k.title, k.url)
+                } else {
+                    format!("{} — {}", k.title, k.url)
+                };
+                if self.clipboard_set(&text) {
+                    self.toast(self.tr("Kapsul disalin", "Capsule copied").to_string());
+                }
+            }
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("kapsul:del:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            self.kapsuls.retain(|k| k.id != id);
+            for kl in &mut self.klaims {
+                kl.kapsul_ids.retain(|&kid| kid != id);
+            }
+            self.dirty = true;
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(text) = msg.strip_prefix("klaim:add:") {
+            let text = text.trim();
+            if !text.is_empty() {
+                let id = self.next_klaim_id;
+                self.next_klaim_id += 1;
+                self.klaims.push(Klaim {
+                    id,
+                    ruang: self.active_ruang,
+                    text: text.to_string(),
+                    kapsul_ids: Vec::new(),
+                });
+                self.dirty = true;
+                self.refresh_panel_ui();
+            }
+            return;
+        }
+        if let Some(rest) = msg.strip_prefix("klaim:link:") {
+            let mut parts = rest.split(':');
+            if let (Some(kl_id), Some(kp_id)) = (
+                parts.next().and_then(|s| s.parse::<usize>().ok()),
+                parts.next().and_then(|s| s.parse::<usize>().ok()),
+            ) {
+                if let Some(kl) = self.klaims.iter_mut().find(|k| k.id == kl_id) {
+                    if !kl.kapsul_ids.contains(&kp_id) {
+                        kl.kapsul_ids.push(kp_id);
+                        self.dirty = true;
+                    }
+                }
+                self.refresh_panel_ui();
+            }
+            return;
+        }
+        if let Some(rest) = msg.strip_prefix("klaim:unlink:") {
+            let mut parts = rest.split(':');
+            if let (Some(kl_id), Some(kp_id)) = (
+                parts.next().and_then(|s| s.parse::<usize>().ok()),
+                parts.next().and_then(|s| s.parse::<usize>().ok()),
+            ) {
+                if let Some(kl) = self.klaims.iter_mut().find(|k| k.id == kl_id) {
+                    kl.kapsul_ids.retain(|&id| id != kp_id);
+                    self.dirty = true;
+                }
+                self.refresh_panel_ui();
+            }
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("klaim:del:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            self.klaims.retain(|k| k.id != id);
+            self.dirty = true;
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(text) = msg.strip_prefix("jejak:purpose:") {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.purpose = text.trim().to_string();
+                self.dirty = true;
+            }
+            self.invalidate_chrome();
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "jejak:awake" {
+            self.toggle_awake_current();
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(idx) = msg
+            .strip_prefix("jejak:switch:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            self.switch_tab(idx);
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(url) = msg.strip_prefix("jejak:nav:") {
+            let parent = self.tabs.get(self.active).map(|t| t.id).unwrap_or(0);
+            self.new_tab(url, Origin::Jejak, parent);
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "pantau:add" {
+            self.toggle_pantau_current();
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "pantau:check_all" {
+            self.queue_pantau_checks();
+            self.toast(
+                self.tr("Memeriksa pantauan...", "Checking watches...")
+                    .to_string(),
+            );
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("pantau:check:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if !self.pantau_queue.contains(&id) {
+                self.pantau_queue.push(id);
+                self.pantau_next();
+            }
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("pantau:open:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            let target = self.pantaus.iter_mut().find(|p| p.id == id).map(|p| {
+                p.changed = false;
+                p.url.clone()
+            });
+            if let Some(url) = target {
+                self.dirty = true;
+                self.new_tab(&url, Origin::Pantau, 0);
+                self.refresh_panel_ui();
+            }
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("pantau:del:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            self.pantaus.retain(|p| p.id != id);
+            self.dirty = true;
+            self.refresh_panel_ui();
+            self.invalidate_chrome();
+            return;
+        }
+        if let Some(rest) = msg.strip_prefix("prompt:add:") {
+            if let Some((title, body)) = rest.split_once('\n') {
+                let (title, body) = (title.trim(), body.trim());
+                if !title.is_empty() && !body.is_empty() {
+                    let id = self.next_prompt_id;
+                    if let Some(pr) =
+                        prompt::new_prompt(id, self.active_ruang, title, body, store::now_unix())
+                    {
+                        self.next_prompt_id += 1;
+                        self.prompts.push(pr);
+                        self.dirty = true;
+                        self.refresh_panel_ui();
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("prompt:copy:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if let Some(pr) = self.prompts.iter().find(|p| p.id == id) {
+                let body = pr.body().to_string();
+                if self.clipboard_set(&body) {
+                    self.toast(self.tr("Prompt disalin", "Prompt copied").to_string());
+                }
+            }
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("prompt:use:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if let Some(pr) = self.prompts.iter().find(|p| p.id == id) {
+                let body = pr.body().to_string();
+                self.mulai_kirim_ke_ai(body);
+            }
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("prompt:del:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            self.prompts.retain(|p| p.id != id);
+            self.dirty = true;
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg.starts_with("izin:allow:") {
+            self.resolve_pending_permission(true);
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg.starts_with("izin:deny:") {
+            self.resolve_pending_permission(false);
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "hemat:sleep_others" {
+            self.sleep_others();
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "hemat:toggle_adblock_site" {
+            self.toggle_adblock_allow_current();
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "jejak:clear_history" {
+            self.global_history.clear();
+            self.dirty = true;
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("dl:pause:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            webview::pause_download(id);
+            if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                d.paused = true;
+            }
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("dl:resume:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            webview::resume_download(id);
+            if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                d.paused = false;
+            }
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "dl:toggle_ask" {
+            self.download_ask_path = !self.download_ask_path;
+            webview::set_download_config(self.download_ask_path, self.download_dir.clone());
+            self.save_config();
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "dl:choose_dir" {
+            self.choose_download_dir();
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("dl:cancel:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            webview::cancel_download(id);
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("dl:open:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
+                Self::open_path_shell(&d.path, false);
+            }
+            return;
+        }
+        if let Some(id) = msg
+            .strip_prefix("dl:folder:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
+                Self::open_path_shell(&d.path, true);
+            }
+            return;
+        }
+        if msg == "dl:clear" {
+            self.downloads.retain(|d| d.state == 0);
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "catatan:export_md" {
+            self.export_notes_markdown();
+            return;
+        }
+        if let Some(code) = msg.strip_prefix("byok:prov:") {
+            self.byok_provider = crate::ai_byok::ByokProvider::from_code(code);
+            self.byok_model.clear();
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(m) = msg.strip_prefix("byok:model:") {
+            self.byok_model = m.trim().to_string();
+            return;
+        }
+        if let Some(key) = msg.strip_prefix("byok:save_key:") {
+            match crate::ai_byok::save_api_key(key) {
+                Ok(()) => self.toast(
+                    self.tr(
+                        "Kunci API disimpan ke Windows Credential Manager",
+                        "API key saved to Windows Credential Manager",
+                    )
+                    .to_string(),
+                ),
+                Err(e) => self.toast(e),
+            }
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "byok:del_key" {
+            let _ = crate::ai_byok::delete_api_key();
+            self.toast(self.tr("Kunci API dihapus", "API key deleted").to_string());
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "byok:clear" {
+            self.byok_messages.clear();
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(prompt) = msg.strip_prefix("byok:send:") {
+            self.send_byok_chat(prompt.trim().to_string());
+            return;
+        }
+        if msg == "ext:open_cws" {
+            self.hide_extensions_popover();
+            self.new_tab("https://chromewebstore.google.com/", Origin::Manual, 0);
+            return;
+        }
+        if msg == "ext:manage" {
+            self.hide_extensions_popover();
+            self.show_panel(PanelTab::Ekstensi);
+            return;
+        }
+        if msg == "ext:close_popover" {
+            self.hide_extensions_popover();
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("ext:pin:") {
+            self.toggle_pin_extension(id);
+            return;
+        }
+        if let Some(input) = msg.strip_prefix("ext:install_cws:") {
+            self.install_extension_cws(input.trim().to_string());
+            return;
+        }
+        if msg == "ext:load_unpacked" {
+            self.load_extension_unpacked();
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("ext:toggle:") {
+            self.toggle_extension(id);
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("ext:popup:") {
+            self.hide_extensions_popover();
+            self.open_extension_page(id, false);
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("ext:options:") {
+            self.hide_extensions_popover();
+            self.open_extension_page(id, true);
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("ext:remove:") {
+            self.remove_extension(id);
+            return;
+        }
+        // --- Command Palette (`Ctrl+Shift+P`) ---
+        if msg == "cmd:close" {
+            self.hide_extensions_popover();
+            return;
+        }
+        if let Some(cmd) = msg.strip_prefix("cmd:") {
+            self.hide_extensions_popover();
+            self.execute_palette_cmd(cmd);
+            return;
+        }
+        // --- Menu Cepat (`...`) sinkron tema ---
+        if let Some(action) = msg.strip_prefix("qm:") {
+            self.hide_extensions_popover();
+            match action {
+                "palette" => self.show_command_palette(),
+                "split" => self.toggle_split_view(),
+                "burn" => self.new_burn_tab(),
+                "private" => self.launch_private_window(),
+                "reader" => {
+                    if let Some(v) = self.active_view() {
+                        v.run_script_fire_and_forget(webview::READER_MODE_JS);
+                    }
+                }
+                "pip" => {
+                    if let Some(v) = self.active_view() {
+                        v.run_script_fire_and_forget(webview::PIP_TOGGLE_JS);
+                    }
+                }
+                "fullscreen" => {
+                    let next = !self.zen_mode;
+                    self.set_zen_mode(next);
+                }
+                "print" => {
+                    if let Some(v) = self.active_view() {
+                        v.show_print_ui();
+                    }
+                }
+                "extensions" => {
+                    if self.panel_open && self.panel_tab == PanelTab::Ekstensi {
+                        self.panel_open = false;
+                        self.layout_children();
+                        self.invalidate();
+                    } else {
+                        self.show_panel(PanelTab::Ekstensi);
+                    }
+                }
+                "settings" => {
+                    self.settings_open = !self.settings_open;
+                    self.layout_children();
+                    self.invalidate();
+                }
+                rest if rest.starts_with("group:") => {
+                    if let Ok(ci) = rest[6..].parse::<u8>() {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.group_color = ci.min(5);
+                            self.dirty = true;
+                            self.invalidate_chrome();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        // --- Menu Klik Kanan Tab sinkron tema ---
+        if let Some(action) = msg.strip_prefix("tm:") {
+            self.hide_extensions_popover();
+            if action == "burn" {
+                self.new_burn_tab();
+                return;
+            }
+            let parts: Vec<&str> = action.split(':').collect();
+            if parts.len() >= 2 {
+                if let Ok(idx) = parts[1].parse::<usize>() {
+                    match parts[0] {
+                        "pin" => self.toggle_pin_tab(idx),
+                        "split" => self.open_tab_in_split(idx),
+                        "dup" => self.duplicate_tab(idx),
+                        "mute" => self.toggle_mute_tab(idx),
+                        "sleep" => self.sleep_single_tab(idx),
+                        "close_others" => self.close_other_tabs(idx),
+                        "close" => self.close_tab(idx),
+                        "group" if parts.len() >= 3 => {
+                            if let Ok(ci) = parts[2].parse::<u8>() {
+                                if let Some(t) = self.tabs.get_mut(idx) {
+                                    t.group_color = ci.min(5);
+                                    self.dirty = true;
+                                    self.invalidate_chrome();
+                                }
+                            }
+                        }
+                        "move" if parts.len() >= 3 => {
+                            if let Ok(rid) = parts[2].parse::<usize>() {
+                                self.move_tab_to_ruang(idx, rid);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(prompt) = msg.strip_prefix("byok:send_page:") {
+            let p = prompt.trim().to_string();
+            let ask = if p.is_empty() {
+                self.tr("Ringkas halaman ini.", "Summarize this page.")
+                    .to_string()
+            } else {
+                p
+            };
+            self.pending_byok_prompt = Some(ask);
+            if let Some(tab) = self.tabs.get(self.active) {
+                if let Some(view) = &tab.view {
+                    view.execute_script(
+                        self.hwnd,
+                        tab.id,
+                        webview::SCRIPT_AI_KONTEKS,
+                        "(document.body ? document.body.innerText : '').slice(0, 12000)",
+                    );
+                    return;
+                }
+            }
+            if let Some(p) = self.pending_byok_prompt.take() {
+                self.send_byok_chat(p);
+            }
+            return;
+        }
+        if msg == "hemat:discard_sleeping" {
+            let mut count = 0usize;
+            for i in 0..self.tabs.len() {
+                if i == self.active {
+                    continue;
+                }
+                if self.tabs[i].state == TabState::Sleeping
+                    && !settings::is_whitelisted(&self.awake, &self.tabs[i].url)
+                {
+                    if let Some(view) = self.tabs[i].view.take() {
+                        view.close();
+                    }
+                    self.tabs[i].state = TabState::Discarded;
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                self.toast(format!(
+                    "{count} {}",
+                    self.tr("tab tidur di-discard", "sleeping tabs discarded")
+                ));
+            } else {
+                self.toast(
+                    self.tr(
+                        "Tidak ada tab tidur untuk di-discard",
+                        "No sleeping tabs to discard",
+                    )
+                    .to_string(),
+                );
+            }
+            self.invalidate_chrome();
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(idx) = msg
+            .strip_prefix("hemat:discard_tab:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if idx < self.tabs.len()
+                && idx != self.active
+                && !settings::is_whitelisted(&self.awake, &self.tabs[idx].url)
+            {
+                if let Some(view) = self.tabs[idx].view.take() {
+                    view.close();
+                }
+                self.tabs[idx].state = TabState::Discarded;
+                self.invalidate_chrome();
+                self.refresh_panel_ui();
+            }
+            return;
+        }
+        if let Some(idx) = msg
+            .strip_prefix("hemat:switch:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if let Some(tab) = self.tabs.get(idx) {
+                let ruang = tab.ruang;
+                if ruang != self.active_ruang {
+                    self.switch_ruang(ruang);
+                }
+                self.switch_tab(idx);
+                self.refresh_panel_ui();
+            }
+            return;
+        }
+        if msg == "hemat:open_settings" {
+            self.hide_panel();
+            self.settings_open = true;
+            self.settings_tab = 2;
+            self.settings_scroll = 0;
+            self.layout_children();
+            self.invalidate();
+            return;
+        }
+        if let Some(rest) = msg.strip_prefix("izin:revoke:") {
+            if let Some((dom, kind_s)) = rest.rsplit_once(':') {
+                if let Ok(kind) = kind_s.parse::<i32>() {
+                    self.izins.retain(|x| !(x.domain == dom && x.kind == kind));
+                    self.sync_permission_decisions();
+                    self.dirty = true;
+                    self.refresh_panel_ui();
+                }
+            }
+        }
+    }
+}

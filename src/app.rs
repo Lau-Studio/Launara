@@ -23,6 +23,17 @@
 //! store.rs ke %APPDATA%\Launara\data.txt. Tab yang dipulihkan dari
 //! sesi lalu tidak punya controller sampai dibangunkan, demi Mode Hemat.
 
+mod ext_ops;
+mod io_ops;
+mod palette;
+mod panel_bridge;
+mod panel_entries;
+mod shortcuts;
+
+#[allow(unused_imports)]
+pub use shortcuts::{address_suggestions, expand_ctrl_enter_url, next_zoom};
+use shortcuts::{handle_accelerator, handle_shortcut, oauth_popup_proc};
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -613,7 +624,7 @@ pub struct App {
     ext_popup_hwnd: Option<HWND>,
     ext_popover_hwnd: Option<HWND>,
     ext_popover_view: Option<webview::PanelView>,
-    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu
+    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu, 4=command_palette
     pub search: SearchEngine,
     pub startup_restore: bool,
     pub show_bookmarks: bool,
@@ -624,6 +635,7 @@ pub struct App {
     pub doh_enabled: bool,
     pub password_autosave: bool,
     pub clear_on_exit: bool,
+    pub auto_update_check: bool,
     pub block_autoplay: bool,
     pub language: Language,
     /// Whitelist domain anti-tidur; kosong sampai pengguna menambah.
@@ -635,6 +647,12 @@ pub struct App {
     pub sidebar_open: bool,
     /// Mode FullScreen (Ctrl+Shift+B): sembunyikan rel ikon kiri 46px + sidebar + top strip.
     pub zen_mode: bool,
+    /// Split View: ID tab kanan yang tampil berdampingan dengan tab aktif (None = mati).
+    pub split_tab_id: Option<usize>,
+    /// Rasio lebar panel kiri Split View (`0.25..=0.75`, bawaan `0.5`).
+    pub split_ratio: f32,
+    /// Sedang menyeret pembatas vertikal Split View.
+    split_dragging: bool,
     /// Sidebar muncul sementara (transparan/peek) saat kursor diam di tepi kiri di mode FullScreen.
     pub zen_peek: bool,
     zen_edge_ticks: u8,
@@ -1420,648 +1438,6 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
-    fn open_path_shell(path: &str, select_in_folder: bool) {
-        if path.trim().is_empty() {
-            return;
-        }
-        unsafe {
-            if select_in_folder {
-                let arg = format!("/select,\"{}\"", path.replace('"', ""));
-                let arg_w: Vec<u16> = arg.encode_utf16().chain(Some(0)).collect();
-                let _ = ShellExecuteW(
-                    None,
-                    w!("open"),
-                    w!("explorer.exe"),
-                    PCWSTR(arg_w.as_ptr()),
-                    PCWSTR::null(),
-                    SW_SHOW,
-                );
-            } else {
-                let path_w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-                let _ = ShellExecuteW(
-                    None,
-                    w!("open"),
-                    PCWSTR(path_w.as_ptr()),
-                    PCWSTR::null(),
-                    PCWSTR::null(),
-                    SW_SHOW,
-                );
-            }
-        }
-    }
-
-    /// Buka proses Launara baru dalam mode Privat (InPrivate).
-    fn launch_private_window(&mut self) {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).arg("--private").spawn();
-        }
-    }
-
-    /// Ekspor seluruh Kapsul & Klaim ruang aktif ke berkas Markdown di Downloads.
-    fn export_notes_markdown(&mut self) {
-        let ruang_name = self.active_ruang_name().to_string();
-        let kapsuls: Vec<Kapsul> = self
-            .kapsuls
-            .iter()
-            .filter(|k| k.ruang == self.active_ruang)
-            .cloned()
-            .collect();
-        let klaims: Vec<Klaim> = self
-            .klaims
-            .iter()
-            .filter(|k| k.ruang == self.active_ruang)
-            .cloned()
-            .collect();
-        let md = bukti::export_notes_markdown(&ruang_name, &kapsuls, &klaims);
-        let safe_name: String = ruang_name
-            .chars()
-            .map(|c| if c.is_alphanumeric() { c } else { '-' })
-            .collect();
-        let dir = std::env::var_os("USERPROFILE")
-            .map(|p| PathBuf::from(p).join("Downloads"))
-            .or_else(|| data_path().and_then(|p| p.parent().map(|d| d.to_path_buf())))
-            .unwrap_or_else(|| PathBuf::from("."));
-        let _ = std::fs::create_dir_all(&dir);
-        let file_path = dir.join(format!(
-            "Launara-Catatan-{}-{}.md",
-            safe_name,
-            store::now_unix()
-        ));
-        match std::fs::write(&file_path, md) {
-            Ok(()) => {
-                if let Some(s) = file_path.to_str() {
-                    Self::open_path_shell(s, true);
-                }
-                self.toast(
-                    self.tr("Catatan diekspor ke Markdown", "Notes exported to Markdown")
-                        .to_string(),
-                );
-            }
-            Err(e) => self.toast(format!("Gagal ekspor: {e}")),
-        }
-    }
-
-    /// Impor bookmark & riwayat otomatis dari hingga 13 browser terpasang
-    /// (Chrome, Edge, Brave, Vivaldi, Opera/GX, Arc, Chromium, Firefox, LibreWolf, Waterfox, Zen, Floorp).
-    fn import_bookmarks_edge_chrome(&mut self) {
-        let (bms, hists, sources) = crate::migrate::import_all_browsers();
-        let mut added_bm = 0usize;
-        for b in bms {
-            if store::add_bookmark(&mut self.bookmarks, &b.title, &b.url) {
-                added_bm += 1;
-            }
-        }
-        let mut added_h = 0usize;
-        for h in hists {
-            if store::push_global_history(&mut self.global_history, h.unix_secs, &h.url, &h.title) {
-                added_h += 1;
-            }
-        }
-        if added_bm > 0 || added_h > 0 {
-            self.dirty = true;
-            self.save_data();
-            self.invalidate_chrome();
-            let src_txt = if sources.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", sources.join(", "))
-            };
-            self.toast(format!(
-                "{} {added_bm} bookmark, {added_h} {}{src_txt}",
-                self.tr("Berhasil impor", "Imported"),
-                self.tr("riwayat", "history")
-            ));
-        } else {
-            self.toast(
-                self.tr(
-                    "Tidak ada bookmark/riwayat baru ditemukan dari 13 browser",
-                    "No new bookmarks/history found across 13 browsers",
-                )
-                .to_string(),
-            );
-        }
-    }
-
-    /// Ekspor seluruh bookmark ke berkas Netscape HTML standar.
-    fn export_bookmarks_html(&mut self) {
-        let html = crate::migrate::export_bookmarks_html(&self.bookmarks);
-        let dir = if !self.download_dir.is_empty() {
-            PathBuf::from(&self.download_dir)
-        } else {
-            std::env::var_os("USERPROFILE")
-                .map(|p| PathBuf::from(p).join("Downloads"))
-                .unwrap_or_else(|| PathBuf::from("."))
-        };
-        let _ = std::fs::create_dir_all(&dir);
-        let file_path = dir.join(format!("Launara-Bookmarks-{}.html", store::now_unix()));
-        match std::fs::write(&file_path, html) {
-            Ok(()) => {
-                if let Some(s) = file_path.to_str() {
-                    Self::open_path_shell(s, true);
-                }
-                self.toast(format!(
-                    "{} ({})",
-                    self.tr("Bookmark diekspor ke HTML", "Bookmarks exported to HTML"),
-                    self.bookmarks.len()
-                ));
-            }
-            Err(e) => self.toast(format!("Export failed: {e}")),
-        }
-    }
-
-    /// Impor sandi CSV (Chrome/Edge/Firefox) ke Windows Credential Manager.
-    fn import_passwords_csv(&mut self) {
-        use windows::Win32::UI::Controls::Dialogs::{
-            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-        };
-        let mut file_buf = vec![0u16; 520];
-        let filter: Vec<u16> = "CSV Passwords (*.csv)\0*.csv\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
-        let mut ofn = OPENFILENAMEW {
-            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-            hwndOwner: self.hwnd,
-            lpstrFilter: PCWSTR(filter.as_ptr()),
-            lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
-            nMaxFile: file_buf.len() as u32,
-            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
-            ..Default::default()
-        };
-        if !unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
-            return;
-        }
-        let end = file_buf
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(file_buf.len());
-        let path = String::from_utf16_lossy(&file_buf[..end]);
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            self.toast(
-                self.tr("Gagal membaca berkas CSV", "Failed to read CSV file")
-                    .to_string(),
-            );
-            return;
-        };
-        let entries = crate::migrate::parse_password_csv(&content);
-        let mut saved = 0usize;
-        for e in &entries {
-            if crate::migrate::save_password_credential(e) {
-                saved += 1;
-            }
-        }
-        self.toast(format!(
-            "{} {saved} {}",
-            self.tr("Berhasil simpan", "Saved"),
-            self.tr(
-                "sandi ke Windows Credential Manager",
-                "passwords to Windows Credential Manager"
-            )
-        ));
-    }
-
-    /// Pilih folder unduhan kustom via dialog folder Windows.
-    fn choose_download_dir(&mut self) {
-        use windows::Win32::System::Com::CoTaskMemFree;
-        use windows::Win32::UI::Shell::{
-            SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
-            BROWSEINFOW,
-        };
-        let title_w: Vec<u16> = self
-            .tr(
-                "Pilih folder unduhan Launara",
-                "Choose Launara download folder",
-            )
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let bi = BROWSEINFOW {
-            hwndOwner: self.hwnd,
-            lpszTitle: PCWSTR(title_w.as_ptr()),
-            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
-            ..Default::default()
-        };
-        let pidl = unsafe { SHBrowseForFolderW(&bi) };
-        if !pidl.is_null() {
-            let mut buf = [0u16; 260];
-            if unsafe { SHGetPathFromIDListW(pidl, &mut buf).as_bool() } {
-                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-                self.download_dir = String::from_utf16_lossy(&buf[..end]);
-                webview::set_download_config(self.download_ask_path, self.download_dir.clone());
-                self.save_config();
-                self.refresh_panel_ui();
-                self.invalidate();
-            }
-            unsafe {
-                CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
-            }
-        }
-    }
-
-    /// Impor bookmark dari berkas HTML (ekspor Chrome/Edge/Firefox) via dialog Windows.
-    fn import_bookmarks_html(&mut self) {
-        use windows::Win32::UI::Controls::Dialogs::{
-            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-        };
-        let mut file_buf = vec![0u16; 520];
-        let filter: Vec<u16> =
-            "HTML Bookmarks (*.html;*.htm)\0*.html;*.htm\0All Files (*.*)\0*.*\0\0"
-                .encode_utf16()
-                .collect();
-        let mut ofn = OPENFILENAMEW {
-            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-            hwndOwner: self.hwnd,
-            lpstrFilter: PCWSTR(filter.as_ptr()),
-            lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
-            nMaxFile: file_buf.len() as u32,
-            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
-            ..Default::default()
-        };
-        let ok = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
-        if !ok {
-            return;
-        }
-        let end = file_buf
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(file_buf.len());
-        let path = String::from_utf16_lossy(&file_buf[..end]);
-        let Ok(html) = std::fs::read_to_string(&path) else {
-            self.toast(
-                self.tr("Gagal membaca berkas HTML", "Failed to read HTML file")
-                    .to_string(),
-            );
-            return;
-        };
-        let mut added = 0usize;
-        for b in store::parse_netscape_bookmarks_html(&html) {
-            if store::add_bookmark(&mut self.bookmarks, &b.title, &b.url) {
-                added += 1;
-            }
-        }
-        if added > 0 {
-            self.dirty = true;
-            self.save_data();
-            self.invalidate_chrome();
-        }
-        self.toast(format!(
-            "{} {added} bookmark",
-            self.tr("Berhasil impor", "Imported")
-        ));
-    }
-
-    pub fn update_status_text(&self) -> String {
-        if self.update_checking {
-            return self.tr("Memeriksa...", "Checking...").to_string();
-        }
-        if let Some((ref tag, _, _)) = self.update_available {
-            return format!("{} {tag}", self.tr("Klik untuk pasang", "Click to install"));
-        }
-        if let Some(ref note) = self.update_note {
-            return note.clone();
-        }
-        format!(
-            "v{} · {}",
-            crate::updater::CURRENT_VERSION,
-            self.tr("klik untuk cek", "click to check")
-        )
-    }
-
-    fn trigger_update_check(&mut self) {
-        if self.update_checking {
-            return;
-        }
-        if let Some((tag, setup_url, sha_url)) = self.update_available.clone() {
-            self.update_checking = true;
-            self.update_note = Some(format!(
-                "{} {tag}...",
-                self.tr(
-                    "Mengunduh & verifikasi SHA-256",
-                    "Downloading & verifying SHA-256"
-                )
-            ));
-            self.invalidate();
-            let hwnd_val = self.hwnd.0 as usize;
-            std::thread::spawn(move || {
-                let res =
-                    crate::updater::download_and_verify_update(&setup_url, sha_url.as_deref());
-                match res {
-                    Ok(path) => {
-                        let _ = std::process::Command::new(&path).arg("--update").spawn();
-                        unsafe {
-                            let _ = PostMessageW(
-                                Some(HWND(hwnd_val as *mut core::ffi::c_void)),
-                                WM_CLOSE,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
-                    }
-                    Err(err) => {
-                        if let Ok(mut slot) = UPDATE_RESULT.lock() {
-                            *slot = Some(crate::updater::UpdateOutcome::Error(err));
-                        }
-                        unsafe {
-                            let _ = PostMessageW(
-                                Some(HWND(hwnd_val as *mut core::ffi::c_void)),
-                                WM_UPDATE_DONE,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
-                    }
-                }
-            });
-            return;
-        }
-        self.update_checking = true;
-        self.update_note = None;
-        self.invalidate();
-        let hwnd_val = self.hwnd.0 as usize;
-        std::thread::spawn(move || {
-            let outcome = crate::updater::check_latest_release();
-            if let Ok(mut slot) = UPDATE_RESULT.lock() {
-                *slot = Some(outcome);
-            }
-            unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(hwnd_val as *mut core::ffi::c_void)),
-                    WM_UPDATE_DONE,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-        });
-    }
-
-    /// Unduh & pasang ekstensi dari Chrome Web Store di background thread (non-blocking).
-    fn install_extension_cws(&mut self, input: String) {
-        if self.ext_busy || input.trim().is_empty() {
-            return;
-        }
-        let Some(data_dir) = launara_data_dir() else {
-            self.toast(
-                self.tr("Folder data tidak tersedia", "Data folder unavailable")
-                    .to_string(),
-            );
-            return;
-        };
-        self.ext_busy = true;
-        self.ext_status = None;
-        self.refresh_panel_ui();
-        let hwnd_val = self.hwnd.0 as usize;
-        std::thread::spawn(move || {
-            let outcome = crate::extensions::install_from_cws(&data_dir, &input);
-            if let Ok(mut slot) = EXT_INSTALL_RESULT.lock() {
-                *slot = Some(outcome);
-            }
-            unsafe {
-                let _ = PostMessageW(
-                    Some(HWND(hwnd_val as *mut core::ffi::c_void)),
-                    WM_EXT_DONE,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
-        });
-    }
-
-    /// Muat ekstensi developer unpacked lewat dialog pemilih folder Windows.
-    fn load_extension_unpacked(&mut self) {
-        let title = self.tr(
-            "Pilih folder ekstensi (harus berisi manifest.json)",
-            "Select unpacked extension folder (must contain manifest.json)",
-        );
-        let Some(folder) = crate::extensions::pick_unpacked_folder(self.hwnd, title) else {
-            return;
-        };
-        match crate::extensions::load_unpacked_dir(&folder) {
-            Ok(rec) => self.finish_install_extension(rec),
-            Err(err) => {
-                self.ext_status = Some(err.clone());
-                self.toast(err);
-                self.refresh_panel_ui();
-            }
-        }
-    }
-
-    /// Daftarkan ekstensi yang baru diekstrak/dipilih ke WebView2 Profile7 & registry.
-    fn finish_install_extension(&mut self, mut rec: crate::extensions::ExtensionRecord) {
-        let mut reg_err: Option<String> = None;
-        if let Some(view) = self.active_view() {
-            match view.add_browser_extension(std::path::Path::new(&rec.path)) {
-                Ok((wv_id, _)) => {
-                    rec.wv_id = wv_id;
-                }
-                Err(e) => reg_err = Some(e),
-            }
-        }
-        if let Some(existing) = self.extensions.iter_mut().find(|e| e.id == rec.id) {
-            *existing = rec.clone();
-        } else {
-            self.extensions.push(rec.clone());
-        }
-        if let Some(dir) = launara_data_dir() {
-            crate::extensions::save_registry(&dir, &self.extensions);
-        }
-        let msg = if let Some(err) = reg_err {
-            format!("{} ({err})", rec.name)
-        } else {
-            format!(
-                "{}: {} v{}",
-                self.tr("Ekstensi terpasang", "Extension installed"),
-                rec.name,
-                rec.version
-            )
-        };
-        self.ext_status = Some(msg.clone());
-        self.toast(msg);
-        self.invalidate_chrome();
-        self.refresh_panel_ui();
-        self.refresh_ext_popover();
-    }
-
-    /// Aktifkan/matikan ekstensi yang terpasang.
-    fn toggle_extension(&mut self, id: &str) {
-        let Some(pos) = self.extensions.iter().position(|e| e.id == id) else {
-            return;
-        };
-        let next = !self.extensions[pos].enabled;
-        self.extensions[pos].enabled = next;
-        let wv_id = self.extensions[pos].wv_id.clone();
-        let path = self.extensions[pos].path.clone();
-        if !wv_id.is_empty() {
-            for t in &self.tabs {
-                if let Some(ref v) = t.view {
-                    v.set_browser_extension_enabled(&wv_id, next);
-                }
-            }
-        } else if next {
-            if let Some(view) = self.active_view() {
-                if let Ok((new_id, _)) = view.add_browser_extension(std::path::Path::new(&path)) {
-                    self.extensions[pos].wv_id = new_id;
-                }
-            }
-        }
-        if let Some(dir) = launara_data_dir() {
-            crate::extensions::save_registry(&dir, &self.extensions);
-        }
-        self.refresh_panel_ui();
-        self.refresh_ext_popover();
-    }
-
-    /// Sematkan / lepas sematan ekstensi ke toolbar atas & rel ikon kiri.
-    fn toggle_pin_extension(&mut self, id: &str) {
-        let Some(ext) = self.extensions.iter_mut().find(|e| e.id == id) else {
-            return;
-        };
-        ext.pinned = !ext.pinned;
-        if let Some(dir) = launara_data_dir() {
-            crate::extensions::save_registry(&dir, &self.extensions);
-        }
-        self.invalidate_chrome();
-        self.refresh_panel_ui();
-        self.refresh_ext_popover();
-    }
-    /// atau halaman opsi (tab penuh) milik ekstensi (`chrome-extension://<wv_id>/...`).
-    fn open_extension_page(&mut self, id: &str, options: bool) {
-        let Some(ext) = self.extensions.iter().find(|e| e.id == id).cloned() else {
-            return;
-        };
-        let url = if options {
-            ext.options_url()
-        } else {
-            ext.popup_url()
-        };
-        let Some(u) = url else {
-            self.toast(
-                self.tr(
-                    "Halaman ekstensi belum siap (buka tab web dulu)",
-                    "Extension page not ready yet (open a web tab first)",
-                )
-                .to_string(),
-            );
-            return;
-        };
-        if options {
-            self.new_tab(&u, Origin::Manual, 0);
-            return;
-        }
-        // Tutup popup ekstensi sebelumnya bila masih valid agar tidak menumpuk.
-        if let Some(old) = self.ext_popup_hwnd.take() {
-            unsafe {
-                if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(old)).as_bool() {
-                    let _ = DestroyWindow(old);
-                }
-            }
-        }
-        let Some(env) = self.ensure_env() else {
-            self.new_tab(&u, Origin::Manual, 0);
-            return;
-        };
-        let pw = self.scale(380);
-        let ph = self.scale(540);
-        let lay = ui::layout(self);
-        let mut pt = if lay.ext_button.right > lay.ext_button.left {
-            POINT {
-                x: (lay.ext_button.right - pw).max(lay.ext_button.left),
-                y: lay.ext_button.bottom + self.scale(6),
-            }
-        } else {
-            POINT {
-                x: self.client_w - pw - self.scale(16),
-                y: self.scale(44),
-            }
-        };
-        let mut wr = RECT::default();
-        unsafe {
-            let _ = ClientToScreen(self.hwnd, &mut pt);
-            let _ = GetWindowRect(self.hwnd, &mut wr);
-        }
-        let px =
-            pt.x.clamp(wr.left + 8, (wr.right - pw - 8).max(wr.left + 8));
-        let py = pt.y.clamp(wr.top + 8, (wr.bottom - ph - 8).max(wr.top + 8));
-        let title_w: Vec<u16> = ext.name.encode_utf16().chain(std::iter::once(0)).collect();
-        let prof = webview::profile_name_for_ruang(self.active_ruang, self.is_private);
-        unsafe {
-            let instance = GetModuleHandleW(None)
-                .map(|h| HINSTANCE(h.0))
-                .unwrap_or_default();
-            let style = windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPED
-                | windows::Win32::UI::WindowsAndMessaging::WS_CAPTION
-                | windows::Win32::UI::WindowsAndMessaging::WS_SYSMENU
-                | windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME
-                | WS_CLIPCHILDREN
-                | WS_VISIBLE;
-            let Ok(popup_hwnd) = CreateWindowExW(
-                windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW,
-                w!("LaunaraOAuthPopup"),
-                PCWSTR(title_w.as_ptr()),
-                style,
-                px,
-                py,
-                pw,
-                ph,
-                Some(self.hwnd),
-                None,
-                Some(instance),
-                None,
-            ) else {
-                self.new_tab(&u, Origin::Manual, 0);
-                return;
-            };
-            let dark: i32 = if self.theme_is_dark() { 1 } else { 0 };
-            let _ = DwmSetWindowAttribute(
-                popup_hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const i32 as *const core::ffi::c_void,
-                std::mem::size_of::<i32>() as u32,
-            );
-            let mut rc = RECT::default();
-            let _ = GetClientRect(popup_hwnd, &mut rc);
-            if let Ok(view) =
-                webview::attach_url_popup_window(&env, popup_hwnd, &u, Some(&prof), self.is_private)
-            {
-                view.set_bounds(rc);
-                let boxed = Box::into_raw(Box::new(view));
-                SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, boxed as isize);
-                self.ext_popup_hwnd = Some(popup_hwnd);
-            } else {
-                let _ = DestroyWindow(popup_hwnd);
-                self.new_tab(&u, Origin::Manual, 0);
-            }
-        }
-    }
-
-    /// Hapus ekstensi dari WebView2, registry, dan hapus folder terkelola (khusus CWS).
-    fn remove_extension(&mut self, id: &str) {
-        let Some(pos) = self.extensions.iter().position(|e| e.id == id) else {
-            return;
-        };
-        let rec = self.extensions.remove(pos);
-        if !rec.wv_id.is_empty() {
-            for t in &self.tabs {
-                if let Some(ref v) = t.view {
-                    v.remove_browser_extension(&rec.wv_id);
-                }
-            }
-        }
-        if let Some(dir) = launara_data_dir() {
-            crate::extensions::remove_extension_files(&dir, &rec);
-            crate::extensions::save_registry(&dir, &self.extensions);
-        }
-        let msg = format!(
-            "{}: {}",
-            self.tr("Ekstensi dihapus", "Extension removed"),
-            rec.name
-        );
-        self.ext_status = Some(msg.clone());
-        self.toast(msg);
-        self.invalidate_chrome();
-        self.refresh_panel_ui();
-        self.refresh_ext_popover();
-    }
-
-    /// Kirim pesan ke API BYOK di background thread menggunakan kunci dari Credential Manager.
     fn send_byok_chat(&mut self, prompt: String) {
         if prompt.trim().is_empty() || self.byok_busy {
             return;
@@ -2306,812 +1682,6 @@ return window.__lnrFindIdx+"/"+count;
         self.pantaus.iter().any(|p| p.changed)
     }
 
-    /// Baris panel sesuai tab panel aktif. Selama EDIT multiline
-    /// berjalan, baris panel menjadi tombol Simpan/Batal di atas
-    /// kotak isian.
-    pub fn panel_entries(&self) -> Vec<PanelEntry> {
-        if self.edit_mode.is_multi() {
-            return self.multi_edit_entries();
-        }
-        match self.panel_tab {
-            PanelTab::Ai => self.ai_entries(),
-            PanelTab::Prompt => self.prompt_entries(),
-            PanelTab::Jejak => self.jejak_entries(),
-            PanelTab::Kapsul => self.kapsul_entries(),
-            PanelTab::Klaim => self.klaim_entries(),
-            PanelTab::Pantau => self.pantau_entries(),
-            PanelTab::Izin => self.izin_entries(),
-            PanelTab::Hemat | PanelTab::Unduhan | PanelTab::Byok | PanelTab::Ekstensi => Vec::new(),
-        }
-    }
-
-    /// Baris di atas EDIT multiline: konteks + Simpan/Batal.
-    fn multi_edit_entries(&self) -> Vec<PanelEntry> {
-        let (judul, sub) = match self.edit_mode {
-            EditMode::PromptBody => {
-                if self.editing_prompt.is_some() {
-                    (
-                        self.tr("Sunting isi prompt", "Edit prompt body"),
-                        self.tr("simpan = versi baru", "saving creates a new version"),
-                    )
-                } else {
-                    (
-                        self.tr("Isi prompt baru", "New prompt body"),
-                        self.tr(
-                            "tulis atau tempel isi prompt, lalu simpan",
-                            "write or paste the prompt, then save",
-                        ),
-                    )
-                }
-            }
-            EditMode::AiResult => (
-                self.tr("Hasil AI untuk kapsul", "AI result for capsule"),
-                self.tr(
-                    "tempelanmu sendiri, bukan otomatis",
-                    "your own paste, not auto-captured",
-                ),
-            ),
-            _ => (
-                self.tr("Isi versi prompt", "Prompt version body"),
-                self.tr("hanya lihat", "view only"),
-            ),
-        };
-        let mut out = vec![PanelEntry::header(format!("{judul} — {sub}"))];
-        if self.edit_mode == EditMode::PromptVersionView {
-            let terkini = self
-                .viewing_version
-                .and_then(|(id, no)| {
-                    self.prompts
-                        .iter()
-                        .find(|pr| pr.id == id)
-                        .map(|pr| pr.current_no() == no)
-                })
-                .unwrap_or(false);
-            out.push(PanelEntry::row(
-                if terkini {
-                    self.tr("Ini versi terkini", "This is the current version")
-                        .to_string()
-                } else {
-                    self.tr(
-                        "Pulihkan versi ini sebagai versi baru",
-                        "Restore this version as a new version",
-                    )
-                    .to_string()
-                },
-                String::new(),
-                if terkini {
-                    PanelAction::None
-                } else {
-                    PanelAction::PulihkanVersi
-                },
-            ));
-            out.push(PanelEntry::row(
-                self.tr("Kembali", "Back").to_string(),
-                self.tr("Esc", "Esc").to_string(),
-                PanelAction::BatalEditMulti,
-            ));
-        } else {
-            out.push(PanelEntry::row(
-                self.tr("Simpan", "Save").to_string(),
-                self.tr("Ctrl+Enter", "Ctrl+Enter").to_string(),
-                PanelAction::SimpanEditMulti,
-            ));
-            out.push(PanelEntry::row(
-                self.tr("Batal", "Cancel").to_string(),
-                self.tr("Esc", "Esc").to_string(),
-                PanelAction::BatalEditMulti,
-            ));
-        }
-        out
-    }
-
-    /// Baris kontrol Panel AI di atas WebView layanan AI. WebView
-    /// sendiri mengisi sisa panel di bawah baris-baris ini
-    /// (ui::layout ai_rect).
-    fn ai_entries(&self) -> Vec<PanelEntry> {
-        let en = self.language.is_en();
-        let url = self
-            .ai_service
-            .resolve_url(&self.ai_custom_url)
-            .unwrap_or_else(|| {
-                self.tr("URL kustom belum diisi", "custom URL not set yet")
-                    .to_string()
-            });
-        vec![
-            PanelEntry::row(
-                self.tr("Kirim halaman ini ke AI", "Send this page to AI")
-                    .to_string(),
-                format!(
-                    "{} {} {}",
-                    self.tr("salin judul+URL+teks maks", "copies title+URL+text, max"),
-                    prompt::KONTEKS_MAKS,
-                    self.tr("karakter; tempel manual", "chars; paste manually")
-                ),
-                PanelAction::KirimKeAi,
-            ),
-            PanelEntry::row(
-                self.tr("Simpan hasil sebagai kapsul", "Save result as capsule")
-                    .to_string(),
-                self.tr(
-                    "tempel hasil AI + prompt + sumber",
-                    "paste AI result + prompt + source",
-                )
-                .to_string(),
-                PanelAction::SimpanHasilKapsul,
-            ),
-            PanelEntry::row(
-                format!(
-                    "{}: {}",
-                    self.tr("Layanan", "Service"),
-                    self.ai_service.name(en)
-                ),
-                format!(
-                    "{url} · {}",
-                    self.tr("klik untuk ganti layanan", "click to switch service")
-                ),
-                PanelAction::AiGantiLayanan,
-            ),
-            PanelEntry::row(
-                self.tr("URL kustom layanan AI", "Custom AI service URL")
-                    .to_string(),
-                if self.ai_custom_url.trim().is_empty() {
-                    self.tr(
-                        "klik untuk mengisi URL sendiri",
-                        "click to set your own URL",
-                    )
-                    .to_string()
-                } else {
-                    self.ai_custom_url.clone()
-                },
-                PanelAction::AiUrlKustom,
-            ),
-            PanelEntry::header(
-                self.tr(
-                    "Akunmu sendiri · sesi profil WebView2 sama",
-                    "Your account · shared WebView2 profile session",
-                )
-                .to_string(),
-            ),
-            PanelEntry::header(
-                self.tr(
-                    "BYOK menyusul · tutup panel = controller ditutup",
-                    "BYOK later · closing panel closes controller",
-                )
-                .to_string(),
-            ),
-        ]
-    }
-
-    /// Baris Kotak Prompt ruang aktif.
-    fn prompt_entries(&self) -> Vec<PanelEntry> {
-        let now = store::now_unix();
-        let mut out = vec![PanelEntry::row(
-            self.tr("Prompt baru", "New prompt").to_string(),
-            self.tr(
-                "klik, tulis judul, Enter, lalu isi prompt",
-                "click, write a title, Enter, then the prompt body",
-            )
-            .to_string(),
-            PanelAction::PromptBaru,
-        )];
-        let list: Vec<&Prompt> = self
-            .prompts
-            .iter()
-            .filter(|pr| pr.ruang == self.active_ruang)
-            .collect();
-        out.push(PanelEntry::header(format!(
-            "{} ({})",
-            self.tr("Kotak Prompt ruang ini", "Prompt box for this space"),
-            list.len()
-        )));
-        if list.is_empty() {
-            out.push(PanelEntry::row(
-                self.tr("Belum ada prompt", "No prompts yet").to_string(),
-                self.tr(
-                    "prompt tersimpan per ruang dengan riwayat versi",
-                    "prompts are saved per space with version history",
-                )
-                .to_string(),
-                PanelAction::None,
-            ));
-        }
-        for pr in list.iter().rev() {
-            let terpilih = self.selected_prompt == Some(pr.id);
-            let mut e = PanelEntry::row(
-                format!("{} · v{}", pr.title, pr.current_no()),
-                format!(
-                    "{} · {}",
-                    store::waktu_relatif(pr.current().map(|v| v.unix).unwrap_or(0), now),
-                    prompt::truncate_chars(pr.body(), 90)
-                ),
-                PanelAction::PilihPrompt(pr.id),
-            );
-            e.deletable = true;
-            if terpilih {
-                e.kind = PanelKind::Current;
-            }
-            out.push(e);
-        }
-        if let Some(sel) = self.selected_prompt {
-            if let Some(pr) = self
-                .prompts
-                .iter()
-                .find(|pr| pr.id == sel && pr.ruang == self.active_ruang)
-            {
-                out.push(PanelEntry::header(format!(
-                    "{}: {} (v{})",
-                    self.tr("Prompt terpilih", "Selected prompt"),
-                    pr.title,
-                    pr.current_no()
-                )));
-                out.push(PanelEntry::row(
-                    self.tr("Salin prompt ke clipboard", "Copy prompt to clipboard")
-                        .to_string(),
-                    self.tr("tempel di mana saja", "paste it anywhere")
-                        .to_string(),
-                    PanelAction::SalinPrompt,
-                ));
-                out.push(PanelEntry::row(
-                    self.tr(
-                        "Salin prompt + konteks halaman ini",
-                        "Copy prompt + this page context",
-                    )
-                    .to_string(),
-                    format!(
-                        "{} {} {}",
-                        self.tr("maks", "max"),
-                        prompt::KONTEKS_MAKS,
-                        self.tr(
-                            "karakter; buka panel AI, tempel manual",
-                            "chars; opens AI panel, paste manually"
-                        )
-                    ),
-                    PanelAction::SalinPromptKonteks,
-                ));
-                out.push(PanelEntry::row(
-                    self.tr("Sunting isi (versi baru)", "Edit body (new version)")
-                        .to_string(),
-                    self.tr(
-                        "versi lama tetap di riwayat",
-                        "old versions stay in history",
-                    )
-                    .to_string(),
-                    PanelAction::SuntingPrompt,
-                ));
-                out.push(PanelEntry::row(
-                    self.tr("Ganti judul", "Rename").to_string(),
-                    pr.title.clone(),
-                    PanelAction::JudulPrompt,
-                ));
-                out.push(PanelEntry::row(
-                    self.tr("Simpan hasil sebagai kapsul", "Save result as capsule")
-                        .to_string(),
-                    self.tr(
-                        "tempel hasil AI; prompt ini + sumber halaman aktif ikut",
-                        "paste the AI result; this prompt + active page source included",
-                    )
-                    .to_string(),
-                    PanelAction::SimpanHasilKapsul,
-                ));
-                out.push(PanelEntry::header(
-                    self.tr("Riwayat versi", "Version history").to_string(),
-                ));
-                for v in pr.versions.iter().rev() {
-                    let terkini = v.version == pr.current_no();
-                    let mut e = PanelEntry::row(
-                        format!(
-                            "v{} · {}{}",
-                            v.version,
-                            store::waktu_relatif(v.unix, now),
-                            if terkini {
-                                self.tr(" · terkini", " · current")
-                            } else {
-                                ""
-                            }
-                        ),
-                        prompt::truncate_chars(&v.body, 90),
-                        PanelAction::LihatVersi(pr.id, v.version),
-                    );
-                    if terkini {
-                        e.kind = PanelKind::Current;
-                    }
-                    out.push(e);
-                }
-            }
-        }
-        out
-    }
-
-    fn kapsul_entries(&self) -> Vec<PanelEntry> {
-        let en = self.language.is_en();
-        let now = store::now_unix();
-        let mut out = vec![PanelEntry::row(
-            self.tr("Buat kapsul dari teks terpilih", "Capsule selected text")
-                .to_string(),
-            self.tr(
-                "tanpa teks terpilih: kapsul halaman (judul + URL)",
-                "no selection: page capsule (title + URL)",
-            )
-            .to_string(),
-            PanelAction::BuatKapsul,
-        )];
-        let list: Vec<&Kapsul> = self
-            .kapsuls
-            .iter()
-            .filter(|k| k.ruang == self.active_ruang)
-            .collect();
-        out.push(PanelEntry::header(format!(
-            "{} ({})",
-            self.tr("Kapsul ruang ini", "Capsules in this space"),
-            list.len()
-        )));
-        if list.is_empty() {
-            out.push(PanelEntry::row(
-                self.tr("Belum ada kapsul", "No capsules yet").to_string(),
-                self.tr(
-                    "pilih teks di halaman, lalu buat kapsul",
-                    "select text on a page, then make a capsule",
-                )
-                .to_string(),
-                PanelAction::None,
-            ));
-        }
-        for k in list.iter().rev() {
-            let label = if k.ai {
-                format!(
-                    "[AI] {}",
-                    if k.prompt_title.trim().is_empty() {
-                        self.tr("Hasil AI", "AI result").to_string()
-                    } else {
-                        k.prompt_title.clone()
-                    }
-                )
-            } else if k.quote.trim().is_empty() {
-                format!(
-                    "{} ({})",
-                    k.title,
-                    self.tr("kapsul halaman", "page capsule")
-                )
-            } else {
-                k.quote.clone()
-            };
-            let sub = if k.ai {
-                format!(
-                    "{} · {} · {}",
-                    store::waktu_relatif(k.unix, now),
-                    prompt::truncate_chars(k.result.trim(), 90),
-                    if k.url.is_empty() {
-                        self.tr("tanpa sumber halaman", "no page source")
-                            .to_string()
-                    } else {
-                        k.url.clone()
-                    }
-                )
-            } else {
-                format!(
-                    "{} · {} · {}",
-                    store::waktu_relatif(k.unix, now),
-                    k.title,
-                    k.url
-                )
-            };
-            let mut e = PanelEntry::row(label, sub, PanelAction::BukaKapsul(k.id));
-            e.deletable = true;
-            out.push(e);
-        }
-        let _ = en;
-        out
-    }
-
-    fn klaim_entries(&self) -> Vec<PanelEntry> {
-        let en = self.language.is_en();
-        let mut out = vec![PanelEntry::row(
-            self.tr("Tulis klaim baru", "Write a new claim").to_string(),
-            self.tr(
-                "klik, tulis klaim, Enter untuk menyimpan",
-                "click, write the claim, Enter to save",
-            )
-            .to_string(),
-            PanelAction::KlaimBaru,
-        )];
-        let list: Vec<&Klaim> = self
-            .klaims
-            .iter()
-            .filter(|k| k.ruang == self.active_ruang)
-            .collect();
-        out.push(PanelEntry::header(format!(
-            "{} ({})",
-            self.tr("Buku Klaim ruang ini", "Claims in this space"),
-            list.len()
-        )));
-        if list.is_empty() {
-            out.push(PanelEntry::row(
-                self.tr("Belum ada klaim", "No claims yet").to_string(),
-                String::new(),
-                PanelAction::None,
-            ));
-        }
-        for k in &list {
-            let status = bukti::claim_status(k, &self.kapsuls);
-            let terpilih = self.selected_klaim == Some(k.id);
-            let mut e = PanelEntry::row(
-                k.text.clone(),
-                format!(
-                    "{} · {} {} {}",
-                    status.label(en),
-                    k.kapsul_ids.len(),
-                    self.tr("kapsul tertaut", "linked capsules"),
-                    if terpilih {
-                        self.tr("· terpilih", "· selected")
-                    } else {
-                        ""
-                    }
-                ),
-                PanelAction::PilihKlaim(k.id),
-            );
-            e.deletable = true;
-            if terpilih {
-                e.kind = PanelKind::Current;
-            }
-            out.push(e);
-        }
-        if let Some(sel) = self.selected_klaim {
-            if let Some(klaim) = self.klaims.iter().find(|k| k.id == sel) {
-                out.push(PanelEntry::header(
-                    self.tr(
-                        "Tautkan kapsul ke klaim terpilih",
-                        "Link capsules to selected claim",
-                    )
-                    .to_string(),
-                ));
-                let kaps: Vec<&Kapsul> = self
-                    .kapsuls
-                    .iter()
-                    .filter(|k| k.ruang == self.active_ruang)
-                    .collect();
-                if kaps.is_empty() {
-                    out.push(PanelEntry::row(
-                        self.tr("Belum ada kapsul di ruang ini", "No capsules in this space")
-                            .to_string(),
-                        String::new(),
-                        PanelAction::None,
-                    ));
-                }
-                for k in kaps.iter().rev() {
-                    let tertaut = klaim.kapsul_ids.contains(&k.id);
-                    let label = if k.ai {
-                        format!(
-                            "[AI] {}",
-                            if k.prompt_title.trim().is_empty() {
-                                k.title.clone()
-                            } else {
-                                k.prompt_title.clone()
-                            }
-                        )
-                    } else if k.quote.trim().is_empty() {
-                        k.title.clone()
-                    } else {
-                        k.quote.clone()
-                    };
-                    out.push(PanelEntry::row(
-                        format!("{} {}", if tertaut { "[x]" } else { "[ ]" }, label),
-                        k.url.clone(),
-                        PanelAction::TautKapsul(k.id),
-                    ));
-                }
-            }
-        }
-        out
-    }
-
-    fn pantau_entries(&self) -> Vec<PanelEntry> {
-        let now = store::now_unix();
-        let aktif_url = self
-            .tabs
-            .get(self.active)
-            .map(|t| t.url.clone())
-            .unwrap_or_default();
-        let sudah = self
-            .pantaus
-            .iter()
-            .any(|p| p.ruang == self.active_ruang && p.url == aktif_url);
-        let mut out = vec![
-            PanelEntry::row(
-                if sudah {
-                    self.tr("Berhenti memantau halaman ini", "Stop watching this page")
-                        .to_string()
-                } else {
-                    self.tr("Pantau halaman ini", "Watch this page").to_string()
-                },
-                aktif_url,
-                PanelAction::TogglePantau,
-            ),
-            PanelEntry::row(
-                self.tr("Cek semua pantauan sekarang", "Check all watches now")
-                    .to_string(),
-                self.tr(
-                    "dicek satu per satu di latar, tab tidak diganggu",
-                    "checked one by one in the background",
-                )
-                .to_string(),
-                PanelAction::CekPantau,
-            ),
-        ];
-        let list: Vec<&Pantau> = self
-            .pantaus
-            .iter()
-            .filter(|p| p.ruang == self.active_ruang)
-            .collect();
-        out.push(PanelEntry::header(format!(
-            "{} ({})",
-            self.tr("Pantauan ruang ini", "Watches in this space"),
-            list.len()
-        )));
-        if list.is_empty() {
-            out.push(PanelEntry::row(
-                self.tr("Belum ada pantauan", "No watches yet").to_string(),
-                self.tr(
-                    "pantau harga/stok/syarat, Launara memberi tahu bila berubah",
-                    "watch a price/stock/terms page for changes",
-                )
-                .to_string(),
-                PanelAction::None,
-            ));
-        }
-        for p in list.iter().rev() {
-            let sub = if p.changed {
-                format!(
-                    "{} {}: {} -> {}",
-                    self.tr("berubah", "changed"),
-                    store::waktu_relatif(p.changed_unix, now),
-                    p.prev_snippet,
-                    p.new_snippet
-                )
-            } else {
-                format!(
-                    "{} {} · {}",
-                    self.tr("terakhir dicek", "last checked"),
-                    store::waktu_relatif(p.last_check_unix, now),
-                    p.url
-                )
-            };
-            let mut e = PanelEntry::row(p.title.clone(), sub, PanelAction::BukaPantau(p.id));
-            e.dot = p.changed;
-            e.deletable = true;
-            out.push(e);
-        }
-        out
-    }
-
-    fn izin_entries(&self) -> Vec<PanelEntry> {
-        let en = self.language.is_en();
-        let mut out = Vec::new();
-        if let Some((_, _, domain, kind)) = &self.pending_permission {
-            out.push(PanelEntry::header(
-                self.tr("Permintaan izin menunggu", "Permission request waiting")
-                    .to_string(),
-            ));
-            out.push(PanelEntry::row(
-                format!("{} · {}", domain, bukti::permission_label(*kind, en)),
-                self.tr(
-                    "izin belum diberikan selama menunggu keputusanmu",
-                    "not granted while waiting for your decision",
-                )
-                .to_string(),
-                PanelAction::None,
-            ));
-            out.push(PanelEntry::row(
-                self.tr("Izinkan dan ingat", "Allow and remember")
-                    .to_string(),
-                domain.clone(),
-                PanelAction::IzinIzinkan,
-            ));
-            out.push(PanelEntry::row(
-                self.tr("Tolak dan ingat", "Deny and remember").to_string(),
-                domain.clone(),
-                PanelAction::IzinTolak,
-            ));
-        }
-        out.push(PanelEntry::header(format!(
-            "{} ({})",
-            self.tr("Keputusan izin tersimpan", "Saved permission decisions"),
-            self.izins.len()
-        )));
-        if self.izins.is_empty() {
-            out.push(PanelEntry::row(
-                self.tr("Belum ada izin tercatat", "No permissions recorded yet")
-                    .to_string(),
-                self.tr(
-                    "situs yang meminta kamera/mikrofon/lokasi akan muncul di sini",
-                    "sites asking for camera/mic/location will appear here",
-                )
-                .to_string(),
-                PanelAction::None,
-            ));
-        }
-        for (i, izin) in self.izins.iter().enumerate() {
-            let mut e = PanelEntry::row(
-                format!(
-                    "{} · {}",
-                    izin.domain,
-                    bukti::permission_label(izin.kind, en)
-                ),
-                format!(
-                    "{} · {}",
-                    if izin.allow {
-                        self.tr("Diizinkan", "Allowed")
-                    } else {
-                        self.tr("Ditolak", "Denied")
-                    },
-                    self.tr(
-                        "klik untuk membalik, x untuk mencabut",
-                        "click to flip, x to revoke"
-                    )
-                ),
-                PanelAction::IzinBalik(i),
-            );
-            e.deletable = true;
-            out.push(e);
-        }
-        out
-    }
-
-    /// Baris-baris panel Jejak untuk tab aktif: tujuan, asal,
-    /// silsilah (leluhur -> tab ini -> anak), lalu riwayat.
-    fn jejak_entries(&self) -> Vec<PanelEntry> {
-        let mut out = Vec::new();
-        let Some(tab) = self.tabs.get(self.active) else {
-            return out;
-        };
-        let now = store::now_unix();
-        out.push(PanelEntry {
-            label: "Tujuan".to_string(),
-            sub: if tab.purpose.is_empty() {
-                "klik untuk menulis tujuan tab ini".to_string()
-            } else {
-                tab.purpose.clone()
-            },
-            indent: 0,
-            kind: PanelKind::Row,
-            action: PanelAction::Purpose,
-            dot: false,
-            deletable: false,
-        });
-        let asal_sub = if tab.parent != 0 && !tab.parent_title.is_empty() {
-            format!("{} · {}", tab.parent_title, tab.parent_url)
-        } else {
-            format!("ruang {}", self.active_ruang_name())
-        };
-        out.push(PanelEntry {
-            label: format!(
-                "Asal: {} · {}",
-                tab.origin.label(),
-                store::waktu_relatif(tab.created_unix, now)
-            ),
-            sub: asal_sub,
-            indent: 0,
-            kind: PanelKind::Row,
-            action: PanelAction::None,
-            dot: false,
-            deletable: false,
-        });
-        let domain = settings::host_of(&tab.url);
-        let dilindungi = self.active_whitelisted();
-        out.push(PanelEntry {
-            label: if dilindungi {
-                "Jangan tidurkan situs ini: aktif".to_string()
-            } else {
-                "Jangan tidurkan situs ini".to_string()
-            },
-            sub: match &domain {
-                Some(d) => format!(
-                    "{d} · klik untuk {}",
-                    if dilindungi {
-                        "melepas"
-                    } else {
-                        "melindungi dari tidur otomatis"
-                    }
-                ),
-                None => "halaman ini tidak punya domain".to_string(),
-            },
-            indent: 0,
-            kind: PanelKind::Row,
-            action: PanelAction::ToggleAwake,
-            dot: false,
-            deletable: false,
-        });
-        out.push(PanelEntry {
-            label: "Silsilah".to_string(),
-            sub: String::new(),
-            indent: 0,
-            kind: PanelKind::Header,
-            action: PanelAction::None,
-            dot: false,
-            deletable: false,
-        });
-        // Leluhur dari akar ke induk langsung.
-        let chain = store::ancestor_chain(tab.id, |cur| {
-            self.record_snapshot(cur).map(|(_, _, _, parent)| parent)
-        });
-        let depth = chain.len() as i32;
-        for (d, id) in chain.iter().enumerate() {
-            let (title, url, _, _) = self.record_snapshot(*id).unwrap_or_default();
-            let action = match self.tabs.iter().position(|t| t.id == *id) {
-                Some(idx) => PanelAction::SwitchTab(idx),
-                None => PanelAction::OpenChild { url: url.clone() },
-            };
-            out.push(PanelEntry {
-                label: title,
-                sub: url,
-                indent: d as i32,
-                kind: PanelKind::Row,
-                action,
-                dot: false,
-                deletable: false,
-            });
-        }
-        out.push(PanelEntry {
-            label: format!("{} (tab ini)", tab.title),
-            sub: tab.url.clone(),
-            indent: depth,
-            kind: PanelKind::Current,
-            action: PanelAction::None,
-            dot: false,
-            deletable: false,
-        });
-        for (i, child) in self.tabs.iter().enumerate() {
-            if child.parent == tab.id {
-                out.push(PanelEntry {
-                    label: child.title.clone(),
-                    sub: child.url.clone(),
-                    indent: depth + 1,
-                    kind: PanelKind::Row,
-                    action: PanelAction::SwitchTab(i),
-                    dot: false,
-                    deletable: false,
-                });
-            }
-        }
-        out.push(PanelEntry {
-            label: "Riwayat tab ini".to_string(),
-            sub: String::new(),
-            indent: 0,
-            kind: PanelKind::Header,
-            action: PanelAction::None,
-            dot: false,
-            deletable: false,
-        });
-        if tab.history.is_empty() {
-            out.push(PanelEntry {
-                label: "Belum ada riwayat".to_string(),
-                sub: String::new(),
-                indent: 0,
-                kind: PanelKind::Row,
-                action: PanelAction::None,
-                dot: false,
-                deletable: false,
-            });
-        }
-        for h in tab.history.iter().rev().take(15) {
-            out.push(PanelEntry {
-                label: if h.title.is_empty() {
-                    h.url.clone()
-                } else {
-                    h.title.clone()
-                },
-                sub: format!("{} · {}", store::waktu_relatif(h.unix, now), h.url),
-                indent: 0,
-                kind: PanelKind::Row,
-                action: PanelAction::OpenChild { url: h.url.clone() },
-                dot: false,
-                deletable: false,
-            });
-        }
-        out
-    }
-
-    // --- Fase 2: Kapsul / Klaim / Pantau / Izin ---
-
     fn sync_permission_decisions(&self) {
         webview::set_permission_decisions(
             self.izins
@@ -3305,624 +1875,6 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
-    /// Tangani pesan aksi dari panel samping HTML/CSS modern.
-    fn on_panel_msg(&mut self, msg: &str) {
-        if let Some(rest) = msg.strip_prefix("tab:") {
-            match rest {
-                "kapsul" => self.show_panel(PanelTab::Kapsul),
-                "klaim" => self.show_panel(PanelTab::Klaim),
-                "ai" => self.show_panel(PanelTab::Ai),
-                "prompt" => self.show_panel(PanelTab::Prompt),
-                _ => {}
-            }
-            return;
-        }
-        if msg == "kapsul:capture" {
-            self.buat_kapsul();
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("kapsul:open:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            if let Some(k) = self.kapsuls.iter().find(|k| k.id == id) {
-                let (url, parent) = (k.url.clone(), k.tab_id);
-                if !url.is_empty() && url != "about:blank" {
-                    self.new_tab(&url, Origin::Kapsul, parent);
-                }
-            }
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("kapsul:copy:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            if let Some(k) = self.kapsuls.iter().find(|k| k.id == id) {
-                let text = if k.ai && !k.result.trim().is_empty() {
-                    k.result.clone()
-                } else if !k.quote.trim().is_empty() {
-                    format!("{}\n— {} ({})", k.quote, k.title, k.url)
-                } else {
-                    format!("{} — {}", k.title, k.url)
-                };
-                if self.clipboard_set(&text) {
-                    self.toast(self.tr("Kapsul disalin", "Capsule copied").to_string());
-                }
-            }
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("kapsul:del:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            self.kapsuls.retain(|k| k.id != id);
-            for kl in &mut self.klaims {
-                kl.kapsul_ids.retain(|&kid| kid != id);
-            }
-            self.dirty = true;
-            self.refresh_panel_ui();
-            return;
-        }
-        if let Some(text) = msg.strip_prefix("klaim:add:") {
-            let text = text.trim();
-            if !text.is_empty() {
-                let id = self.next_klaim_id;
-                self.next_klaim_id += 1;
-                self.klaims.push(Klaim {
-                    id,
-                    ruang: self.active_ruang,
-                    text: text.to_string(),
-                    kapsul_ids: Vec::new(),
-                });
-                self.dirty = true;
-                self.refresh_panel_ui();
-            }
-            return;
-        }
-        if let Some(rest) = msg.strip_prefix("klaim:link:") {
-            let mut parts = rest.split(':');
-            if let (Some(kl_id), Some(kp_id)) = (
-                parts.next().and_then(|s| s.parse::<usize>().ok()),
-                parts.next().and_then(|s| s.parse::<usize>().ok()),
-            ) {
-                if let Some(kl) = self.klaims.iter_mut().find(|k| k.id == kl_id) {
-                    if !kl.kapsul_ids.contains(&kp_id) {
-                        kl.kapsul_ids.push(kp_id);
-                        self.dirty = true;
-                    }
-                }
-                self.refresh_panel_ui();
-            }
-            return;
-        }
-        if let Some(rest) = msg.strip_prefix("klaim:unlink:") {
-            let mut parts = rest.split(':');
-            if let (Some(kl_id), Some(kp_id)) = (
-                parts.next().and_then(|s| s.parse::<usize>().ok()),
-                parts.next().and_then(|s| s.parse::<usize>().ok()),
-            ) {
-                if let Some(kl) = self.klaims.iter_mut().find(|k| k.id == kl_id) {
-                    kl.kapsul_ids.retain(|&id| id != kp_id);
-                    self.dirty = true;
-                }
-                self.refresh_panel_ui();
-            }
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("klaim:del:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            self.klaims.retain(|k| k.id != id);
-            self.dirty = true;
-            self.refresh_panel_ui();
-            return;
-        }
-        if let Some(text) = msg.strip_prefix("jejak:purpose:") {
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                tab.purpose = text.trim().to_string();
-                self.dirty = true;
-            }
-            self.invalidate_chrome();
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "jejak:awake" {
-            self.toggle_awake_current();
-            self.refresh_panel_ui();
-            return;
-        }
-        if let Some(idx) = msg
-            .strip_prefix("jejak:switch:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            self.switch_tab(idx);
-            self.refresh_panel_ui();
-            return;
-        }
-        if let Some(url) = msg.strip_prefix("jejak:nav:") {
-            let parent = self.tabs.get(self.active).map(|t| t.id).unwrap_or(0);
-            self.new_tab(url, Origin::Jejak, parent);
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "pantau:add" {
-            self.toggle_pantau_current();
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "pantau:check_all" {
-            self.queue_pantau_checks();
-            self.toast(
-                self.tr("Memeriksa pantauan...", "Checking watches...")
-                    .to_string(),
-            );
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("pantau:check:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            if !self.pantau_queue.contains(&id) {
-                self.pantau_queue.push(id);
-                self.pantau_next();
-            }
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("pantau:open:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            let target = self.pantaus.iter_mut().find(|p| p.id == id).map(|p| {
-                p.changed = false;
-                p.url.clone()
-            });
-            if let Some(url) = target {
-                self.dirty = true;
-                self.new_tab(&url, Origin::Pantau, 0);
-                self.refresh_panel_ui();
-            }
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("pantau:del:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            self.pantaus.retain(|p| p.id != id);
-            self.dirty = true;
-            self.refresh_panel_ui();
-            self.invalidate_chrome();
-            return;
-        }
-        if let Some(rest) = msg.strip_prefix("prompt:add:") {
-            if let Some((title, body)) = rest.split_once('\n') {
-                let (title, body) = (title.trim(), body.trim());
-                if !title.is_empty() && !body.is_empty() {
-                    let id = self.next_prompt_id;
-                    if let Some(pr) =
-                        prompt::new_prompt(id, self.active_ruang, title, body, store::now_unix())
-                    {
-                        self.next_prompt_id += 1;
-                        self.prompts.push(pr);
-                        self.dirty = true;
-                        self.refresh_panel_ui();
-                    }
-                }
-            }
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("prompt:copy:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            if let Some(pr) = self.prompts.iter().find(|p| p.id == id) {
-                let body = pr.body().to_string();
-                if self.clipboard_set(&body) {
-                    self.toast(self.tr("Prompt disalin", "Prompt copied").to_string());
-                }
-            }
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("prompt:use:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            if let Some(pr) = self.prompts.iter().find(|p| p.id == id) {
-                let body = pr.body().to_string();
-                self.mulai_kirim_ke_ai(body);
-            }
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("prompt:del:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            self.prompts.retain(|p| p.id != id);
-            self.dirty = true;
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg.starts_with("izin:allow:") {
-            self.resolve_pending_permission(true);
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg.starts_with("izin:deny:") {
-            self.resolve_pending_permission(false);
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "hemat:sleep_others" {
-            self.sleep_others();
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "hemat:toggle_adblock_site" {
-            self.toggle_adblock_allow_current();
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "jejak:clear_history" {
-            self.global_history.clear();
-            self.dirty = true;
-            self.refresh_panel_ui();
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("dl:pause:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            webview::pause_download(id);
-            if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
-                d.paused = true;
-            }
-            self.refresh_panel_ui();
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("dl:resume:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            webview::resume_download(id);
-            if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
-                d.paused = false;
-            }
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "dl:toggle_ask" {
-            self.download_ask_path = !self.download_ask_path;
-            webview::set_download_config(self.download_ask_path, self.download_dir.clone());
-            self.save_config();
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "dl:choose_dir" {
-            self.choose_download_dir();
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("dl:cancel:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            webview::cancel_download(id);
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("dl:open:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
-                Self::open_path_shell(&d.path, false);
-            }
-            return;
-        }
-        if let Some(id) = msg
-            .strip_prefix("dl:folder:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
-                Self::open_path_shell(&d.path, true);
-            }
-            return;
-        }
-        if msg == "dl:clear" {
-            self.downloads.retain(|d| d.state == 0);
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "catatan:export_md" {
-            self.export_notes_markdown();
-            return;
-        }
-        if let Some(code) = msg.strip_prefix("byok:prov:") {
-            self.byok_provider = crate::ai_byok::ByokProvider::from_code(code);
-            self.byok_model.clear();
-            self.refresh_panel_ui();
-            return;
-        }
-        if let Some(m) = msg.strip_prefix("byok:model:") {
-            self.byok_model = m.trim().to_string();
-            return;
-        }
-        if let Some(key) = msg.strip_prefix("byok:save_key:") {
-            match crate::ai_byok::save_api_key(key) {
-                Ok(()) => self.toast(
-                    self.tr(
-                        "Kunci API disimpan ke Windows Credential Manager",
-                        "API key saved to Windows Credential Manager",
-                    )
-                    .to_string(),
-                ),
-                Err(e) => self.toast(e),
-            }
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "byok:del_key" {
-            let _ = crate::ai_byok::delete_api_key();
-            self.toast(self.tr("Kunci API dihapus", "API key deleted").to_string());
-            self.refresh_panel_ui();
-            return;
-        }
-        if msg == "byok:clear" {
-            self.byok_messages.clear();
-            self.refresh_panel_ui();
-            return;
-        }
-        if let Some(prompt) = msg.strip_prefix("byok:send:") {
-            self.send_byok_chat(prompt.trim().to_string());
-            return;
-        }
-        if msg == "ext:open_cws" {
-            self.hide_extensions_popover();
-            self.new_tab("https://chromewebstore.google.com/", Origin::Manual, 0);
-            return;
-        }
-        if msg == "ext:manage" {
-            self.hide_extensions_popover();
-            self.show_panel(PanelTab::Ekstensi);
-            return;
-        }
-        if msg == "ext:close_popover" {
-            self.hide_extensions_popover();
-            return;
-        }
-        if let Some(id) = msg.strip_prefix("ext:pin:") {
-            self.toggle_pin_extension(id);
-            return;
-        }
-        if let Some(input) = msg.strip_prefix("ext:install_cws:") {
-            self.install_extension_cws(input.trim().to_string());
-            return;
-        }
-        if msg == "ext:load_unpacked" {
-            self.load_extension_unpacked();
-            return;
-        }
-        if let Some(id) = msg.strip_prefix("ext:toggle:") {
-            self.toggle_extension(id);
-            return;
-        }
-        if let Some(id) = msg.strip_prefix("ext:popup:") {
-            self.hide_extensions_popover();
-            self.open_extension_page(id, false);
-            return;
-        }
-        if let Some(id) = msg.strip_prefix("ext:options:") {
-            self.hide_extensions_popover();
-            self.open_extension_page(id, true);
-            return;
-        }
-        if let Some(id) = msg.strip_prefix("ext:remove:") {
-            self.remove_extension(id);
-            return;
-        }
-        // --- Menu Cepat (`...`) sinkron tema ---
-        if let Some(action) = msg.strip_prefix("qm:") {
-            self.hide_extensions_popover();
-            match action {
-                "burn" => self.new_burn_tab(),
-                "private" => self.launch_private_window(),
-                "reader" => {
-                    if let Some(v) = self.active_view() {
-                        v.run_script_fire_and_forget(webview::READER_MODE_JS);
-                    }
-                }
-                "pip" => {
-                    if let Some(v) = self.active_view() {
-                        v.run_script_fire_and_forget(webview::PIP_TOGGLE_JS);
-                    }
-                }
-                "fullscreen" => {
-                    let next = !self.zen_mode;
-                    self.set_zen_mode(next);
-                }
-                "print" => {
-                    if let Some(v) = self.active_view() {
-                        v.show_print_ui();
-                    }
-                }
-                "extensions" => {
-                    if self.panel_open && self.panel_tab == PanelTab::Ekstensi {
-                        self.panel_open = false;
-                        self.layout_children();
-                        self.invalidate();
-                    } else {
-                        self.show_panel(PanelTab::Ekstensi);
-                    }
-                }
-                "settings" => {
-                    self.settings_open = !self.settings_open;
-                    self.layout_children();
-                    self.invalidate();
-                }
-                rest if rest.starts_with("group:") => {
-                    if let Ok(ci) = rest[6..].parse::<u8>() {
-                        if let Some(t) = self.tabs.get_mut(self.active) {
-                            t.group_color = ci.min(5);
-                            self.dirty = true;
-                            self.invalidate_chrome();
-                        }
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-        // --- Menu Klik Kanan Tab sinkron tema ---
-        if let Some(action) = msg.strip_prefix("tm:") {
-            self.hide_extensions_popover();
-            if action == "burn" {
-                self.new_burn_tab();
-                return;
-            }
-            let parts: Vec<&str> = action.split(':').collect();
-            if parts.len() >= 2 {
-                if let Ok(idx) = parts[1].parse::<usize>() {
-                    match parts[0] {
-                        "pin" => self.toggle_pin_tab(idx),
-                        "dup" => self.duplicate_tab(idx),
-                        "mute" => self.toggle_mute_tab(idx),
-                        "sleep" => self.sleep_single_tab(idx),
-                        "close_others" => self.close_other_tabs(idx),
-                        "close" => self.close_tab(idx),
-                        "group" if parts.len() >= 3 => {
-                            if let Ok(ci) = parts[2].parse::<u8>() {
-                                if let Some(t) = self.tabs.get_mut(idx) {
-                                    t.group_color = ci.min(5);
-                                    self.dirty = true;
-                                    self.invalidate_chrome();
-                                }
-                            }
-                        }
-                        "move" if parts.len() >= 3 => {
-                            if let Ok(rid) = parts[2].parse::<usize>() {
-                                self.move_tab_to_ruang(idx, rid);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            return;
-        }
-        if let Some(prompt) = msg.strip_prefix("byok:send_page:") {
-            let p = prompt.trim().to_string();
-            let ask = if p.is_empty() {
-                self.tr("Ringkas halaman ini.", "Summarize this page.")
-                    .to_string()
-            } else {
-                p
-            };
-            self.pending_byok_prompt = Some(ask);
-            if let Some(tab) = self.tabs.get(self.active) {
-                if let Some(view) = &tab.view {
-                    view.execute_script(
-                        self.hwnd,
-                        tab.id,
-                        webview::SCRIPT_AI_KONTEKS,
-                        "(document.body ? document.body.innerText : '').slice(0, 12000)",
-                    );
-                    return;
-                }
-            }
-            if let Some(p) = self.pending_byok_prompt.take() {
-                self.send_byok_chat(p);
-            }
-            return;
-        }
-        if msg == "hemat:discard_sleeping" {
-            let mut count = 0usize;
-            for i in 0..self.tabs.len() {
-                if i == self.active {
-                    continue;
-                }
-                if self.tabs[i].state == TabState::Sleeping
-                    && !settings::is_whitelisted(&self.awake, &self.tabs[i].url)
-                {
-                    if let Some(view) = self.tabs[i].view.take() {
-                        view.close();
-                    }
-                    self.tabs[i].state = TabState::Discarded;
-                    count += 1;
-                }
-            }
-            if count > 0 {
-                self.toast(format!(
-                    "{count} {}",
-                    self.tr("tab tidur di-discard", "sleeping tabs discarded")
-                ));
-            } else {
-                self.toast(
-                    self.tr(
-                        "Tidak ada tab tidur untuk di-discard",
-                        "No sleeping tabs to discard",
-                    )
-                    .to_string(),
-                );
-            }
-            self.invalidate_chrome();
-            self.refresh_panel_ui();
-            return;
-        }
-        if let Some(idx) = msg
-            .strip_prefix("hemat:discard_tab:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            if idx < self.tabs.len()
-                && idx != self.active
-                && !settings::is_whitelisted(&self.awake, &self.tabs[idx].url)
-            {
-                if let Some(view) = self.tabs[idx].view.take() {
-                    view.close();
-                }
-                self.tabs[idx].state = TabState::Discarded;
-                self.invalidate_chrome();
-                self.refresh_panel_ui();
-            }
-            return;
-        }
-        if let Some(idx) = msg
-            .strip_prefix("hemat:switch:")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            if let Some(tab) = self.tabs.get(idx) {
-                let ruang = tab.ruang;
-                if ruang != self.active_ruang {
-                    self.switch_ruang(ruang);
-                }
-                self.switch_tab(idx);
-                self.refresh_panel_ui();
-            }
-            return;
-        }
-        if msg == "hemat:open_settings" {
-            self.hide_panel();
-            self.settings_open = true;
-            self.settings_tab = 2;
-            self.settings_scroll = 0;
-            self.layout_children();
-            self.invalidate();
-            return;
-        }
-        if let Some(rest) = msg.strip_prefix("izin:revoke:") {
-            if let Some((dom, kind_s)) = rest.rsplit_once(':') {
-                if let Ok(kind) = kind_s.parse::<i32>() {
-                    self.izins.retain(|x| !(x.domain == dom && x.kind == kind));
-                    self.sync_permission_decisions();
-                    self.dirty = true;
-                    self.refresh_panel_ui();
-                }
-            }
-        }
-    }
-
-    /// Buat controller Panel AI bila belum ada dan layanan punya
-    /// URL yang bisa dibuka. Sesi login berbagi profil WebView2
-    /// yang sama dengan tab biasa (satu environment), dinyatakan
-    /// di panel/README. URL kustom belum diisi: tidak membuka
-    /// apa pun, baris kontrol menyatakan itu.
     fn ensure_ai_view(&mut self) {
         if self.ai_view.is_some() || self.creating {
             return;
@@ -4830,10 +2782,32 @@ return window.__lnrFindIdx+"/"+count;
             right: cw,
             bottom: ch,
         };
-        for (i, tab) in self.tabs.iter().enumerate() {
-            if let Some(view) = &tab.view {
-                view.set_bounds(local_bounds);
-                view.set_visible(i == self.active && show_web);
+        let split_idx = self.split_index();
+        if let Some(sidx) = split_idx {
+            let div_w = s(6).max(4);
+            let (left_r, _div_r, right_r) = compute_split_rects(cw, ch, self.split_ratio, div_w);
+            for (i, tab) in self.tabs.iter().enumerate() {
+                if let Some(view) = &tab.view {
+                    if i == self.active {
+                        view.set_bounds(left_r);
+                        view.set_visible(show_web);
+                    } else if i == sidx {
+                        view.set_bounds(right_r);
+                        view.set_visible(show_web);
+                    } else {
+                        view.set_visible(false);
+                    }
+                }
+            }
+            unsafe {
+                let _ = InvalidateRect(Some(self.content_host), None, false);
+            }
+        } else {
+            for (i, tab) in self.tabs.iter().enumerate() {
+                if let Some(view) = &tab.view {
+                    view.set_bounds(local_bounds);
+                    view.set_visible(i == self.active && show_web);
+                }
             }
         }
         // Panel AI: controller tersendiri di area panel di bawah
@@ -5394,13 +3368,13 @@ return window.__lnrFindIdx+"/"+count;
         let pop_w = self.scale(236);
         let pop_h = self
             .scale(
-                308 + if extra_ruangs > 0 {
+                340 + if extra_ruangs > 0 {
                     11 + extra_ruangs * 32
                 } else {
                     0
                 },
             )
-            .min(self.scale(480));
+            .min(self.scale(500));
         let mut pt = POINT {
             x: client_x,
             y: client_y,
@@ -5418,7 +3392,7 @@ return window.__lnrFindIdx+"/"+count;
         let lay = ui::layout(self);
         let anchor = lay.ruang_button;
         let pop_w = self.scale(244);
-        let pop_h = self.scale(356);
+        let pop_h = self.scale(424);
         let mut pt = POINT {
             x: anchor.left,
             y: anchor.bottom + self.scale(4),
@@ -5646,6 +3620,9 @@ return window.__lnrFindIdx+"/"+count;
                 self.active_ruang = self.tabs[index].ruang;
                 self.dirty = true;
             }
+            if self.split_index() == Some(index) {
+                self.split_tab_id = Some(self.tabs[prev_idx].id);
+            }
             self.active = index;
             self.reset_tab_zoom_to_default(index);
             let (ruang, id) = (self.tabs[index].ruang, self.tabs[index].id);
@@ -5819,7 +3796,7 @@ return window.__lnrFindIdx+"/"+count;
     /// EVENT_SLEEP_FAIL, mis. audio berjalan) tab jatuh ke level
     /// memori LOW, bukan dipaksa beku.
     fn sleep_tab(&mut self, index: usize) {
-        if index == self.active || index >= self.tabs.len() {
+        if index == self.active || self.split_index() == Some(index) || index >= self.tabs.len() {
             return;
         }
         if settings::is_whitelisted(&self.awake, &self.tabs[index].url) {
@@ -5850,8 +3827,10 @@ return window.__lnrFindIdx+"/"+count;
     fn sleep_others(&mut self) {
         let before = hemat::measure::total_working_set();
         let mut slept = 0;
+        let split_idx = self.split_index();
         for i in self.visible_tabs() {
             if i != self.active
+                && split_idx != Some(i)
                 && self.tabs[i].state == TabState::Awake
                 && !settings::is_whitelisted(&self.awake, &self.tabs[i].url)
             {
@@ -5881,12 +3860,14 @@ return window.__lnrFindIdx+"/"+count;
             }
             // Batas RAM otomatis: tidurkan 1 tab bangun terlama saat RAM melewati ambang.
             if hemat::exceeds_mem_limit(self.hemat_enabled, self.mem_limit_mb, total) {
+                let split_idx = self.split_index();
                 let oldest = self
                     .tabs
                     .iter()
                     .enumerate()
                     .filter(|&(i, t)| {
                         i != self.active
+                            && split_idx != Some(i)
                             && t.state == TabState::Awake
                             && !settings::is_whitelisted(&self.awake, &t.url)
                     })
@@ -5964,6 +3945,78 @@ return window.__lnrFindIdx+"/"+count;
 
     /// Setelah tab aktif berubah: bangunkan bila tidur, tampilkan
     /// view-nya, samakan address bar.
+    /// Indeks tab kanan Split View bila aktif di Ruang saat ini.
+    pub fn split_index(&self) -> Option<usize> {
+        let sid = self.split_tab_id?;
+        let idx = self.tabs.iter().position(|t| t.id == sid)?;
+        if idx != self.active && self.tabs[idx].ruang == self.active_ruang {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+
+    /// Buka atau tutup Split View (2 tab berdampingan kiri-kanan).
+    pub fn toggle_split_view(&mut self) {
+        if self.split_index().is_some() {
+            self.close_split_view();
+            return;
+        }
+        let vis = self.visible_tabs();
+        let candidate = vis
+            .iter()
+            .copied()
+            .find(|&i| i > self.active)
+            .or_else(|| vis.iter().copied().find(|&i| i != self.active));
+        let target = match candidate {
+            Some(i) => i,
+            None => {
+                // Hanya ada 1 tab: buat tab baru untuk panel kanan, pertahankan tab aktif di kiri.
+                let old_active = self.active;
+                let home = self.home_url();
+                self.new_tab(&home, Origin::Manual, 0);
+                let new_idx = self.active;
+                self.active = old_active;
+                new_idx
+            }
+        };
+        self.open_tab_in_split(target);
+    }
+
+    /// Pasangkan tab `index` sebagai panel kanan Split View.
+    pub fn open_tab_in_split(&mut self, index: usize) {
+        if index >= self.tabs.len() || index == self.active {
+            return;
+        }
+        if self.tabs[index].ruang != self.active_ruang {
+            self.switch_ruang(self.tabs[index].ruang);
+        }
+        self.wake_tab(index);
+        self.split_tab_id = Some(self.tabs[index].id);
+        self.layout_children();
+        self.invalidate();
+    }
+
+    /// Tukar posisi panel kiri & kanan Split View.
+    pub fn swap_split_panes(&mut self) {
+        if let Some(sidx) = self.split_index() {
+            let old_active_id = self.tabs[self.active].id;
+            self.active = sidx;
+            self.split_tab_id = Some(old_active_id);
+            self.sync_active();
+        }
+    }
+
+    /// Tutup Split View dan kembalikan tampilan tab tunggal penuh.
+    pub fn close_split_view(&mut self) {
+        if self.split_tab_id.is_some() {
+            self.split_tab_id = None;
+            self.split_dragging = false;
+            self.layout_children();
+            self.invalidate();
+        }
+    }
+
     fn sync_active(&mut self) {
         self.wake_tab(self.active);
         let url = self
@@ -6142,6 +4195,7 @@ return window.__lnrFindIdx+"/"+count;
             doh_enabled: self.doh_enabled,
             password_autosave: self.password_autosave,
             clear_on_exit: self.clear_on_exit,
+            auto_update_check: self.auto_update_check,
             block_autoplay: self.block_autoplay,
             language: self.language,
             ai_service: self.ai_service,
@@ -6819,6 +4873,11 @@ return window.__lnrFindIdx+"/"+count;
             Hit::ExportMarkdown => self.export_notes_markdown(),
             Hit::OpenPrivateWindow => self.launch_private_window(),
             Hit::CheckUpdates => self.trigger_update_check(),
+            Hit::AutoUpdateCheck => {
+                self.auto_update_check = !self.auto_update_check;
+                self.save_config();
+                self.invalidate();
+            }
             Hit::AiServiceChoice(i) => {
                 let service = AiService::ALL[i.min(AiService::ALL.len() - 1)];
                 self.set_ai_service(service);
@@ -7866,7 +5925,7 @@ unsafe fn apply_acrylic_blur(hwnd: HWND, abgr: u32) {
 }
 
 /// Wndproc kontainer WebView2 (`content_host`): meneruskan pesan event WebView2
-/// ke jendela utama agar sudut kiri atas konten dapat dibulatkan dengan `SetWindowRgn`.
+/// ke jendela utama serta menggambar & menyeret pembatas vertikal Split View.
 extern "system" fn content_host_proc(
     hwnd: HWND,
     msg: u32,
@@ -7883,11 +5942,139 @@ extern "system" fn content_host_proc(
             }
             return LRESULT(0);
         }
-        if msg == WM_ERASEBKGND {
-            return LRESULT(1);
+        let parent_app = GetParent(hwnd).ok().and_then(|p| app_from_hwnd(p));
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                if let Some(app_ptr) = parent_app {
+                    let app = &*app_ptr;
+                    if app.split_index().is_some() {
+                        let mut cr = RECT::default();
+                        let _ = GetClientRect(hwnd, &mut cr);
+                        let div_w = app.scale(6).max(4);
+                        let (_, div_r, _) =
+                            compute_split_rects(cr.right, cr.bottom, app.split_ratio, div_w);
+                        let c = theme::colors(app.theme);
+                        let bg_br = CreateSolidBrush(colorref(c.bar));
+                        let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &div_r, bg_br);
+                        let _ = DeleteObject(bg_br.into());
+                        let grip_col = if app.split_dragging {
+                            c.accent
+                        } else {
+                            c.hover
+                        };
+                        let mid = (div_r.left + div_r.right) / 2;
+                        let grip_h = app.scale(48).min((cr.bottom / 3).max(20));
+                        let grip_r = RECT {
+                            left: mid - 1,
+                            top: (cr.bottom - grip_h) / 2,
+                            right: mid + 1,
+                            bottom: (cr.bottom + grip_h) / 2,
+                        };
+                        let grip_br = CreateSolidBrush(colorref(grip_col));
+                        let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &grip_r, grip_br);
+                        let _ = DeleteObject(grip_br.into());
+                    }
+                }
+                let _ = EndPaint(hwnd, &ps);
+                return LRESULT(0);
+            }
+            WM_SETCURSOR => {
+                if let Some(app_ptr) = parent_app {
+                    if (*app_ptr).split_index().is_some() {
+                        if let Ok(cur) =
+                            LoadCursorW(None, windows::Win32::UI::WindowsAndMessaging::IDC_SIZEWE)
+                        {
+                            SetCursor(Some(cur));
+                            return LRESULT(1);
+                        }
+                    }
+                }
+            }
+            WM_LBUTTONDOWN => {
+                if let Some(app_ptr) = parent_app {
+                    let app = &mut *app_ptr;
+                    if app.split_index().is_some() {
+                        app.split_dragging = true;
+                        let _ = SetCapture(hwnd);
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                        return LRESULT(0);
+                    }
+                }
+            }
+            WM_MOUSEMOVE => {
+                if let Some(app_ptr) = parent_app {
+                    let app = &mut *app_ptr;
+                    if app.split_dragging && app.split_index().is_some() {
+                        let x = (lparam.0 & 0xffff) as i16 as i32;
+                        let mut cr = RECT::default();
+                        let _ = GetClientRect(hwnd, &mut cr);
+                        if cr.right > 0 {
+                            app.split_ratio = (x as f32 / cr.right as f32).clamp(0.25, 0.75);
+                            app.layout_children();
+                        }
+                        return LRESULT(0);
+                    }
+                }
+            }
+            WM_LBUTTONUP => {
+                if let Some(app_ptr) = parent_app {
+                    let app = &mut *app_ptr;
+                    if app.split_dragging {
+                        app.split_dragging = false;
+                        let _ = ReleaseCapture();
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                        return LRESULT(0);
+                    }
+                }
+            }
+            0x0203 => {
+                // WM_LBUTTONDBLCLK: reset rasio Split View ke 50/50.
+                if let Some(app_ptr) = parent_app {
+                    let app = &mut *app_ptr;
+                    if app.split_index().is_some() {
+                        app.split_ratio = 0.5;
+                        app.layout_children();
+                        return LRESULT(0);
+                    }
+                }
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            _ => {}
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
+}
+
+/// Hitung tiga persegi panjang Split View `(kiri, pembatas, kanan)` dalam koordinat lokal `content_host`.
+pub fn compute_split_rects(cw: i32, ch: i32, ratio: f32, div_w: i32) -> (RECT, RECT, RECT) {
+    let cw = cw.max(1);
+    let ch = ch.max(1);
+    let div_w = div_w.clamp(2, (cw / 4).max(2));
+    let avail = (cw - div_w).max(2);
+    let min_pane = (avail / 4).min(180);
+    let left_w = ((avail as f32) * ratio.clamp(0.25, 0.75)).round() as i32;
+    let left_w = left_w.clamp(min_pane, (avail - min_pane).max(min_pane));
+    let left_r = RECT {
+        left: 0,
+        top: 0,
+        right: left_w,
+        bottom: ch,
+    };
+    let div_r = RECT {
+        left: left_w,
+        top: 0,
+        right: left_w + div_w,
+        bottom: ch,
+    };
+    let right_r = RECT {
+        left: left_w + div_w,
+        top: 0,
+        right: cw,
+        bottom: ch,
+    };
+    (left_r, div_r, right_r)
 }
 
 /// Wndproc jendela popover Ekstensi modern (borderless, sinkron tema,
@@ -8748,31 +6935,49 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_UPDATE_DONE => {
                 app.update_checking = false;
+                let silent = wparam.0 == 1;
                 let res = UPDATE_RESULT.lock().ok().and_then(|mut s| s.take());
                 if let Some(outcome) = res {
                     match outcome {
                         crate::updater::UpdateOutcome::UpToDate(v) => {
-                            let msg =
-                                format!("{} ({v})", app.tr("Sudah versi terbaru", "Up to date"));
-                            app.update_note = Some(msg.clone());
-                            app.toast(msg);
+                            if !silent {
+                                let msg = format!(
+                                    "{} ({v})",
+                                    app.tr("Sudah versi terbaru", "Up to date")
+                                );
+                                app.update_note = Some(msg.clone());
+                                app.toast(msg);
+                            }
                         }
                         crate::updater::UpdateOutcome::Available {
                             tag,
                             setup_url,
                             sha256_url,
                         } => {
-                            let msg = format!(
-                                "{} {tag}",
-                                app.tr("Pembaruan tersedia:", "Update available:")
-                            );
+                            let msg = if silent {
+                                format!(
+                                    "{} {tag} — {}",
+                                    app.tr("Pembaruan tersedia:", "Update available:"),
+                                    app.tr(
+                                        "buka Pengaturan → Data & Tentang",
+                                        "open Settings → Data & About"
+                                    )
+                                )
+                            } else {
+                                format!(
+                                    "{} {tag}",
+                                    app.tr("Pembaruan tersedia:", "Update available:")
+                                )
+                            };
                             app.update_available = Some((tag, setup_url, sha256_url));
                             app.update_note = Some(msg.clone());
                             app.toast(msg);
                         }
                         crate::updater::UpdateOutcome::Error(e) => {
-                            app.update_note = Some(e.clone());
-                            app.toast(e);
+                            if !silent {
+                                app.update_note = Some(e.clone());
+                                app.toast(e);
+                            }
                         }
                     }
                 }
@@ -8817,6 +7022,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         }
                     }
                     app.ram_bytes = app.measure_ram();
+                    if app.auto_update_check && !app.is_private {
+                        app.trigger_update_check_silent();
+                    }
                     app.invalidate();
                 }
                 LRESULT(0)
@@ -9400,11 +7608,15 @@ pub fn run() -> Result<(), String> {
             doh_enabled: cfg.doh_enabled,
             password_autosave: cfg.password_autosave,
             clear_on_exit: cfg.clear_on_exit,
+            auto_update_check: cfg.auto_update_check,
             block_autoplay: cfg.block_autoplay,
             language: cfg.language,
             settings_open: false,
             sidebar_open: true,
             zen_mode: false,
+            split_tab_id: None,
+            split_ratio: 0.5,
+            split_dragging: false,
             zen_peek: false,
             zen_edge_ticks: 0,
             zen_leave_ticks: 0,
@@ -9551,466 +7763,6 @@ pub fn run() -> Result<(), String> {
     }
 }
 
-/// Ctrl+T/W/L/R, Alt+panah, dan fokus keyboard chrome
-/// (F6/Tab berputar, Enter/Space mengaktifkan, Esc menutup
-/// permukaan). Mengembalikan true bila ditangani.
-fn handle_shortcut(app: &mut App, vk: usize) -> bool {
-    unsafe {
-        let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-        let shift = GetKeyState(0x10) < 0; // VK_SHIFT
-        let alt = GetKeyState(VK_LMENU.0 as i32) < 0;
-        let focus = GetFocus();
-        // Esc menutup fullscreen browser / Pengaturan / fokus chrome.
-        if vk == VK_ESCAPE.0 as usize && app.browser_fullscreen {
-            app.browser_fullscreen = false;
-            app.apply_fullscreen_window();
-            return true;
-        }
-        if vk == VK_ESCAPE.0 as usize && focus == app.hwnd {
-            if app.settings_open {
-                app.settings_open = false;
-                app.layout_children();
-                app.invalidate();
-                return true;
-            }
-            if app.focus_hit != Hit::None {
-                app.focus_hit = Hit::None;
-                app.invalidate();
-                return true;
-            }
-            return false;
-        }
-        // F6 (0x75) atau Tab dari chrome/address: putar fokus.
-        if !ctrl
-            && !alt
-            && ((vk == 0x75 && focus != app.edit_multi && focus != app.popup)
-                || (vk == 0x09 && (focus == app.hwnd || focus == app.edit)))
-        {
-            let order = ui::focus_order(app);
-            if order.is_empty() {
-                return false;
-            }
-            let pos = order.iter().position(|h| *h == app.focus_hit);
-            let next = match pos {
-                Some(i) if shift => (i + order.len() - 1) % order.len(),
-                Some(i) => (i + 1) % order.len(),
-                None if shift => order.len() - 1,
-                None => 0,
-            };
-            app.focus_hit = order[next];
-            let _ = SetFocus(Some(app.hwnd));
-            app.invalidate();
-            return true;
-        }
-        // Enter/Space mengaktifkan elemen fokus chrome.
-        if (vk == VK_RETURN.0 as usize || vk == 0x20)
-            && focus == app.hwnd
-            && app.focus_hit != Hit::None
-        {
-            let hit = app.focus_hit;
-            app.on_click(hit);
-            app.invalidate();
-            return true;
-        }
-        dispatch_browser_shortcut(app, ctrl, shift, alt, vk as u16)
-    }
-}
-
-/// Tangani pintasan keyboard tingkat browser yang diteruskan dari dalam WebView2.
-fn handle_accelerator(app: &mut App, vk: usize, mods: isize) {
-    let ctrl = (mods & webview::ACCEL_CTRL) != 0;
-    let shift = (mods & webview::ACCEL_SHIFT) != 0;
-    let alt = (mods & webview::ACCEL_ALT) != 0;
-    if !ctrl && !alt && vk as u16 == 0x75 {
-        // F6 dari dalam halaman web: pindahkan fokus ke address bar chrome.
-        unsafe {
-            let _ = SetFocus(Some(app.edit));
-            SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-        }
-        return;
-    }
-    let _ = dispatch_browser_shortcut(app, ctrl, shift, alt, vk as u16);
-}
-
-fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
-    unsafe {
-        match (ctrl, alt, vk) {
-            (false, false, 0x74) => {
-                // F5: muat ulang tab aktif.
-                if let Some(v) = app.active_view() {
-                    v.reload();
-                }
-                true
-            }
-            (false, false, 0x7A) => {
-                // F11: toggle fullscreen browser.
-                app.browser_fullscreen = !app.browser_fullscreen;
-                app.apply_fullscreen_window();
-                true
-            }
-            (true, false, 0x09) => {
-                // Ctrl+Tab / Ctrl+Shift+Tab: putar tab di Ruang aktif.
-                let vis = app.visible_tabs();
-                if vis.len() > 1 {
-                    let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
-                    let next = if shift {
-                        (pos + vis.len() - 1) % vis.len()
-                    } else {
-                        (pos + 1) % vis.len()
-                    };
-                    app.switch_tab(vis[next]);
-                }
-                true
-            }
-            (true, false, 0x21) => {
-                // Ctrl+PgUp: tab sebelumnya.
-                let vis = app.visible_tabs();
-                if vis.len() > 1 {
-                    let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
-                    let next = (pos + vis.len() - 1) % vis.len();
-                    app.switch_tab(vis[next]);
-                }
-                true
-            }
-            (true, false, 0x22) => {
-                // Ctrl+PgDn: tab berikutnya.
-                let vis = app.visible_tabs();
-                if vis.len() > 1 {
-                    let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
-                    let next = (pos + 1) % vis.len();
-                    app.switch_tab(vis[next]);
-                }
-                true
-            }
-            (true, false, 0x31..=0x39) => {
-                // Ctrl+1..8 lompat ke tab ke-N; Ctrl+9 lompat ke tab terakhir.
-                let vis = app.visible_tabs();
-                if !vis.is_empty() {
-                    let idx = if vk == 0x39 {
-                        vis.len() - 1
-                    } else {
-                        ((vk - 0x31) as usize).min(vis.len() - 1)
-                    };
-                    app.switch_tab(vis[idx]);
-                }
-                true
-            }
-            (true, false, 0x50) => {
-                // Ctrl+P: dialog cetak bawaan browser.
-                if let Some(v) = app.active_view() {
-                    v.show_print_ui();
-                }
-                true
-            }
-            (true, false, 0x4B) if !shift => {
-                // Ctrl+K: fokus address bar.
-                if app.zen_mode {
-                    app.set_zen_mode(false);
-                }
-                let _ = SetFocus(Some(app.edit));
-                SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                true
-            }
-            (false, true, 0x44) => {
-                // Alt+D: fokus address bar.
-                if app.zen_mode {
-                    app.set_zen_mode(false);
-                }
-                let _ = SetFocus(Some(app.edit));
-                SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                true
-            }
-            (false, true, 0x52) => {
-                // Alt+R: toggle Reader Mode (bebas distraksi).
-                if let Some(v) = app.active_view() {
-                    v.run_script_fire_and_forget(webview::READER_MODE_JS);
-                }
-                true
-            }
-            (false, true, 0x50) => {
-                // Alt+P: toggle Picture-in-Picture video.
-                if let Some(v) = app.active_view() {
-                    v.run_script_fire_and_forget(webview::PIP_TOGGLE_JS);
-                }
-                true
-            }
-            (true, false, 0x47) if shift => {
-                // Ctrl+Shift+G: putar warna Tab Group (0..=5).
-                if let Some(t) = app.tabs.get_mut(app.active) {
-                    t.group_color = (t.group_color + 1) % 6;
-                    app.dirty = true;
-                    app.invalidate_chrome();
-                }
-                true
-            }
-            (true, false, 0x55) if shift => {
-                // Ctrl+Shift+U: buka Burn Tab sementara.
-                app.new_burn_tab();
-                true
-            }
-            (true, false, 0x45) if shift => {
-                // Ctrl+Shift+E: buka/tutup panel Ekstensi.
-                if app.panel_open && app.panel_tab == PanelTab::Ekstensi {
-                    app.panel_open = false;
-                    app.layout_children();
-                    app.invalidate();
-                } else {
-                    app.show_panel(PanelTab::Ekstensi);
-                }
-                true
-            }
-            (true, _, 0x54) if shift => {
-                // Ctrl+Shift+T: buka kembali tab tertutup terakhir.
-                app.reopen_closed_tab();
-                true
-            }
-            (true, _, 0x54) => {
-                // Ctrl+T
-                app.refresh_edit_font();
-                let home = app.home_url();
-                app.new_tab(&home, Origin::Manual, 0);
-                true
-            }
-            (true, _, 0xBB | 0x6B) => {
-                // Ctrl++ / Ctrl+Numpad+
-                app.adjust_zoom(1);
-                true
-            }
-            (true, _, 0xBD | 0x6D) => {
-                // Ctrl+- / Ctrl+Numpad-
-                app.adjust_zoom(-1);
-                true
-            }
-            (true, _, 0x30 | 0x60) => {
-                // Ctrl+0 / Ctrl+Numpad0
-                app.adjust_zoom(0);
-                true
-            }
-            (true, _, 0xBC) => {
-                // Ctrl+, : panel Pengaturan.
-                app.settings_open = !app.settings_open;
-                app.ruang_menu_open = false;
-                app.layout_children();
-                app.invalidate();
-                true
-            }
-            (true, _, 0x4B) if shift => {
-                // Ctrl+Shift+K: kapsul bukti dari teks terpilih.
-                app.buat_kapsul();
-                true
-            }
-            (true, _, 0x42) if shift => {
-                // Ctrl+Shift+B: toggle mode FullScreen (sembunyikan penuh rel kiri 46px + sidebar).
-                let next = !app.zen_mode;
-                app.set_zen_mode(next);
-                true
-            }
-            (true, _, 0x42) => {
-                // Ctrl+B: buka/tutup sidebar kiri (keluar FullScreen bila sedang aktif).
-                if app.zen_mode {
-                    app.sidebar_open = true;
-                    app.set_zen_mode(false);
-                } else {
-                    app.sidebar_open = !app.sidebar_open;
-                    app.ruang_menu_open = false;
-                    app.layout_children();
-                    app.invalidate();
-                }
-                true
-            }
-            (true, _, 0x44) => {
-                // Ctrl+D: bookmark halaman tab aktif.
-                app.add_current_bookmark();
-                true
-            }
-            (true, _, 0x46) => {
-                // Ctrl+F: cari di halaman.
-                app.open_find();
-                true
-            }
-            (true, _, 0x4A) => {
-                // Ctrl+J: panel samping buka/tutup
-                app.toggle_panel();
-                true
-            }
-            (true, _, 0x41) if shift => {
-                // Ctrl+Shift+A: Panel AI
-                if app.panel_open && app.panel_tab == PanelTab::Ai {
-                    app.hide_panel();
-                } else {
-                    app.show_panel(PanelTab::Ai);
-                }
-                true
-            }
-            (true, _, 0x4E) if shift => {
-                // Ctrl+Shift+N: Jendela Privat (InPrivate) baru
-                app.launch_private_window();
-                true
-            }
-            (true, _, 0x57) => {
-                // Ctrl+W
-                app.close_tab(app.active);
-                true
-            }
-            (true, _, 0x4C) => {
-                // Ctrl+L: fokus address bar dan pilih semua teks (keluar FullScreen bila aktif).
-                if app.zen_mode {
-                    app.set_zen_mode(false);
-                }
-                let _ = SetFocus(Some(app.edit));
-                SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                true
-            }
-            (true, _, 0x52) => {
-                // Ctrl+R
-                if let Some(v) = app.active_view() {
-                    v.reload();
-                }
-                true
-            }
-            (_, true, v) if v == VK_LEFT.0 => {
-                if let Some(view) = app.active_view() {
-                    view.go_back();
-                }
-                true
-            }
-            (_, true, v) if v == VK_RIGHT.0 => {
-                if let Some(view) = app.active_view() {
-                    view.go_forward();
-                }
-                true
-            }
-            _ => false,
-        }
-    }
-}
-
-/// Langkah zoom standar browser (50% - 300%).
-const ZOOM_STEPS: &[f64] = &[
-    0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
-];
-
-pub fn next_zoom(current: f64, dir: i32) -> f64 {
-    if dir == 0 {
-        return 1.0;
-    }
-    if dir > 0 {
-        for &step in ZOOM_STEPS {
-            if step > current + 0.005 {
-                return step;
-            }
-        }
-        *ZOOM_STEPS.last().unwrap()
-    } else {
-        for &step in ZOOM_STEPS.iter().rev() {
-            if step < current - 0.005 {
-                return step;
-            }
-        }
-        ZOOM_STEPS[0]
-    }
-}
-
-/// Wndproc jendela popup OAuth (mempertahankan `window.opener`).
-extern "system" fn oauth_popup_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    unsafe {
-        match msg {
-            WM_SIZE => {
-                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut webview::PopupView;
-                if !ptr.is_null() {
-                    let mut rc = RECT::default();
-                    let _ = GetClientRect(hwnd, &mut rc);
-                    (*ptr).set_bounds(rc);
-                }
-                LRESULT(0)
-            }
-            WM_DESTROY => {
-                let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut webview::PopupView;
-                if !ptr.is_null() {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                    let view = Box::from_raw(ptr);
-                    view.close();
-                }
-                LRESULT(0)
-            }
-            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-        }
-    }
-}
-
-/// Filter saran autocomplete address bar dari bookmark + riwayat global.
-/// Bookmark diprioritaskan di atas riwayat; duplikat URL dibuang.
-pub fn address_suggestions(
-    query: &str,
-    bookmarks: &[Bookmark],
-    history: &[HistEntry],
-    limit: usize,
-) -> Vec<Suggestion> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() || limit == 0 {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    for b in bookmarks {
-        if out.len() >= limit {
-            break;
-        }
-        if (b.url.to_ascii_lowercase().contains(&q) || b.title.to_ascii_lowercase().contains(&q))
-            && !out.iter().any(|s: &Suggestion| s.url == b.url)
-        {
-            out.push(Suggestion {
-                title: if b.title.is_empty() {
-                    b.url.clone()
-                } else {
-                    b.title.clone()
-                },
-                url: b.url.clone(),
-                is_bookmark: true,
-            });
-        }
-    }
-    for h in history.iter().rev() {
-        if out.len() >= limit {
-            break;
-        }
-        if (h.url.to_ascii_lowercase().contains(&q) || h.title.to_ascii_lowercase().contains(&q))
-            && !out.iter().any(|s: &Suggestion| s.url == h.url)
-        {
-            out.push(Suggestion {
-                title: if h.title.is_empty() {
-                    h.url.clone()
-                } else {
-                    h.title.clone()
-                },
-                url: h.url.clone(),
-                is_bookmark: false,
-            });
-        }
-    }
-    out
-}
-
-/// Bungkus kata tunggal (tanpa skema, spasi, atau titik) menjadi `https://www.<kata>.com`
-/// untuk pintasan `Ctrl+Enter` di address bar.
-pub fn expand_ctrl_enter_url(input: &str) -> Option<String> {
-    let s = input.trim();
-    if s.is_empty()
-        || s.contains(char::is_whitespace)
-        || s.contains("://")
-        || s.contains('.')
-        || s.contains('/')
-        || s.contains(':')
-    {
-        return None;
-    }
-    Some(format!("https://www.{s}.com"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10110,6 +7862,23 @@ mod tests {
             "https://duckduckgo.com/?q=harga%20prop%20pack"
         );
         assert_eq!(resolve_address("  "), HOME_URL);
+    }
+
+    #[test]
+    fn split_view_rects_partition_width_cleanly() {
+        let (l, d, r) = compute_split_rects(1006, 700, 0.5, 6);
+        assert_eq!(l.left, 0);
+        assert_eq!(l.right, 500);
+        assert_eq!(d.left, 500);
+        assert_eq!(d.right, 506);
+        assert_eq!(r.left, 506);
+        assert_eq!(r.right, 1006);
+        // Clamp extremes
+        let (l2, d2, r2) = compute_split_rects(1006, 700, 0.05, 6);
+        assert!(l2.right >= 180);
+        assert_eq!(d2.left, l2.right);
+        assert_eq!(r2.left, d2.right);
+        assert_eq!(r2.right, 1006);
     }
 
     #[test]

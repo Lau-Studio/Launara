@@ -132,12 +132,12 @@ pub fn render_home_html(
     };
     let stat_line = if en {
         format!(
-            "Space: <b>{}</b> · Trackers blocked: <b>{blocked_count}</b> · Tip: <code>Alt+R</code> Reader · <code>Alt+P</code> PiP",
+            "Space: <b>{}</b> · Trackers blocked: <b>{blocked_count}</b> · Tip: <code>Ctrl+Shift+P</code> Palette · <code>Ctrl+Shift+S</code> Split",
             esc(ruang_name)
         )
     } else {
         format!(
-            "Ruang: <b>{}</b> · Pelacak diblokir: <b>{blocked_count}</b> · Tips: <code>Alt+R</code> Baca · <code>Alt+P</code> PiP",
+            "Ruang: <b>{}</b> · Pelacak diblokir: <b>{blocked_count}</b> · Tips: <code>Ctrl+Shift+P</code> Palette · <code>Ctrl+Shift+S</code> Split",
             esc(ruang_name)
         )
     };
@@ -154,7 +154,8 @@ html,body{{margin:0;min-height:100vh;background:{bg};color:{text};font-family:"S
 .search{{width:100%;max-width:560px;display:flex;background:{field};border:1px solid {hover};border-radius:14px;padding:6px 8px 6px 16px;align-items:center;gap:8px;box-shadow:0 8px 28px rgba(0,0,0,.18)}}
 .search input{{flex:1;background:transparent;border:0;outline:none;color:{text};font-size:15px;padding:8px 0}}
 .search button{{background:{accent};color:#fff;border:0;border-radius:10px;padding:9px 18px;font-size:13.5px;font-weight:600;cursor:pointer}}
-.grid{{width:100%;max-width:660px;display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px}}
+.grid{{width:100%;max-width:560px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}}
+@media (max-width:460px){{.grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
 .tile{{display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 10px;border-radius:12px;background:{field};border:1px solid {hover};text-decoration:none;color:{text};transition:transform .12s,border-color .12s}}
 .tile:hover{{transform:translateY(-2px);border-color:{accent}}}
 .ico{{width:38px;height:38px;border-radius:10px;background:{bar};display:grid;place-items:center;font-weight:700;font-size:16px}}
@@ -210,5 +211,6 @@ mod tests {
         assert!(html.contains("Launara"));
         assert!(html.contains("Wikipedia"));
         assert!(html.contains("12"));
+        assert!(html.contains("repeat(3,minmax(0,1fr))"));
     }
 }

@@ -73,7 +73,7 @@ pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bo
             0x31..=0x39 => true,        // Ctrl+1..9 (lompat tab)
             0x42 | 0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0x4B | 0x50 | 0xBC => true, // B, T, W, L, R, D, F, J, K, P (print), ','
             0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true, // Zoom + / - / 0
-            0x41 | 0x4E | 0x47 | 0x55 if shift => true, // Ctrl+Shift+A, N (InPrivate), G (Tab Group), U (Burn Tab)
+            0x41 | 0x45 | 0x4E | 0x47 | 0x53 | 0x55 if shift => true, // Ctrl+Shift+A, E (Extensions), N (InPrivate), G (Tab Group), S (Split View), U (Burn Tab)
             _ => false,
         };
     }
