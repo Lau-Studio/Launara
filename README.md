@@ -54,7 +54,7 @@
   - **Download Manager:** Real-time transfer speed, ETA, pause/resume/cancel, custom save folder or ask-every-time prompt, persistent download history, and close confirmation while downloads are active.
 
 ### Migration, Portability & Updates
-- **Import from 13 Browsers:** Automatically import bookmarks and history from Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc, Chromium, Firefox, LibreWolf, Waterfox, Zen, and Floorp. Also supports HTML bookmark export and CSV password import.
+- **Import from 13 Browsers:** Automatically import bookmarks and history from Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc, Chromium, Firefox, LibreWolf, Waterfox, Zen, and Floorp. Also supports HTML bookmark export and CSV password import into Windows Credential Manager.
 - **Portable Mode:** Place a `data/` folder or an empty `portable.txt` file next to `launara.exe` to store all settings, data, and profiles locally without touching `%APPDATA%`.
 - **Default Browser & Single-Instance:** External links clicked in other Windows apps open seamlessly in your existing Launara window.
 - **Single-File Installer & Verified Updates:** Install with one standalone `launara-setup.exe` featuring atomic updates, a clean self-removing uninstaller, and GitHub Releases update checks verified with **SHA-256**.
@@ -96,7 +96,7 @@
 
 ### Updating & Uninstalling
 - **Updates:** Open **Settings → Data & About → Check for Updates** to download and apply SHA-256 verified updates automatically.
-- **Uninstall:** Remove Launara cleanly from Windows **Settings → Apps → Installed apps** (you can choose whether to keep or delete your local profile data).
+- **Uninstall:** Remove Launara cleanly from Windows **Settings → Apps → Installed apps** (your local profile data in `%APPDATA%\Launara` is preserved safely unless you remove it manually).
 
 ---
 

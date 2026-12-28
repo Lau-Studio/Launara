@@ -452,7 +452,12 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             let ry = s(124) + 5 * s(38);
             let eb = rect(rx0, ry, rx0 + rbtn, ry + rbtn);
             let mut py = ry + s(38);
-            for ext in app.extensions.iter().filter(|e| e.enabled && e.pinned).take(4) {
+            for ext in app
+                .extensions
+                .iter()
+                .filter(|e| e.enabled && e.pinned)
+                .take(4)
+            {
                 if py + rbtn >= sleep_button.top - s(8) {
                     break;
                 }
@@ -480,7 +485,12 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         let purpose_chip = None;
 
         // Footer bawah sidebar: meter RAM ringkas (y = full_h - 32..full_h - 6)
-        let meter = rect(sb.left + s(8), full_h - s(32), sb.right - s(8), full_h - s(6));
+        let meter = rect(
+            sb.left + s(8),
+            full_h - s(32),
+            sb.right - s(8),
+            full_h - s(6),
+        );
 
         // Bagian Ruang disematkan di atas meter RAM (dengan tombol '+' inline)
         let ruang_count = app.ruangs.len().min(5) as i32;
@@ -506,7 +516,8 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             ry += s(26);
         }
         if adding_ruang {
-            sidebar_ruang_input = Some(rect(sb.left + s(8), ry + s(2), sb.right - s(8), ry + s(28)));
+            sidebar_ruang_input =
+                Some(rect(sb.left + s(8), ry + s(2), sb.right - s(8), ry + s(28)));
         }
 
         let scroll_top = address.bottom + s(6);
@@ -585,16 +596,16 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             forward.right + s(2) + btn,
             by + btn,
         );
-        let home = rect(
-            reload.right + s(2),
-            by,
-            reload.right + s(2) + btn,
-            by + btn,
-        );
+        let home = rect(reload.right + s(2), by, reload.right + s(2) + btn, by + btn);
         let close_window = rect(full_w - s(38), 0, full_w, top_h);
         let maximize = rect(close_window.left - s(38), 0, close_window.left, top_h);
         let minimize = rect(maximize.left - s(38), 0, maximize.left, top_h);
-        let panel_button = rect(minimize.left - s(6) - btn, by, minimize.left - s(6), by + btn);
+        let panel_button = rect(
+            minimize.left - s(6) - btn,
+            by,
+            minimize.left - s(6),
+            by + btn,
+        );
         let kapsul_button = rect(
             panel_button.left - s(4) - btn,
             by,
@@ -610,7 +621,12 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         // Ekstensi yang di-pin tampil langsung di sebelah kiri ikon puzzle toolbar atas (maks 6).
         let mut pinned_exts = Vec::new();
         let mut left_edge = ext_button.left;
-        for ext in app.extensions.iter().filter(|e| e.enabled && e.pinned).take(6) {
+        for ext in app
+            .extensions
+            .iter()
+            .filter(|e| e.enabled && e.pinned)
+            .take(6)
+        {
             let r = rect(left_edge - s(4) - btn, by, left_edge - s(4), by + btn);
             if r.left < home.right + s(130) {
                 break;
@@ -682,7 +698,7 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         (None, Vec::new(), None)
     };
 
-    // --- Halaman Pengaturan penuh gaya Loka: sidebar kiri 220px +
+    // --- Halaman Pengaturan penuh: sidebar kiri 220px +
     // isi kanan terpusat dan bisa digulir; WebView disembunyikan. ---
     let (
         settings_panel,
@@ -705,7 +721,12 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         let mut side_hits = Vec::new();
         side_hits.push((
             Hit::SettingsClose,
-            rect(sidebar.right - s(40), top + s(14), sidebar.right - s(12), top + s(42)),
+            rect(
+                sidebar.right - s(40),
+                top + s(14),
+                sidebar.right - s(12),
+                top + s(42),
+            ),
         ));
         for i in 0..6usize {
             let y = top + s(58) + i as i32 * s(38);
@@ -882,16 +903,37 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         if app.find_open && !app.settings_open && !app.firstrun_open {
             let fh = s(38);
             let bar = rect(left_w, chrome_h, content_w, chrome_h + fh);
-            let close_r = rect(bar.right - s(34), bar.top + s(6), bar.right - s(8), bar.bottom - s(6));
-            let next_r = rect(close_r.left - s(28), bar.top + s(6), close_r.left - s(2), bar.bottom - s(6));
-            let prev_r = rect(next_r.left - s(28), bar.top + s(6), next_r.left - s(2), bar.bottom - s(6));
+            let close_r = rect(
+                bar.right - s(34),
+                bar.top + s(6),
+                bar.right - s(8),
+                bar.bottom - s(6),
+            );
+            let next_r = rect(
+                close_r.left - s(28),
+                bar.top + s(6),
+                close_r.left - s(2),
+                bar.bottom - s(6),
+            );
+            let prev_r = rect(
+                next_r.left - s(28),
+                bar.top + s(6),
+                next_r.left - s(2),
+                bar.bottom - s(6),
+            );
             let inp_r = rect(
                 bar.left + s(10),
                 bar.top + s(5),
                 (prev_r.left - s(68)).max(bar.left + s(120)),
                 bar.bottom - s(5),
             );
-            (Some(bar), Some(inp_r), Some(prev_r), Some(next_r), Some(close_r))
+            (
+                Some(bar),
+                Some(inp_r),
+                Some(prev_r),
+                Some(next_r),
+                Some(close_r),
+            )
         } else {
             (None, None, None, None, None)
         };
@@ -1039,7 +1081,7 @@ struct SettingsGeometry {
     content_h: i32,
 }
 
-/// Geometri isi halaman Pengaturan per tab kategori (gaya Loka:
+/// Geometri isi halaman Pengaturan per tab kategori (konten terpusat
 /// konten terpusat maks 780px dalam kartu membulat). `scroll` piksel logis.
 fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
     let s = |v: i32| app.scale(v);
@@ -1080,7 +1122,6 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
     match app.settings_tab {
         // 0: Tampilan (grid miniatur tema + toggle antarmuka)
         0 => {
-
             // Kartu Tema
             let card_top = y;
             y += s(14);
@@ -1230,7 +1271,12 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             );
             y += s(6);
             headers.push((
-                tr(app, "Batas RAM Otomatis (tidurkan tab terlama)", "Automatic RAM Limit (sleep oldest tab)").to_string(),
+                tr(
+                    app,
+                    "Batas RAM Otomatis (tidurkan tab terlama)",
+                    "Automatic RAM Limit (sleep oldest tab)",
+                )
+                .to_string(),
                 rect(in_l, y, in_r, y + s(24)),
             ));
             y += s(28);
@@ -1257,7 +1303,12 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             let card2_top = y;
             y += s(16);
             headers.push((
-                tr(app, "Jangan tidurkan domain ini", "Never sleep these domains").to_string(),
+                tr(
+                    app,
+                    "Jangan tidurkan domain ini",
+                    "Never sleep these domains",
+                )
+                .to_string(),
                 rect(in_l, y, in_r, y + s(28)),
             ));
             y += s(34);
@@ -1366,7 +1417,10 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             y += s(34);
             hits.push((Hit::OpenDataFolder, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
-            hits.push((Hit::ImportBookmarksEdgeChrome, rect(in_l, y, in_r, y + row_h)));
+            hits.push((
+                Hit::ImportBookmarksEdgeChrome,
+                rect(in_l, y, in_r, y + row_h),
+            ));
             y += row_h;
             hits.push((Hit::ImportBookmarksHtml, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
@@ -1773,17 +1827,29 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
         }
         Hit::ToggleFullScreen => {
             if app.zen_mode {
-                tr(app, "Keluar FullScreen (Ctrl+Shift+B)", "Exit FullScreen (Ctrl+Shift+B)")
+                tr(
+                    app,
+                    "Keluar FullScreen (Ctrl+Shift+B)",
+                    "Exit FullScreen (Ctrl+Shift+B)",
+                )
             } else {
-                tr(app, "FullScreen (Ctrl+Shift+B)", "FullScreen (Ctrl+Shift+B)")
+                tr(
+                    app,
+                    "FullScreen (Ctrl+Shift+B)",
+                    "FullScreen (Ctrl+Shift+B)",
+                )
             }
         }
         Hit::RailPanel(idx) => match PanelTab::ALL.get(idx).copied() {
             Some(PanelTab::Ai) => tr(app, "Panel AI (Ctrl+Shift+A)", "AI Panel (Ctrl+Shift+A)"),
-            Some(PanelTab::Kapsul) => tr(app, "Catatan: Kapsul & Klaim", "Notes: Capsules & Claims"),
-            Some(PanelTab::Jejak) => {
-                tr(app, "Jejak Tab & Riwayat Global", "Tab Trail & Global History")
+            Some(PanelTab::Kapsul) => {
+                tr(app, "Catatan: Kapsul & Klaim", "Notes: Capsules & Claims")
             }
+            Some(PanelTab::Jejak) => tr(
+                app,
+                "Jejak Tab & Riwayat Global",
+                "Tab Trail & Global History",
+            ),
             Some(PanelTab::Pantau) => tr(app, "Pantau Perubahan Halaman", "Page Watch"),
             Some(PanelTab::Unduhan) => tr(app, "Unduhan", "Downloads"),
             Some(PanelTab::Izin) => tr(app, "Izin Situs", "Site Permissions"),
@@ -1802,11 +1868,21 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
         Hit::Reload => tr(app, "Muat ulang (Ctrl+R)", "Reload (Ctrl+R)"),
         Hit::Home => tr(app, "Beranda", "Home"),
         Hit::NewTab => tr(app, "Tab baru (Ctrl+T)", "New tab (Ctrl+T)"),
-        Hit::KapsulButton => {
-            tr(app, "Tangkap Kapsul Bukti (Ctrl+Shift+K)", "Capture Capsule (Ctrl+Shift+K)")
-        }
-        Hit::PanelButton => tr(app, "Buka/tutup panel samping (Ctrl+J)", "Toggle side panel (Ctrl+J)"),
-        Hit::ExtButton => tr(app, "Ekstensi aktif & nonaktif (Ctrl+Shift+E)", "Extensions (Ctrl+Shift+E)"),
+        Hit::KapsulButton => tr(
+            app,
+            "Tangkap Kapsul Bukti (Ctrl+Shift+K)",
+            "Capture Capsule (Ctrl+Shift+K)",
+        ),
+        Hit::PanelButton => tr(
+            app,
+            "Buka/tutup panel samping (Ctrl+J)",
+            "Toggle side panel (Ctrl+J)",
+        ),
+        Hit::ExtButton => tr(
+            app,
+            "Ekstensi aktif & nonaktif (Ctrl+Shift+E)",
+            "Extensions (Ctrl+Shift+E)",
+        ),
         Hit::PinnedExt(i) => {
             return layout(app)
                 .pinned_exts
@@ -1817,7 +1893,11 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
             if app.active_bookmarked() {
                 tr(app, "Sudah di-bookmark (Ctrl+D)", "Bookmarked (Ctrl+D)")
             } else {
-                tr(app, "Tambahkan ke bookmark (Ctrl+D)", "Add to bookmarks (Ctrl+D)")
+                tr(
+                    app,
+                    "Tambahkan ke bookmark (Ctrl+D)",
+                    "Add to bookmarks (Ctrl+D)",
+                )
             }
         }
         Hit::Meter => tr(app, "Mode Hemat & RAM", "Memory Saver & RAM"),
@@ -1829,7 +1909,11 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
             }
         }
         Hit::CloseTab(_) => tr(app, "Tutup tab", "Close tab"),
-        Hit::FindPrev => tr(app, "Hasil sebelumnya (Shift+Enter)", "Previous match (Shift+Enter)"),
+        Hit::FindPrev => tr(
+            app,
+            "Hasil sebelumnya (Shift+Enter)",
+            "Previous match (Shift+Enter)",
+        ),
         Hit::FindNext => tr(app, "Hasil berikutnya (Enter)", "Next match (Enter)"),
         Hit::FindClose => tr(app, "Tutup pencarian (Esc)", "Close find (Esc)"),
         Hit::PanelClose => tr(app, "Tutup panel", "Close panel"),
@@ -1994,7 +2078,7 @@ fn on_off(app: &App, v: bool) -> &'static str {
     }
 }
 
-/// Baris pengaturan dengan saklar toggle pil (gaya Loka).
+/// Baris pengaturan dengan saklar toggle pil.
 fn setting_toggle(
     p: &mut Painter,
     app: &App,
@@ -2025,11 +2109,15 @@ fn setting_toggle(
         p.round_fill(&sw, 999.0, c.bar);
         p.round_outline(&sw, 999.0, c.hover, 1.0);
     }
-    let knob_x = if on { sw.right - s(11) } else { sw.left + s(11) };
+    let knob_x = if on {
+        sw.right - s(11)
+    } else {
+        sw.left + s(11)
+    };
     p.ellipse_fill(knob_x, cy, 7.0, 7.0, 0xffffff);
 }
 
-/// Miniatur jendela satu tema (gaya Loka: bingkai miniatur + nama terpusat di bawah).
+/// Miniatur jendela satu tema (bingkai miniatur + nama terpusat di bawah).
 fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_below: bool) {
     let s = |v: i32| app.scale(v);
     let tc = theme::colors(i);
@@ -2499,7 +2587,12 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
 
         // Header sidebar: nama Ruang aktif + tombol kelola Ruang + lingkaran '+' Tab Baru
         if let Some(hdr) = lay.sidebar_header {
-            let title_r = rect(hdr.left + s(12), hdr.top, lay.ruang_button.left - s(4), hdr.bottom);
+            let title_r = rect(
+                hdr.left + s(12),
+                hdr.top,
+                lay.ruang_button.left - s(4),
+                hdr.bottom,
+            );
             p.text(
                 app.active_ruang_name(),
                 &title_r,
@@ -2717,7 +2810,11 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             let has_audio = tab.playing_audio || tab.muted;
             let pin_w = if tab.pinned { s(16) } else { 0 };
             let audio_w = if has_audio { s(20) } else { 0 };
-            let mark_w = if tab.state == TabState::Awake { 0 } else { s(16) };
+            let mark_w = if tab.state == TabState::Awake {
+                0
+            } else {
+                s(16)
+            };
             let title_rect = rect(
                 fav.right + s(8),
                 r.top,
@@ -2729,7 +2826,11 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 &title_rect,
                 title_color,
                 12.5,
-                if active { Weight::SemiBold } else { Weight::Normal },
+                if active {
+                    Weight::SemiBold
+                } else {
+                    Weight::Normal
+                },
                 Align::Left,
             );
             let cy = (r.top + r.bottom) / 2;
@@ -2868,7 +2969,11 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                     &label,
                     if active || row_hover { c.text } else { c.dim },
                     12.5,
-                    if active { Weight::SemiBold } else { Weight::Normal },
+                    if active {
+                        Weight::SemiBold
+                    } else {
+                        Weight::Normal
+                    },
                     Align::Left,
                 );
                 if row_hover || confirming {
@@ -2959,7 +3064,11 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     }
 
     // Address pill (di dalam sidebar saat Opsi B aktif, atau di strip atas saat collapse)
-    let addr_radius = if lay.sidebar_rect.is_some() { 8.0 } else { 999.0 };
+    let addr_radius = if lay.sidebar_rect.is_some() {
+        8.0
+    } else {
+        999.0
+    };
     p.round_fill(&lay.address, addr_radius, c.field);
     p.round_outline(
         &lay.address,
@@ -3017,7 +3126,14 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 chip_rect.right - s(8),
                 chip_rect.bottom,
             );
-            p.text(&tab.purpose, &label, c.dim, 11.5, Weight::Normal, Align::Left);
+            p.text(
+                &tab.purpose,
+                &label,
+                c.dim,
+                11.5,
+                Weight::Normal,
+                Align::Left,
+            );
         }
     }
     {
@@ -3081,7 +3197,14 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             lay.meter.right - bar_w - s(8),
             lay.meter.bottom,
         );
-        p.text(&meter_text, &label, c.dim, 11.5, Weight::Normal, Align::Left);
+        p.text(
+            &meter_text,
+            &label,
+            c.dim,
+            11.5,
+            Weight::Normal,
+            Align::Left,
+        );
         let track = rect(
             lay.meter.right - bar_w - s(4),
             cy - s(2),
@@ -3094,7 +3217,12 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             .map(|b| (b as f32 / (1536.0 * 1024.0 * 1024.0)).clamp(0.18, 1.0))
             .unwrap_or(0.35);
         let fill_w = ((track.right - track.left) as f32 * fill_frac).round() as i32;
-        let garis = rect(track.left, track.top, track.left + fill_w.max(s(6)), track.bottom);
+        let garis = rect(
+            track.left,
+            track.top,
+            track.left + fill_w.max(s(6)),
+            track.bottom,
+        );
         p.gradient_round(&garis, 2.0, c.grad_a, c.grad_b);
     }
 
@@ -3273,7 +3401,14 @@ fn draw_panel(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
         return;
     };
     p.fill(&panel, c.page);
-    p.line(panel.left, panel.top, panel.left, panel.bottom, c.hover, 1.0);
+    p.line(
+        panel.left,
+        panel.top,
+        panel.left,
+        panel.bottom,
+        c.hover,
+        1.0,
+    );
 
     let hdr_h = s(42);
     p.fill(
@@ -3306,7 +3441,12 @@ fn draw_panel(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
         .or(lay.panel_close)
         .map(|r| r.left - s(6))
         .unwrap_or(panel.right - s(40));
-    let title_r = rect(panel.left + s(14), panel.top, title_right, panel.top + hdr_h);
+    let title_r = rect(
+        panel.left + s(14),
+        panel.top,
+        title_right,
+        panel.top + hdr_h,
+    );
     p.text(title, &title_r, c.text, 13.5, Weight::SemiBold, Align::Left);
 
     if let Some(r) = lay.panel_ai_send {
@@ -3349,7 +3489,13 @@ fn draw_panel(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
             p.round_fill_alpha(&r, 999.0, c.hover, 0.75);
         }
         let (cx, cy) = center(&r);
-        p.icon(Icon::Close, cx, cy, 12.0, if hover { c.text } else { c.dim });
+        p.icon(
+            Icon::Close,
+            cx,
+            cy,
+            12.0,
+            if hover { c.text } else { c.dim },
+        );
     }
 }
 
@@ -3362,11 +3508,23 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
     p.fill(&panel, c.page);
     p.line(panel.left, panel.top, panel.right, panel.top, c.hover, 1.0);
 
-    // --- Sidebar kiri gaya Loka ---
+    // --- Sidebar kiri Pengaturan ---
     if let Some(side) = lay.settings_sidebar {
         p.fill(&side, c.bar);
-        p.line(side.right - 1, side.top, side.right - 1, side.bottom, c.hover, 1.0);
-        let title_r = rect(side.left + s(18), side.top + s(14), side.right - s(44), side.top + s(42));
+        p.line(
+            side.right - 1,
+            side.top,
+            side.right - 1,
+            side.bottom,
+            c.hover,
+            1.0,
+        );
+        let title_r = rect(
+            side.left + s(18),
+            side.top + s(14),
+            side.right - s(44),
+            side.top + s(42),
+        );
         p.text(
             tr(app, "Pengaturan", "Settings"),
             &title_r,
@@ -3391,7 +3549,13 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                         p.round_fill_alpha(r, 999.0, c.hover, 0.8);
                     }
                     let (cx, cy) = center(r);
-                    p.icon(Icon::Close, cx, cy, 13.0, if hover { c.text } else { c.dim });
+                    p.icon(
+                        Icon::Close,
+                        cx,
+                        cy,
+                        13.0,
+                        if hover { c.text } else { c.dim },
+                    );
                 }
                 Hit::SettingsTab(idx) => {
                     let active = app.settings_tab == idx;
@@ -3408,7 +3572,11 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                         &tr_rect,
                         if active || hover { c.text } else { c.dim },
                         13.0,
-                        if active { Weight::SemiBold } else { Weight::Normal },
+                        if active {
+                            Weight::SemiBold
+                        } else {
+                            Weight::Normal
+                        },
                         Align::Left,
                     );
                 }
@@ -3423,7 +3591,7 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
         .unwrap_or(panel);
     p.push_clip(&body);
 
-    // Kartu pembungkus kontainer (gaya Loka)
+    // Kartu pembungkus kontainer Pengaturan
     for card in &lay.settings_cards {
         if card.bottom <= body.top || card.top >= body.bottom {
             continue;
@@ -3492,7 +3660,14 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 banner.left + s(400),
                 banner.top + s(50),
             );
-            p.text(b_title, &title, 0xffffff, 22.0, Weight::SemiBold, Align::Left);
+            p.text(
+                b_title,
+                &title,
+                0xffffff,
+                22.0,
+                Weight::SemiBold,
+                Align::Left,
+            );
             let sub = rect(
                 banner.left + s(24),
                 banner.top + s(54),
@@ -3589,16 +3764,39 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
             ),
             Hit::ShortcutRow(i) => {
                 let (label, key) = match i {
-                    0 => (tr(app, "Buka / tutup sidebar kiri", "Toggle left sidebar"), "Ctrl+B"),
+                    0 => (
+                        tr(app, "Buka / tutup sidebar kiri", "Toggle left sidebar"),
+                        "Ctrl+B",
+                    ),
                     1 => (
-                        tr(app, "FullScreen (sembunyikan rel kiri)", "FullScreen (hide left rail)"),
+                        tr(
+                            app,
+                            "FullScreen (sembunyikan rel kiri)",
+                            "FullScreen (hide left rail)",
+                        ),
                         "Ctrl+Shift+B",
                     ),
-                    2 => (tr(app, "FullScreen layar penuh monitor", "Monitor fullscreen"), "F11"),
+                    2 => (
+                        tr(app, "FullScreen layar penuh monitor", "Monitor fullscreen"),
+                        "F11",
+                    ),
                     3 => (tr(app, "Cari di halaman", "Find in page"), "Ctrl+F"),
-                    4 => (tr(app, "Buka kembali tab tertutup", "Reopen closed tab"), "Ctrl+Shift+T"),
-                    5 => (tr(app, "Jendela Privat (InPrivate)", "Private Window (InPrivate)"), "Ctrl+Shift+N"),
-                    6 => (tr(app, "Tangkap Kapsul Bukti", "Capture Evidence Capsule"), "Ctrl+Shift+K"),
+                    4 => (
+                        tr(app, "Buka kembali tab tertutup", "Reopen closed tab"),
+                        "Ctrl+Shift+T",
+                    ),
+                    5 => (
+                        tr(
+                            app,
+                            "Jendela Privat (InPrivate)",
+                            "Private Window (InPrivate)",
+                        ),
+                        "Ctrl+Shift+N",
+                    ),
+                    6 => (
+                        tr(app, "Tangkap Kapsul Bukti", "Capture Evidence Capsule"),
+                        "Ctrl+Shift+K",
+                    ),
                     _ => (tr(app, "Panel AI", "AI Panel"), "Ctrl+Shift+A"),
                 };
                 setting_row(p, app, r, label, key, false, c);
@@ -3755,7 +3953,11 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                     app,
                     r,
                     &domain,
-                    tr(app, "klik untuk aktifkan blokir lagi", "click to re-enable blocking"),
+                    tr(
+                        app,
+                        "klik untuk aktifkan blokir lagi",
+                        "click to re-enable blocking",
+                    ),
                     hover,
                     c,
                 );
@@ -3812,11 +4014,7 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 p,
                 app,
                 r,
-                tr(
-                    app,
-                    "Blokir autoplay media",
-                    "Block media autoplay",
-                ),
+                tr(app, "Blokir autoplay media", "Block media autoplay"),
                 app.block_autoplay,
                 hover,
                 c,
@@ -3878,7 +4076,11 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 app,
                 r,
                 tr(app, "Import Bookmark HTML", "Import HTML Bookmarks"),
-                tr(app, "pilih berkas bookmarks.html", "choose bookmarks.html file"),
+                tr(
+                    app,
+                    "pilih berkas bookmarks.html",
+                    "choose bookmarks.html file",
+                ),
                 hover,
                 c,
             ),
@@ -3887,7 +4089,11 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 app,
                 r,
                 tr(app, "Ekspor Bookmark ke HTML", "Export Bookmarks to HTML"),
-                tr(app, "simpan format Netscape HTML", "save Netscape HTML format"),
+                tr(
+                    app,
+                    "simpan format Netscape HTML",
+                    "save Netscape HTML format",
+                ),
                 hover,
                 c,
             ),
@@ -3937,8 +4143,16 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 p,
                 app,
                 r,
-                tr(app, "Ekspor Catatan ke Markdown", "Export Notes to Markdown"),
-                tr(app, "Kapsul & Klaim ruang aktif", "Active space Capsules & Claims"),
+                tr(
+                    app,
+                    "Ekspor Catatan ke Markdown",
+                    "Export Notes to Markdown",
+                ),
+                tr(
+                    app,
+                    "Kapsul & Klaim ruang aktif",
+                    "Active space Capsules & Claims",
+                ),
                 hover,
                 c,
             ),
@@ -3946,7 +4160,11 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 p,
                 app,
                 r,
-                tr(app, "Jendela Privat (InPrivate)", "Private Window (InPrivate)"),
+                tr(
+                    app,
+                    "Jendela Privat (InPrivate)",
+                    "Private Window (InPrivate)",
+                ),
                 "Ctrl+Shift+N",
                 hover,
                 c,
@@ -4052,9 +4270,17 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                         "Direct BYOK API (Credential Manager)",
                     ),
                     if has_key {
-                        tr(app, "kunci tersimpan · klik untuk buka", "key saved · click to open")
+                        tr(
+                            app,
+                            "kunci tersimpan · klik untuk buka",
+                            "key saved · click to open",
+                        )
                     } else {
-                        tr(app, "belum diatur · klik untuk buka", "not set · click to open")
+                        tr(
+                            app,
+                            "belum diatur · klik untuk buka",
+                            "not set · click to open",
+                        )
                     },
                     hover,
                     c,

@@ -16,13 +16,12 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
-    BROWSEINFOW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, SHBrowseForFolderW,
-    SHGetPathFromIDListW,
+    SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -155,13 +154,15 @@ pub fn strip_crx_header(bytes: &[u8]) -> Result<&[u8], String> {
     let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
     let offset = match version {
         3 => {
-            let header_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            let header_len =
+                u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
             12usize
                 .checked_add(header_len)
                 .ok_or_else(|| "Panjang header CRX3 meluap".to_string())?
         }
         2 => {
-            let pubkey_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+            let pubkey_len =
+                u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
             let sig_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
             16usize
                 .checked_add(pubkey_len)
@@ -195,7 +196,7 @@ pub fn download_cws_crx(cws_id: &str) -> Result<Vec<u8>, String> {
     unsafe {
         let session = WinHttpOpen(
             PCWSTR(ua_w.as_ptr()),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
             0,
@@ -203,6 +204,7 @@ pub fn download_cws_crx(cws_id: &str) -> Result<Vec<u8>, String> {
         if session.is_null() {
             return Err("WinHttpOpen gagal".to_string());
         }
+        let _ = WinHttpSetTimeouts(session, 8_000, 8_000, 15_000, 30_000);
         let connect = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), 443, 0);
         if connect.is_null() {
             let _ = WinHttpCloseHandle(session);
@@ -240,7 +242,10 @@ pub fn download_cws_crx(cws_id: &str) -> Result<Vec<u8>, String> {
                 std::ptr::null_mut(),
             );
             if status == 204 {
-                return Err("Ekstensi tidak ditemukan atau tidak tersedia untuk diunduh (HTTP 204)".to_string());
+                return Err(
+                    "Ekstensi tidak ditemukan atau tidak tersedia untuk diunduh (HTTP 204)"
+                        .to_string(),
+                );
             }
             if status != 200 {
                 return Err(format!("Server CWS mengembalikan HTTP {status}"));
@@ -290,13 +295,17 @@ pub fn extract_zip_to_dir(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), Strin
     if dest_dir.exists() {
         let _ = std::fs::remove_dir_all(dest_dir);
     }
-    std::fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Gagal membuat folder ekstensi: {e}"))?;
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("Gagal membuat folder ekstensi: {e}"))?;
 
-    let tmp_zip = dest_dir
-        .parent()
-        .unwrap_or(dest_dir)
-        .join(format!("._tmp_{}.zip", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_zip = dest_dir.parent().unwrap_or(dest_dir).join(format!(
+        "._tmp_{}_{}.zip",
+        std::process::id(),
+        nanos
+    ));
     std::fs::write(&tmp_zip, zip_bytes)
         .map_err(|e| format!("Gagal menulis arsip sementara: {e}"))?;
 
@@ -324,7 +333,9 @@ pub fn extract_zip_to_dir(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), Strin
             .unwrap_or(false);
         if !ps_ok {
             let _ = std::fs::remove_file(&tmp_zip);
-            return Err("Gagal mengekstrak arsip ekstensi (tar & Expand-Archive gagal)".to_string());
+            return Err(
+                "Gagal mengekstrak arsip ekstensi (tar & Expand-Archive gagal)".to_string(),
+            );
         }
     }
     let _ = std::fs::remove_file(&tmp_zip);
@@ -337,8 +348,9 @@ pub fn extract_zip_to_dir(zip_bytes: &[u8], dest_dir: &Path) -> Result<(), Strin
 
 /// Unduh, ekstrak, dan parse ekstensi dari Chrome Web Store ke `<data_dir>/extensions/<id>/`.
 pub fn install_from_cws(data_dir: &Path, input: &str) -> Result<ExtensionRecord, String> {
-    let cws_id = parse_cws_id(input)
-        .ok_or_else(|| "Masukkan URL Chrome Web Store atau ID ekstensi 32 huruf yang valid".to_string())?;
+    let cws_id = parse_cws_id(input).ok_or_else(|| {
+        "Masukkan URL Chrome Web Store atau ID ekstensi 32 huruf yang valid".to_string()
+    })?;
     let crx = download_cws_crx(&cws_id)?;
     let zip_payload = strip_crx_header(&crx)?;
     let dest = extensions_root(data_dir).join(&cws_id);
@@ -374,7 +386,10 @@ pub fn load_unpacked_dir(folder: &Path) -> Result<ExtensionRecord, String> {
         .strip_prefix(r"\\?\")
         .unwrap_or(&path_str)
         .to_string();
-    let id = format!("unpacked-{:016x}", fnv1a_64(clean_path.to_ascii_lowercase().as_bytes()));
+    let id = format!(
+        "unpacked-{:016x}",
+        fnv1a_64(clean_path.to_ascii_lowercase().as_bytes())
+    );
     Ok(ExtensionRecord {
         id,
         wv_id: String::new(),
@@ -515,7 +530,10 @@ fn parse_locale_messages_json(text: &str) -> Vec<(String, String)> {
 
 fn resolve_i18n(s: &str, messages: &[(String, String)]) -> String {
     let mut out = s.to_string();
-    while let Some(start) = out.find("__MSG_") {
+    for _ in 0..32 {
+        let Some(start) = out.find("__MSG_") else {
+            break;
+        };
         let rest = &out[start + 6..];
         let Some(end) = rest.find("__") else {
             break;
@@ -696,14 +714,14 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 /// Dialog pemilih folder native Windows (`SHBrowseForFolderW`) untuk "Load Unpacked".
 pub fn pick_unpacked_folder(owner: HWND, title: &str) -> Option<PathBuf> {
     let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut bi = BROWSEINFOW {
+    let bi = BROWSEINFOW {
         hwndOwner: owner,
         lpszTitle: PCWSTR(title_w.as_ptr()),
         ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
         ..Default::default()
     };
     unsafe {
-        let pidl = SHBrowseForFolderW(&mut bi);
+        let pidl = SHBrowseForFolderW(&bi);
         if pidl.is_null() {
             return None;
         }
@@ -769,11 +787,30 @@ fn read_json_string(s: &str, start: usize) -> Option<(String, usize)> {
                     b't' => out.push('\t'),
                     b'u' if i + 4 < b.len() => {
                         if let Ok(code) = u16::from_str_radix(&s[i + 1..i + 5], 16) {
-                            if let Some(ch) = char::from_u32(code as u32) {
+                            // Gabungkan UTF-16 surrogate pair bila ada (\uD800..\uDBFF + \uDC00..\uDFFF).
+                            if (0xD800..=0xDBFF).contains(&code)
+                                && i + 10 < b.len()
+                                && b[i + 5] == b'\\'
+                                && b[i + 6] == b'u'
+                            {
+                                if let Ok(low) = u16::from_str_radix(&s[i + 7..i + 11], 16) {
+                                    if (0xDC00..=0xDFFF).contains(&low) {
+                                        let cp = 0x10000
+                                            + (((code as u32 - 0xD800) << 10)
+                                                | (low as u32 - 0xDC00));
+                                        if let Some(ch) = char::from_u32(cp) {
+                                            out.push(ch);
+                                        }
+                                        i += 10;
+                                    }
+                                }
+                            } else if let Some(ch) = char::from_u32(code as u32) {
                                 out.push(ch);
                             }
                         }
-                        i += 4;
+                        if i + 4 < b.len() {
+                            i += 4;
+                        }
                     }
                     other => out.push(other as char),
                 }
@@ -992,10 +1029,25 @@ mod tests {
     fn match_url_pattern_handles_common_rules() {
         assert!(match_url_pattern("<all_urls>", "https://example.com/a/b"));
         assert!(!match_url_pattern("<all_urls>", "launara://home"));
-        assert!(match_url_pattern("*://*.github.com/*", "https://docs.github.com/en"));
-        assert!(match_url_pattern("*://*.github.com/*", "https://github.com/Lau-Studio"));
-        assert!(!match_url_pattern("*://*.github.com/*", "https://notgithub.com/"));
-        assert!(match_url_pattern("https://example.com/docs/*", "https://example.com/docs/intro"));
-        assert!(!match_url_pattern("https://example.com/docs/*", "http://example.com/docs/intro"));
+        assert!(match_url_pattern(
+            "*://*.github.com/*",
+            "https://docs.github.com/en"
+        ));
+        assert!(match_url_pattern(
+            "*://*.github.com/*",
+            "https://github.com/Lau-Studio"
+        ));
+        assert!(!match_url_pattern(
+            "*://*.github.com/*",
+            "https://notgithub.com/"
+        ));
+        assert!(match_url_pattern(
+            "https://example.com/docs/*",
+            "https://example.com/docs/intro"
+        ));
+        assert!(!match_url_pattern(
+            "https://example.com/docs/*",
+            "http://example.com/docs/intro"
+        ));
     }
 }

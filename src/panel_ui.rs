@@ -27,19 +27,54 @@ fn esc(s: &str) -> String {
     out
 }
 
+/// Escape string untuk nilai literal JS bertanda kutip tunggal di dalam atribut HTML
+/// `onclick="send('...')"`, mencegah JS/XSS breakout dari karakter `'` atau `\`.
+fn esc_js_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' | '\r' => out.push(' '),
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn time_ago(ts: u64, now: u64, en: bool) -> String {
     let diff = now.saturating_sub(ts);
     if diff < 60 {
-        if en { "just now".into() } else { "baru saja".into() }
+        if en {
+            "just now".into()
+        } else {
+            "baru saja".into()
+        }
     } else if diff < 3600 {
         let m = diff / 60;
-        if en { format!("{m}m ago") } else { format!("{m} mnt lalu") }
+        if en {
+            format!("{m}m ago")
+        } else {
+            format!("{m} mnt lalu")
+        }
     } else if diff < 86400 {
         let h = diff / 3600;
-        if en { format!("{h}h ago") } else { format!("{h} jam lalu") }
+        if en {
+            format!("{h}h ago")
+        } else {
+            format!("{h} jam lalu")
+        }
     } else {
         let d = diff / 86400;
-        if en { format!("{d}d ago") } else { format!("{d} hr lalu") }
+        if en {
+            format!("{d}d ago")
+        } else {
+            format!("{d} hr lalu")
+        }
     }
 }
 
@@ -323,15 +358,27 @@ fn render_catatan(app: &App, now: u64, en: bool) -> String {
         if is_klaim { "active" } else { "" },
         if en { "Claims" } else { "Klaim" },
         klaims.len(),
-        if en { "Export Markdown" } else { "Ekspor Markdown" },
+        if en {
+            "Export Markdown"
+        } else {
+            "Ekspor Markdown"
+        },
     );
 
     if !is_klaim {
         out.push_str(&format!(
             r#"<button class="btn-primary" onclick="send('kapsul:capture')">+ {}</button>
 <input type="text" placeholder="{}" oninput="filterCards(this.value)">"#,
-            if en { "Capture Selection / Page" } else { "Tangkap Kutipan / Halaman" },
-            if en { "Filter capsules..." } else { "Cari kapsul..." },
+            if en {
+                "Capture Selection / Page"
+            } else {
+                "Tangkap Kutipan / Halaman"
+            },
+            if en {
+                "Filter capsules..."
+            } else {
+                "Cari kapsul..."
+            },
         ));
         if kapsuls.is_empty() {
             out.push_str(&format!(
@@ -352,7 +399,8 @@ fn render_catatan(app: &App, now: u64, en: bool) -> String {
                 } else {
                     k.quote.as_str()
                 };
-                let search_key = esc(&format!("{} {} {}", display_quote, k.title, dom).to_lowercase());
+                let search_key =
+                    esc(&format!("{} {} {}", display_quote, k.title, dom).to_lowercase());
                 let ai_badge = if k.ai {
                     r#"<span class="badge ai">AI</span>"#
                 } else {
@@ -428,7 +476,12 @@ fn render_catatan(app: &App, now: u64, en: bool) -> String {
                     }
                 }
                 let mut unlinked_btns = String::new();
-                for kp in kapsuls.iter().rev().filter(|kp| !kl.kapsul_ids.contains(&kp.id)).take(3) {
+                for kp in kapsuls
+                    .iter()
+                    .rev()
+                    .filter(|kp| !kl.kapsul_ids.contains(&kp.id))
+                    .take(3)
+                {
                     let dom = bukti::domain_of(&kp.url).unwrap_or_else(|| "kapsul".into());
                     unlinked_btns.push_str(&format!(
                         r#"<button class="chip-btn" onclick="send('klaim:link:{}:{}')">+ {}</button>"#,
@@ -486,7 +539,11 @@ fn render_jejak(app: &App, now: u64, en: bool) -> String {
     <div class="switch {}"></div>
   </div>
 </div>"#,
-                if en { "Never sleep this site" } else { "Jangan tidurkan situs ini" },
+                if en {
+                    "Never sleep this site"
+                } else {
+                    "Jangan tidurkan situs ini"
+                },
                 esc(&domain),
                 if awake { "on" } else { "" },
             ));
@@ -535,7 +592,7 @@ fn render_jejak(app: &App, now: u64, en: bool) -> String {
   <div class="title" style="font-size:12px">{}</div>
   <div class="meta"><span>{}</span><span>·</span><span>{}</span></div>
 </div>"#,
-                    esc(&h.url),
+                    esc_js_attr(&h.url),
                     esc(&h.title),
                     ago,
                     esc(h.url.chars().take(36).collect::<String>().as_str()),
@@ -572,7 +629,11 @@ fn render_jejak(app: &App, now: u64, en: bool) -> String {
         out.push_str(&format!(
             r#"<input type="text" placeholder="{}" oninput="filterCards(this.value)">
 <div style="display:flex;flex-direction:column;gap:4px">"#,
-            if en { "Search global history..." } else { "Cari riwayat global..." }
+            if en {
+                "Search global history..."
+            } else {
+                "Cari riwayat global..."
+            }
         ));
         for h in app.global_history.iter().rev().take(60) {
             let ago = time_ago(h.unix, now, en);
@@ -583,7 +644,7 @@ fn render_jejak(app: &App, now: u64, en: bool) -> String {
   <div class="meta"><span>{}</span><span>·</span><span>{}</span></div>
 </div>"#,
                 esc(&search_key),
-                esc(&h.url),
+                esc_js_attr(&h.url),
                 esc(&h.title),
                 ago,
                 esc(h.url.chars().take(40).collect::<String>().as_str()),
@@ -600,7 +661,11 @@ fn render_pantau(app: &App, now: u64, en: bool) -> String {
   <button class="btn-primary" style="flex:1.4" onclick="send('pantau:add')">+ {}</button>
   <button class="btn-sec" onclick="send('pantau:check_all')">{}</button>
 </div>"#,
-        if en { "Watch This Page" } else { "Pantau Halaman Ini" },
+        if en {
+            "Watch This Page"
+        } else {
+            "Pantau Halaman Ini"
+        },
         if en { "Check All" } else { "Cek Semua" },
     );
 
@@ -625,12 +690,22 @@ fn render_pantau(app: &App, now: u64, en: bool) -> String {
             let dom = bukti::domain_of(&p.url).unwrap_or_else(|| "halaman".into());
             let ago = time_ago(p.last_check_unix, now, en);
             let badge = if p.changed {
-                format!(r#"<span class="badge green">{}</span>"#, if en { "CHANGED" } else { "BERUBAH" })
+                format!(
+                    r#"<span class="badge green">{}</span>"#,
+                    if en { "CHANGED" } else { "BERUBAH" }
+                )
             } else {
-                format!(r#"<span class="badge muted">{}</span>"#, if en { "Unchanged" } else { "Belum berubah" })
+                format!(
+                    r#"<span class="badge muted">{}</span>"#,
+                    if en { "Unchanged" } else { "Belum berubah" }
+                )
             };
             let diff_html = if p.changed {
-                let newer = if p.new_snippet.is_empty() { &p.snippet } else { &p.new_snippet };
+                let newer = if p.new_snippet.is_empty() {
+                    &p.snippet
+                } else {
+                    &p.new_snippet
+                };
                 format!(
                     r#"<div class="diff-old">{}</div><div class="diff-new">→ {}</div>"#,
                     esc(p.prev_snippet.chars().take(80).collect::<String>().as_str()),
@@ -672,9 +747,21 @@ fn render_prompt(app: &App, en: bool) -> String {
   <textarea id="pBody" placeholder="{}"></textarea>
   <button class="btn-primary" onclick="var t=document.getElementById('pTitle').value.trim(),b=document.getElementById('pBody').value.trim();if(t&&b){{send('prompt:add:'+t+'\n'+b);}}">+ {}</button>
 </div>"#,
-        if en { "Back to AI Chat" } else { "Kembali ke Chat AI" },
-        if en { "Prompt title..." } else { "Judul prompt..." },
-        if en { "Write reusable prompt template..." } else { "Tulis isi template prompt..." },
+        if en {
+            "Back to AI Chat"
+        } else {
+            "Kembali ke Chat AI"
+        },
+        if en {
+            "Prompt title..."
+        } else {
+            "Judul prompt..."
+        },
+        if en {
+            "Write reusable prompt template..."
+        } else {
+            "Tulis isi template prompt..."
+        },
         if en { "Save Prompt" } else { "Simpan Prompt" },
     );
 
@@ -686,8 +773,16 @@ fn render_prompt(app: &App, en: bool) -> String {
     if list.is_empty() {
         out.push_str(&format!(
             r#"<div class="empty"><b>{}</b>{}</div>"#,
-            if en { "No prompts saved" } else { "Belum ada prompt tersimpan" },
-            if en { "Save prompts you reuse often per Space." } else { "Simpan prompt yang sering dipakai per Ruang." }
+            if en {
+                "No prompts saved"
+            } else {
+                "Belum ada prompt tersimpan"
+            },
+            if en {
+                "Save prompts you reuse often per Space."
+            } else {
+                "Simpan prompt yang sering dipakai per Ruang."
+            }
         ));
     } else {
         for pr in list.iter().rev() {
@@ -723,7 +818,11 @@ fn render_izin(app: &App, en: bool) -> String {
     if let Some((req_id, _tab_id, domain, kind)) = &app.pending_permission {
         out.push_str(&format!(
             r#"<div class="sec-title">{}</div>"#,
-            if en { "Permission Request" } else { "Permintaan Izin Baru" }
+            if en {
+                "Permission Request"
+            } else {
+                "Permintaan Izin Baru"
+            }
         ));
         let kind_lbl = bukti::permission_label(*kind, en);
         out.push_str(&format!(
@@ -746,13 +845,21 @@ fn render_izin(app: &App, en: bool) -> String {
 
     out.push_str(&format!(
         r#"<div class="sec-title">{} ({})</div>"#,
-        if en { "Saved Decisions" } else { "Keputusan Tersimpan" },
+        if en {
+            "Saved Decisions"
+        } else {
+            "Keputusan Tersimpan"
+        },
         app.izins.len()
     ));
     if app.izins.is_empty() {
         out.push_str(&format!(
             r#"<div class="empty"><b>{}</b>{}</div>"#,
-            if en { "No site permissions" } else { "Belum ada izin situs" },
+            if en {
+                "No site permissions"
+            } else {
+                "Belum ada izin situs"
+            },
             if en {
                 "Sites requesting camera, mic, or location will appear here automatically."
             } else {
@@ -763,9 +870,15 @@ fn render_izin(app: &App, en: bool) -> String {
         for iz in &app.izins {
             let kind_lbl = bukti::permission_label(iz.kind, en);
             let st = if iz.allow {
-                format!(r#"<span class="badge green">{}</span>"#, if en { "Allowed" } else { "Diizinkan" })
+                format!(
+                    r#"<span class="badge green">{}</span>"#,
+                    if en { "Allowed" } else { "Diizinkan" }
+                )
             } else {
-                format!(r#"<span class="badge muted">{}</span>"#, if en { "Denied" } else { "Ditolak" })
+                format!(
+                    r#"<span class="badge muted">{}</span>"#,
+                    if en { "Denied" } else { "Ditolak" }
+                )
             };
             out.push_str(&format!(
                 r#"<div class="card">
@@ -778,7 +891,7 @@ fn render_izin(app: &App, en: bool) -> String {
                 esc(kind_lbl),
                 st,
                 esc(&iz.domain),
-                esc(&iz.domain),
+                esc_js_attr(&iz.domain),
                 iz.kind,
                 if en { "Revoke" } else { "Cabut" },
             ));
@@ -817,7 +930,7 @@ fn render_hemat(app: &App, en: bool) -> String {
             (false, 82, if en { "active" } else { "aktif" })
         } else {
             match t.state {
-                TabState::Awake => (false, 56, if wl { "awake" } else if en { "awake" } else { "bangun" }),
+                TabState::Awake => (false, 56, if wl || en { "awake" } else { "bangun" }),
                 TabState::LowMemory => (false, 30, if en { "low" } else { "hemat" }),
                 TabState::Sleeping => (true, 8, if en { "sleep" } else { "tidur" }),
                 TabState::Discarded => (true, 0, "0 MB"),
@@ -838,10 +951,31 @@ fn render_hemat(app: &App, en: bool) -> String {
     if let Some(bd) = app.ram_breakdown {
         let total_f = bd.total.max(1) as f64;
         let parts = [
-            (if en { "Main (Launara UI)" } else { "Induk (UI Launara)" }, bd.main),
-            (if en { "Pages (Renderers)" } else { "Halaman (Renderer)" }, bd.pages),
+            (
+                if en {
+                    "Main (Launara UI)"
+                } else {
+                    "Induk (UI Launara)"
+                },
+                bd.main,
+            ),
+            (
+                if en {
+                    "Pages (Renderers)"
+                } else {
+                    "Halaman (Renderer)"
+                },
+                bd.pages,
+            ),
             ("GPU", bd.gpu),
-            (if en { "Utility & Network" } else { "Utilitas & Jaringan" }, bd.utility),
+            (
+                if en {
+                    "Utility & Network"
+                } else {
+                    "Utilitas & Jaringan"
+                },
+                bd.utility,
+            ),
         ];
         for (lbl, bytes) in parts {
             if bytes == 0 {
@@ -901,7 +1035,11 @@ fn render_hemat(app: &App, en: bool) -> String {
   <button class="chip-btn allow" style="flex:none" onclick="send('hemat:toggle_adblock_site')">{}</button>
 </div>"#,
                     esc(&dom),
-                    if en { "Blocker paused on this site" } else { "Blokir nonaktif di situs ini" },
+                    if en {
+                        "Blocker paused on this site"
+                    } else {
+                        "Blokir nonaktif di situs ini"
+                    },
                     if en { "Enable" } else { "Aktifkan" },
                 )
             } else {
@@ -914,7 +1052,11 @@ fn render_hemat(app: &App, en: bool) -> String {
   <button class="chip-btn" style="flex:none" onclick="send('hemat:toggle_adblock_site')">{}</button>
 </div>"#,
                     esc(&dom),
-                    if en { "Anti-adblock popup? Pause here" } else { "Ada popup anti-adblock?" },
+                    if en {
+                        "Anti-adblock popup? Pause here"
+                    } else {
+                        "Ada popup anti-adblock?"
+                    },
                     if en { "Allow site" } else { "Izinkan situs" },
                 )
             }
@@ -955,10 +1097,18 @@ fn render_hemat(app: &App, en: bool) -> String {
   <div class="sub" style="margin-top:8px;line-height:1.5">{blocked_summary}{}</div>
 </div>"#,
         if en { "Memory Saver" } else { "Mode Hemat" },
-        if en { "Tabs & RAM in space" } else { "Tab & RAM di ruang" },
+        if en {
+            "Tabs & RAM in space"
+        } else {
+            "Tab & RAM di ruang"
+        },
         esc(active_ruang),
         if en { "Total now" } else { "Total sekarang" },
-        if en { "Discard sleeping" } else { "Discard tab tidur" },
+        if en {
+            "Discard sleeping"
+        } else {
+            "Discard tab tidur"
+        },
         if en { "Settings" } else { "Pengaturan" },
         if en {
             "Tabs playing audio, downloading, or on your whitelist are never put to sleep."
@@ -996,14 +1146,22 @@ fn format_eta(secs: u64) -> String {
 
 fn render_unduhan(app: &App, en: bool) -> String {
     let ask_lbl = if app.download_ask_path {
-        if en { "Ask path: ON" } else { "Tanya lokasi: ON" }
+        if en {
+            "Ask path: ON"
+        } else {
+            "Tanya lokasi: ON"
+        }
     } else if en {
         "Ask path: OFF"
     } else {
         "Tanya lokasi: OFF"
     };
     let dir_lbl = if app.download_dir.is_empty() {
-        if en { "Default folder" } else { "Folder bawaan" }
+        if en {
+            "Default folder"
+        } else {
+            "Folder bawaan"
+        }
     } else {
         &app.download_dir
     };
@@ -1021,7 +1179,11 @@ fn render_unduhan(app: &App, en: bool) -> String {
         if app.downloads.iter().any(|d| d.state != 0) {
             format!(
                 r#"<button class="chip-btn" onclick="send('dl:clear')">{}</button>"#,
-                if en { "Clear finished" } else { "Bersihkan selesai" }
+                if en {
+                    "Clear finished"
+                } else {
+                    "Bersihkan selesai"
+                }
             )
         } else {
             String::new()
@@ -1126,12 +1288,20 @@ fn render_byok(app: &App, en: bool) -> String {
     let key_badge = if has_key {
         format!(
             r#"<span class="badge green">{}</span>"#,
-            if en { "Saved in Windows Credential Manager" } else { "Tersimpan di Windows Credential Manager" }
+            if en {
+                "Saved in Windows Credential Manager"
+            } else {
+                "Tersimpan di Windows Credential Manager"
+            }
         )
     } else {
         format!(
             r#"<span class="badge amber">{}</span>"#,
-            if en { "API key not set" } else { "Kunci API belum diatur" }
+            if en {
+                "API key not set"
+            } else {
+                "Kunci API belum diatur"
+            }
         )
     };
     let mut out = format!(
@@ -1167,7 +1337,11 @@ fn render_byok(app: &App, en: bool) -> String {
         model_val = esc(&app.byok_model),
         def_model = esc(def_model),
         key_ph = if has_key {
-            if en { "Enter new key to replace..." } else { "Masukkan kunci baru untuk ganti..." }
+            if en {
+                "Enter new key to replace..."
+            } else {
+                "Masukkan kunci baru untuk ganti..."
+            }
         } else if en {
             "Paste API key (stored in Windows Credential Manager)"
         } else {
@@ -1177,7 +1351,11 @@ fn render_byok(app: &App, en: bool) -> String {
         del_btn = if has_key {
             format!(
                 r#"<div class="actions"><button class="chip-btn danger" onclick="send('byok:del_key')">{}</button></div>"#,
-                if en { "Delete saved key" } else { "Hapus kunci tersimpan" }
+                if en {
+                    "Delete saved key"
+                } else {
+                    "Hapus kunci tersimpan"
+                }
             )
         } else {
             String::new()
@@ -1193,7 +1371,11 @@ fn render_byok(app: &App, en: bool) -> String {
         ));
         for (is_user, text) in &app.byok_messages {
             let role = if *is_user {
-                if en { "You" } else { "Kamu" }
+                if en {
+                    "You"
+                } else {
+                    "Kamu"
+                }
             } else {
                 "AI"
             };
@@ -1211,7 +1393,11 @@ fn render_byok(app: &App, en: bool) -> String {
     if app.byok_busy {
         out.push_str(&format!(
             r#"<div class="card"><div class="sub">⏳ {}</div></div>"#,
-            if en { "Waiting for API response..." } else { "Menunggu balasan API..." }
+            if en {
+                "Waiting for API response..."
+            } else {
+                "Menunggu balasan API..."
+            }
         ));
     }
 
@@ -1267,10 +1453,22 @@ fn render_ekstensi(app: &App, en: bool) -> String {
         } else {
             "Buka Chrome Web Store, tempel URL atau ID 32 huruf, atau muat folder developer unpacked."
         },
-        if en { "Chrome Web Store URL or Extension ID..." } else { "URL Chrome Web Store atau ID Ekstensi..." },
+        if en {
+            "Chrome Web Store URL or Extension ID..."
+        } else {
+            "URL Chrome Web Store atau ID Ekstensi..."
+        },
         if en { "Install" } else { "Pasang" },
-        if en { "Open Chrome Web Store" } else { "Buka Chrome Web Store" },
-        if en { "Load Unpacked..." } else { "Muat Unpacked..." },
+        if en {
+            "Open Chrome Web Store"
+        } else {
+            "Buka Chrome Web Store"
+        },
+        if en {
+            "Load Unpacked..."
+        } else {
+            "Muat Unpacked..."
+        },
     );
 
     if app.ext_busy {
@@ -1319,7 +1517,11 @@ fn render_ekstensi(app: &App, en: bool) -> String {
             )
         };
         let toggle_lbl = if ext.enabled {
-            if en { "Disable" } else { "Matikan" }
+            if en {
+                "Disable"
+            } else {
+                "Matikan"
+            }
         } else if en {
             "Enable"
         } else {
@@ -1331,7 +1533,11 @@ fn render_ekstensi(app: &App, en: bool) -> String {
             cls = if ext.enabled { "allow" } else { "" },
             pcls = if ext.pinned { "allow" } else { "" },
             pin_lbl = if ext.pinned {
-                if en { "Pinned" } else { "Tersemat" }
+                if en {
+                    "Pinned"
+                } else {
+                    "Tersemat"
+                }
             } else if en {
                 "Pin"
             } else {
@@ -1341,9 +1547,8 @@ fn render_ekstensi(app: &App, en: bool) -> String {
         );
         if ext.enabled && !ext.popup.is_empty() && !ext.wv_id.is_empty() {
             actions.push_str(&format!(
-                r#"<button class="chip-btn" onclick="send('ext:popup:{}')">{}</button>"#,
-                esc(&ext.id),
-                if en { "Popup" } else { "Popup" }
+                r#"<button class="chip-btn" onclick="send('ext:popup:{}')">Popup</button>"#,
+                esc_js_attr(&ext.id),
             ));
         }
         if ext.enabled && !ext.options.is_empty() && !ext.wv_id.is_empty() {
@@ -1406,7 +1611,11 @@ pub fn render_ext_popover_html(app: &App) -> String {
     if app.extensions.is_empty() {
         rows.push_str(&format!(
             r#"<div class="empty"><b>{}</b><div>{}</div></div>"#,
-            if en { "No extensions installed" } else { "Belum ada ekstensi" },
+            if en {
+                "No extensions installed"
+            } else {
+                "Belum ada ekstensi"
+            },
             if en {
                 "Open Chrome Web Store or Manage Extensions to install MV2/MV3 extensions."
             } else {
@@ -1417,7 +1626,11 @@ pub fn render_ext_popover_html(app: &App) -> String {
         if !active_exts.is_empty() {
             rows.push_str(&format!(
                 r#"<div class="sec">{}</div><div class="sec-sub">{}</div>"#,
-                if en { "Active Extensions" } else { "Ekstensi Aktif" },
+                if en {
+                    "Active Extensions"
+                } else {
+                    "Ekstensi Aktif"
+                },
                 if en {
                     "Click an extension to open its popup, or pin it to the toolbar."
                 } else {
@@ -1425,19 +1638,27 @@ pub fn render_ext_popover_html(app: &App) -> String {
                 }
             ));
             for ext in &active_exts {
-                let mono = ext_monogram(&ext.name);
-                let pin_cls = if ext.pinned { "icon-btn pinned" } else { "icon-btn" };
+                let mono = esc(&ext_monogram(&ext.name));
+                let pin_cls = if ext.pinned {
+                    "icon-btn pinned"
+                } else {
+                    "icon-btn"
+                };
                 let pin_tip = if ext.pinned {
-                    if en { "Unpin from toolbar" } else { "Lepas dari toolbar" }
+                    if en {
+                        "Unpin from toolbar"
+                    } else {
+                        "Lepas dari toolbar"
+                    }
                 } else if en {
                     "Pin to toolbar"
                 } else {
                     "Sematkan ke toolbar"
                 };
                 let open_cmd = if ext.popup_url().is_some() {
-                    format!("ext:popup:{}", esc(&ext.id))
+                    format!("ext:popup:{}", esc_js_attr(&ext.id))
                 } else if ext.options_url().is_some() {
-                    format!("ext:options:{}", esc(&ext.id))
+                    format!("ext:options:{}", esc_js_attr(&ext.id))
                 } else {
                     "ext:manage".to_string()
                 };
@@ -1445,7 +1666,7 @@ pub fn render_ext_popover_html(app: &App) -> String {
                     format!(
                         r#"<button class="icon-btn" title="{}" onclick="event.stopPropagation();send('ext:options:{}')">⚙</button>"#,
                         if en { "Options" } else { "Opsi" },
-                        esc(&ext.id)
+                        esc_js_attr(&ext.id)
                     )
                 } else {
                     String::new()
@@ -1479,7 +1700,7 @@ pub fn render_ext_popover_html(app: &App) -> String {
                 if en { "Disabled" } else { "Nonaktif" }
             ));
             for ext in &inactive_exts {
-                let mono = ext_monogram(&ext.name);
+                let mono = esc(&ext_monogram(&ext.name));
                 rows.push_str(&format!(
                     r#"<div class="row off" onclick="send('ext:toggle:{}')">
   <div class="ava off">{mono}</div>
@@ -1547,8 +1768,12 @@ html,body{{height:100%;background:{bg};color:{text};font:13px/1.4 'Segoe UI',sys
 <script>function send(m){{if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage(m);}}</script>
 </body></html>"#,
         if en { "Extensions" } else { "Ekstensi" },
-        if en { "Manage Extensions" } else { "Kelola Ekstensi" },
-        if en { "Web Store" } else { "Web Store" },
+        if en {
+            "Manage Extensions"
+        } else {
+            "Kelola Ekstensi"
+        },
+        "Web Store",
     )
 }
 
@@ -1638,13 +1863,21 @@ pub fn render_quick_menu_html(app: &App) -> String {
     let en = app.language.is_en();
     let cur_group = app.tabs.get(app.active).map(|t| t.group_color).unwrap_or(0);
     let dots = render_group_dots(cur_group, "qm:group:", en);
-    let fs_chk = if app.zen_mode { r#"<span class="chk">✓</span>"# } else { "" };
+    let fs_chk = if app.zen_mode {
+        r#"<span class="chk">✓</span>"#
+    } else {
+        ""
+    };
     let ext_chk = if app.panel_open && app.panel_tab == PanelTab::Ekstensi {
         r#"<span class="chk">✓</span>"#
     } else {
         ""
     };
-    let set_chk = if app.settings_open { r#"<span class="chk">✓</span>"# } else { "" };
+    let set_chk = if app.settings_open {
+        r#"<span class="chk">✓</span>"#
+    } else {
+        ""
+    };
     let body = format!(
         r#"<div class="mi" onclick="send('qm:burn')"><span>{}</span></div>
 <div class="mi" onclick="send('qm:private')"><span>{}</span></div>
@@ -1659,13 +1892,41 @@ pub fn render_quick_menu_html(app: &App) -> String {
 <div class="sep"></div>
 <div class="mi" onclick="send('qm:extensions')"><span>{}</span>{ext_chk}</div>
 <div class="mi" onclick="send('qm:settings')"><span>{}</span>{set_chk}</div>"#,
-        if en { "New Burn Tab (temporary)" } else { "Buka Burn Tab (sementara)" },
-        if en { "New Private Window" } else { "Jendela Privat Baru" },
-        if en { "Active Tab Group Color" } else { "Warna Grup Tab Aktif" },
-        if en { "Reader Mode" } else { "Mode Baca (Reader)" },
-        if en { "Picture-in-Picture (Video)" } else { "Video Mengambang (PiP)" },
-        if en { "FullScreen Mode" } else { "Mode FullScreen" },
-        if en { "Print Page..." } else { "Cetak Halaman..." },
+        if en {
+            "New Burn Tab (temporary)"
+        } else {
+            "Buka Burn Tab (sementara)"
+        },
+        if en {
+            "New Private Window"
+        } else {
+            "Jendela Privat Baru"
+        },
+        if en {
+            "Active Tab Group Color"
+        } else {
+            "Warna Grup Tab Aktif"
+        },
+        if en {
+            "Reader Mode"
+        } else {
+            "Mode Baca (Reader)"
+        },
+        if en {
+            "Picture-in-Picture (Video)"
+        } else {
+            "Video Mengambang (PiP)"
+        },
+        if en {
+            "FullScreen Mode"
+        } else {
+            "Mode FullScreen"
+        },
+        if en {
+            "Print Page..."
+        } else {
+            "Cetak Halaman..."
+        },
         if en { "Extensions" } else { "Ekstensi" },
         if en { "Settings" } else { "Pengaturan" },
     );
@@ -1713,9 +1974,17 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
             (false, true) => "Mute tab",
         },
         if en { "Sleep tab" } else { "Tidurkan tab" },
-        if en { "Tab Group Color" } else { "Warna Grup Tab" },
+        if en {
+            "Tab Group Color"
+        } else {
+            "Warna Grup Tab"
+        },
         render_group_dots(cur_group, &format!("tm:group:{index}:"), en),
-        if en { "New Burn Tab (temporary)" } else { "Buka Burn Tab (sementara)" },
+        if en {
+            "New Burn Tab (temporary)"
+        } else {
+            "Buka Burn Tab (sementara)"
+        },
         sleep_cls = if is_active { " dis" } else { "" },
     );
 
@@ -1737,7 +2006,11 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
         r#"<div class="sep"></div>
 <div class="mi" onclick="send('tm:close_others:{index}')"><span>{}</span></div>
 <div class="mi danger" onclick="send('tm:close:{index}')"><span>{}</span></div>"#,
-        if en { "Close other tabs" } else { "Tutup tab lain" },
+        if en {
+            "Close other tabs"
+        } else {
+            "Tutup tab lain"
+        },
         if en { "Close tab" } else { "Tutup tab" },
     ));
     popover_shell_html(app, &body)

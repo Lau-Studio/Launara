@@ -18,20 +18,20 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Environment8, ICoreWebView2Environment9, ICoreWebView2EnvironmentOptions,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
     ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Profile7, ICoreWebView2Settings2,
-    ICoreWebView2Settings4,
-    ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_16, ICoreWebView2_19,
-    ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_COLOR,
-    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_DOWNLOAD_STATE,
-    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
-    COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, COREWEBVIEW2_PROCESS_KIND,
-    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
-    COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    ICoreWebView2Settings4, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_16,
+    ICoreWebView2_19, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8,
+    COREWEBVIEW2_COLOR, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_DOWNLOAD_STATE,
+    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER,
+    COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
@@ -69,11 +69,11 @@ pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bo
     }
     if ctrl && !alt {
         return match vk {
-            0x09 | 0x21 | 0x22 => true,                                    // Ctrl+Tab (+Shift), Ctrl+PgUp, Ctrl+PgDn
-            0x31..=0x39 => true,                                           // Ctrl+1..9 (lompat tab)
+            0x09 | 0x21 | 0x22 => true, // Ctrl+Tab (+Shift), Ctrl+PgUp, Ctrl+PgDn
+            0x31..=0x39 => true,        // Ctrl+1..9 (lompat tab)
             0x42 | 0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0x4B | 0x50 | 0xBC => true, // B, T, W, L, R, D, F, J, K, P (print), ','
-            0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true,               // Zoom + / - / 0
-            0x41 | 0x4E | 0x47 | 0x55 if shift => true,                    // Ctrl+Shift+A, N (InPrivate), G (Tab Group), U (Burn Tab)
+            0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true, // Zoom + / - / 0
+            0x41 | 0x4E | 0x47 | 0x55 if shift => true, // Ctrl+Shift+A, N (InPrivate), G (Tab Group), U (Burn Tab)
             _ => false,
         };
     }
@@ -322,8 +322,12 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
             .replace('"', "&quot;")
     };
     let (title, detail) = match status {
-        1 | 2 | 3 | 4 | 5 => (
-            if en { "Connection is not private" } else { "Koneksi tidak aman (SSL)" },
+        1..=5 => (
+            if en {
+                "Connection is not private"
+            } else {
+                "Koneksi tidak aman (SSL)"
+            },
             if en {
                 "The site's security certificate could not be verified."
             } else {
@@ -331,7 +335,11 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
             },
         ),
         6 => (
-            if en { "Could not connect to server" } else { "Gagal terhubung ke server" },
+            if en {
+                "Could not connect to server"
+            } else {
+                "Gagal terhubung ke server"
+            },
             if en {
                 "The server refused or reset the connection."
             } else {
@@ -339,7 +347,11 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
             },
         ),
         7 => (
-            if en { "Connection timed out" } else { "Waktu koneksi habis" },
+            if en {
+                "Connection timed out"
+            } else {
+                "Waktu koneksi habis"
+            },
             if en {
                 "The site took too long to respond."
             } else {
@@ -347,7 +359,11 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
             },
         ),
         11 => (
-            if en { "Site cannot be reached" } else { "Situs tidak ditemukan" },
+            if en {
+                "Site cannot be reached"
+            } else {
+                "Situs tidak ditemukan"
+            },
             if en {
                 "Check the address spelling or your internet connection."
             } else {
@@ -355,7 +371,11 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
             },
         ),
         14 => (
-            if en { "No internet connection" } else { "Tidak ada koneksi internet" },
+            if en {
+                "No internet connection"
+            } else {
+                "Tidak ada koneksi internet"
+            },
             if en {
                 "You appear to be offline. Reconnect and try again."
             } else {
@@ -363,7 +383,11 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
             },
         ),
         _ => (
-            if en { "Page failed to load" } else { "Halaman gagal dimuat" },
+            if en {
+                "Page failed to load"
+            } else {
+                "Halaman gagal dimuat"
+            },
             if en {
                 "An error occurred while loading this page."
             } else {
@@ -544,7 +568,8 @@ static PERMISSION_DECISIONS: std::sync::Mutex<Vec<(String, i32, bool)>> =
 static BLOCKER_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static BLOCKER_ALLOW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static BLOCKED_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static PRIVACY_FORCE_HTTPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PRIVACY_FORCE_HTTPS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static PRIVACY_STRIP_TRACKERS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static PRIVACY_PASSWORD_AUTOSAVE: std::sync::atomic::AtomicBool =
@@ -690,17 +715,14 @@ pub struct DownloadItem {
 struct DownloadOpHolder(ICoreWebView2DownloadOperation);
 unsafe impl Send for DownloadOpHolder {}
 
-static NEXT_DOWNLOAD_ID: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(1);
+static NEXT_DOWNLOAD_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 static DOWNLOAD_OPS: std::sync::Mutex<Vec<(usize, DownloadOpHolder)>> =
     std::sync::Mutex::new(Vec::new());
-static DOWNLOAD_UPDATES: std::sync::Mutex<Vec<DownloadItem>> =
-    std::sync::Mutex::new(Vec::new());
+static DOWNLOAD_UPDATES: std::sync::Mutex<Vec<DownloadItem>> = std::sync::Mutex::new(Vec::new());
 static DOWNLOAD_SPEEDS: std::sync::Mutex<Vec<(usize, i64, std::time::Instant, u64)>> =
     std::sync::Mutex::new(Vec::new());
 static DOWNLOAD_PAUSED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
-static DOWNLOAD_ASK_PATH: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static DOWNLOAD_ASK_PATH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static DOWNLOAD_CUSTOM_DIR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Perbarui preferensi unduhan ("Tanya lokasi simpan" & folder kustom).
@@ -761,7 +783,11 @@ fn snapshot_download(id: usize, op: &ICoreWebView2DownloadOperation, path: &str)
                 if dt >= 0.35 {
                     let db = (received - entry.1).max(0) as f64;
                     let cur = (db / dt) as u64;
-                    entry.3 = if entry.3 == 0 { cur } else { (entry.3 * 3 + cur) / 4 };
+                    entry.3 = if entry.3 == 0 {
+                        cur
+                    } else {
+                        (entry.3 * 3 + cur) / 4
+                    };
                     entry.1 = received;
                     entry.2 = now;
                 }
@@ -824,7 +850,10 @@ pub fn take_download_updates() -> Vec<DownloadItem> {
 
 /// True bila masih ada unduhan yang sedang berjalan.
 pub fn has_active_downloads() -> bool {
-    DOWNLOAD_OPS.lock().map(|ops| !ops.is_empty()).unwrap_or(false)
+    DOWNLOAD_OPS
+        .lock()
+        .map(|ops| !ops.is_empty())
+        .unwrap_or(false)
 }
 
 /// Jeda unduhan yang sedang berjalan.
@@ -948,16 +977,17 @@ pub fn attach_popup_window(
             Ok(())
         }),
     );
-    let controller = match create_res.and_then(|_| rx.recv().map_err(|_| webview2_com::Error::TaskCanceled)) {
-        Ok(c) => c,
-        Err(e) => {
-            unsafe {
-                let _ = req.args.SetHandled(true);
-                let _ = req.deferral.Complete();
+    let controller =
+        match create_res.and_then(|_| rx.recv().map_err(|_| webview2_com::Error::TaskCanceled)) {
+            Ok(c) => c,
+            Err(e) => {
+                unsafe {
+                    let _ = req.args.SetHandled(true);
+                    let _ = req.deferral.Complete();
+                }
+                return Err(format!("{e:?}"));
             }
-            return Err(format!("{e:?}"));
-        }
-    };
+        };
     let webview = match unsafe { controller.CoreWebView2() } {
         Ok(w) => w,
         Err(e) => {
@@ -1330,7 +1360,8 @@ pub fn create_tab_view(
                         } else {
                             String::new()
                         };
-                        let (mut has_pos, mut has_size, mut w, mut h) = (false, false, 540i32, 680i32);
+                        let (mut has_pos, mut has_size, mut w, mut h) =
+                            (false, false, 540i32, 680i32);
                         if let Ok(feat) = args.WindowFeatures() {
                             let mut bp = windows::core::BOOL(0);
                             let mut bs = windows::core::BOOL(0);
@@ -1493,17 +1524,11 @@ pub fn create_tab_view(
                 } else {
                     String::new()
                 };
-                let allowed = BLOCKER_ALLOW
-                    .lock()
-                    .map(|l| l.clone())
-                    .unwrap_or_default();
+                let allowed = BLOCKER_ALLOW.lock().map(|l| l.clone()).unwrap_or_default();
                 if crate::settings::should_block_resource(&req_url, &page_url, true, &allowed) {
-                    if let Ok(resp) = env_for_res.CreateWebResourceResponse(
-                        None,
-                        204,
-                        w!("No Content"),
-                        w!(""),
-                    ) {
+                    if let Ok(resp) =
+                        env_for_res.CreateWebResourceResponse(None, 204, w!("No Content"), w!(""))
+                    {
                         let _ = args.SetResponse(&resp);
                         BLOCKED_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
@@ -1633,7 +1658,8 @@ pub fn create_tab_view(
                             for (dst, src) in buf.iter_mut().zip(path.encode_utf16()) {
                                 *dst = src;
                             }
-                            let filter: Vec<u16> = "All Files (*.*)\0*.*\0\0".encode_utf16().collect();
+                            let filter: Vec<u16> =
+                                "All Files (*.*)\0*.*\0\0".encode_utf16().collect();
                             let mut ofn = OPENFILENAMEW {
                                 lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
                                 hwndOwner: parent,
@@ -1654,8 +1680,8 @@ pub fn create_tab_view(
                             }
                         }
                         if let Ok(op) = args.DownloadOperation() {
-                            let dl_id = NEXT_DOWNLOAD_ID
-                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let dl_id =
+                                NEXT_DOWNLOAD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let snap = snapshot_download(dl_id, &op, &path);
                             if let Ok(mut ops) = DOWNLOAD_OPS.lock() {
                                 ops.push((dl_id, DownloadOpHolder(op.clone())));
@@ -1742,13 +1768,12 @@ pub fn create_tab_view(
                                 String::new()
                             };
                             if !sel_text.trim().is_empty() {
-                                let label = if CONTEXT_MENU_EN
-                                    .load(std::sync::atomic::Ordering::Relaxed)
-                                {
-                                    "Save to Evidence Capsule"
-                                } else {
-                                    "Simpan ke Kapsul Bukti"
-                                };
+                                let label =
+                                    if CONTEXT_MENU_EN.load(std::sync::atomic::Ordering::Relaxed) {
+                                        "Save to Evidence Capsule"
+                                    } else {
+                                        "Simpan ke Kapsul Bukti"
+                                    };
                                 let label_w = CoTaskMemPWSTR::from(label);
                                 if let Ok(item) = env9.CreateContextMenuItem(
                                     *label_w.as_ref().as_pcwstr(),
@@ -2204,17 +2229,20 @@ impl TabView {
 
     /// Pasang ekstensi browser (folder berisi `manifest.json`) ke profil WebView2 tab ini
     /// melalui `ICoreWebView2Profile7::AddBrowserExtension`. Mengembalikan `(wv_id, name)`.
-    pub fn add_browser_extension(&self, folder: &std::path::Path) -> Result<(String, String), String> {
+    pub fn add_browser_extension(
+        &self,
+        folder: &std::path::Path,
+    ) -> Result<(String, String), String> {
         use windows::core::Interface;
-        let wv13 = self
-            .webview
-            .cast::<ICoreWebView2_13>()
-            .map_err(|_| "Runtime WebView2 terlalu lama (ICoreWebView2_13 tidak tersedia)".to_string())?;
+        let wv13 = self.webview.cast::<ICoreWebView2_13>().map_err(|_| {
+            "Runtime WebView2 terlalu lama (ICoreWebView2_13 tidak tersedia)".to_string()
+        })?;
         let profile = unsafe { wv13.Profile() }
             .map_err(|e| format!("Gagal mengambil profil WebView2: {e}"))?;
-        let profile7 = profile
-            .cast::<ICoreWebView2Profile7>()
-            .map_err(|_| "Runtime WebView2 belum mendukung Browser Extensions (ICoreWebView2Profile7)".to_string())?;
+        let profile7 = profile.cast::<ICoreWebView2Profile7>().map_err(|_| {
+            "Runtime WebView2 belum mendukung Browser Extensions (ICoreWebView2Profile7)"
+                .to_string()
+        })?;
         let folder_str = folder.to_string_lossy().to_string();
         let (tx, rx) = std::sync::mpsc::channel();
         ProfileAddBrowserExtensionCompletedHandler::wait_for_async_operation(
@@ -2271,34 +2299,37 @@ impl TabView {
             return;
         };
         let target = wv_id.to_string();
-        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list_opt| {
-            if hr.is_err() {
-                return Ok(());
-            }
-            let Some(list) = list_opt else {
-                return Ok(());
-            };
-            unsafe {
-                let mut count = 0u32;
-                if list.Count(&mut count).is_err() {
+        let handler =
+            ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list_opt| {
+                if hr.is_err() {
                     return Ok(());
                 }
-                for i in 0..count {
-                    if let Ok(ext) = list.GetValueAtIndex(i) {
-                        let mut id_p = PWSTR::null();
-                        if ext.Id(&mut id_p).is_ok() {
-                            let id = webview2_com::take_pwstr(id_p);
-                            if id.eq_ignore_ascii_case(&target) {
-                                let h = BrowserExtensionEnableCompletedHandler::create(Box::new(|_| Ok(())));
-                                let _ = ext.Enable(enabled, &h);
-                                break;
+                let Some(list) = list_opt else {
+                    return Ok(());
+                };
+                unsafe {
+                    let mut count = 0u32;
+                    if list.Count(&mut count).is_err() {
+                        return Ok(());
+                    }
+                    for i in 0..count {
+                        if let Ok(ext) = list.GetValueAtIndex(i) {
+                            let mut id_p = PWSTR::null();
+                            if ext.Id(&mut id_p).is_ok() {
+                                let id = webview2_com::take_pwstr(id_p);
+                                if id.eq_ignore_ascii_case(&target) {
+                                    let h = BrowserExtensionEnableCompletedHandler::create(
+                                        Box::new(|_| Ok(())),
+                                    );
+                                    let _ = ext.Enable(enabled, &h);
+                                    break;
+                                }
                             }
                         }
                     }
                 }
-            }
-            Ok(())
-        }));
+                Ok(())
+            }));
         unsafe {
             let _ = profile7.GetBrowserExtensions(&handler);
         }
@@ -2317,34 +2348,37 @@ impl TabView {
             return;
         };
         let target = wv_id.to_string();
-        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list_opt| {
-            if hr.is_err() {
-                return Ok(());
-            }
-            let Some(list) = list_opt else {
-                return Ok(());
-            };
-            unsafe {
-                let mut count = 0u32;
-                if list.Count(&mut count).is_err() {
+        let handler =
+            ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list_opt| {
+                if hr.is_err() {
                     return Ok(());
                 }
-                for i in 0..count {
-                    if let Ok(ext) = list.GetValueAtIndex(i) {
-                        let mut id_p = PWSTR::null();
-                        if ext.Id(&mut id_p).is_ok() {
-                            let id = webview2_com::take_pwstr(id_p);
-                            if id.eq_ignore_ascii_case(&target) {
-                                let h = BrowserExtensionRemoveCompletedHandler::create(Box::new(|_| Ok(())));
-                                let _ = ext.Remove(&h);
-                                break;
+                let Some(list) = list_opt else {
+                    return Ok(());
+                };
+                unsafe {
+                    let mut count = 0u32;
+                    if list.Count(&mut count).is_err() {
+                        return Ok(());
+                    }
+                    for i in 0..count {
+                        if let Ok(ext) = list.GetValueAtIndex(i) {
+                            let mut id_p = PWSTR::null();
+                            if ext.Id(&mut id_p).is_ok() {
+                                let id = webview2_com::take_pwstr(id_p);
+                                if id.eq_ignore_ascii_case(&target) {
+                                    let h = BrowserExtensionRemoveCompletedHandler::create(
+                                        Box::new(|_| Ok(())),
+                                    );
+                                    let _ = ext.Remove(&h);
+                                    break;
+                                }
                             }
                         }
                     }
                 }
-            }
-            Ok(())
-        }));
+                Ok(())
+            }));
         unsafe {
             let _ = profile7.GetBrowserExtensions(&handler);
         }
@@ -2366,7 +2400,11 @@ impl TabView {
         unsafe {
             let _ = self.controller.ZoomFactor(&mut z);
         }
-        if z.is_finite() && z > 0.1 { z } else { 1.0 }
+        if z.is_finite() && z > 0.1 {
+            z
+        } else {
+            1.0
+        }
     }
 
     /// Jalankan skrip di halaman; hasil JSON antre dan diteruskan
@@ -2407,12 +2445,7 @@ impl TabView {
     /// True bila halaman saat ini menampilkan elemen fullscreen (mis. video).
     pub fn contains_fullscreen(&self) -> bool {
         let mut val = windows::core::BOOL(0);
-        unsafe {
-            self.webview
-                .ContainsFullScreenElement(&mut val)
-                .is_ok()
-                && val.as_bool()
-        }
+        unsafe { self.webview.ContainsFullScreenElement(&mut val).is_ok() && val.as_bool() }
     }
 
     /// Atur faktor zoom WebView2 (mis. 1.0 = 100%, 1.25 = 125%).
@@ -2500,9 +2533,7 @@ impl TabView {
                     let _ = wv11.remove_ContextMenuRequested(tok);
                 }
             }
-            let _ = self
-                .webview
-                .remove_ProcessFailed(self.token_process_failed);
+            let _ = self.webview.remove_ProcessFailed(self.token_process_failed);
             let _ = self
                 .webview
                 .remove_WindowCloseRequested(self.token_window_close);
@@ -2679,7 +2710,7 @@ mod tests {
         assert!(is_browser_accelerator(true, false, false, 0xBB)); // Ctrl++
         assert!(is_browser_accelerator(true, false, false, 0xBD)); // Ctrl+-
         assert!(is_browser_accelerator(true, false, false, 0x30)); // Ctrl+0
-        // Tombol milik halaman tidak boleh dicegat
+                                                                   // Tombol milik halaman tidak boleh dicegat
         assert!(!is_browser_accelerator(true, false, false, 0x43)); // Ctrl+C
         assert!(!is_browser_accelerator(true, false, false, 0x56)); // Ctrl+V
         assert!(!is_browser_accelerator(true, false, false, 0x41)); // Ctrl+A
@@ -2700,7 +2731,11 @@ mod tests {
             false,
             false
         ));
-        assert!(!is_oauth_or_popup("https://rust-lang.org/learn", false, false));
+        assert!(!is_oauth_or_popup(
+            "https://rust-lang.org/learn",
+            false,
+            false
+        ));
     }
 
     #[test]

@@ -33,8 +33,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
-    DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DWMWCP_ROUNDSMALL,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC,
@@ -136,8 +136,9 @@ const WM_EXT_DONE: u32 = WM_APP + 16;
 
 static UPDATE_RESULT: std::sync::Mutex<Option<crate::updater::UpdateOutcome>> =
     std::sync::Mutex::new(None);
-static EXT_INSTALL_RESULT: std::sync::Mutex<Option<Result<crate::extensions::ExtensionRecord, String>>> =
-    std::sync::Mutex::new(None);
+static EXT_INSTALL_RESULT: std::sync::Mutex<
+    Option<Result<crate::extensions::ExtensionRecord, String>>,
+> = std::sync::Mutex::new(None);
 const EN_CHANGE: u32 = 0x0300;
 const VK_UP_CODE: usize = 0x26;
 const VK_DOWN_CODE: usize = 0x28;
@@ -612,6 +613,7 @@ pub struct App {
     ext_popup_hwnd: Option<HWND>,
     ext_popover_hwnd: Option<HWND>,
     ext_popover_view: Option<webview::PanelView>,
+    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu
     pub search: SearchEngine,
     pub startup_restore: bool,
     pub show_bookmarks: bool,
@@ -836,10 +838,8 @@ impl App {
             let hbm = CreateDIBSection(Some(hdc_mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
             if let Ok(hbm) = hbm {
                 if !bits.is_null() {
-                    let pixels = std::slice::from_raw_parts_mut(
-                        bits as *mut u32,
-                        (size * size) as usize,
-                    );
+                    let pixels =
+                        std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
                     let r_inner = (rad as f32) - 0.5;
                     for py in 0..size {
                         for px in 0..size {
@@ -868,10 +868,7 @@ impl App {
                         }
                     }
                     let old = SelectObject(hdc_mem, hbm.into());
-                    let sz = SIZE {
-                        cx: size,
-                        cy: size,
-                    };
+                    let sz = SIZE { cx: size, cy: size };
                     let src_pt = POINT { x: 0, y: 0 };
                     let blend = BLENDFUNCTION {
                         BlendOp: AC_SRC_OVER as u8,
@@ -904,9 +901,9 @@ impl App {
 
     fn peek_acrylic_abgr(&self) -> u32 {
         let c = theme::colors(self.theme);
-        let r = ((c.bar >> 16) & 0xff) as u32;
-        let g = ((c.bar >> 8) & 0xff) as u32;
-        let b = (c.bar & 0xff) as u32;
+        let r = (c.bar >> 16) & 0xff;
+        let g = (c.bar >> 8) & 0xff;
+        let b = c.bar & 0xff;
         // 0x99 (~60% solid = 40% transparan blur) dengan warna gelap c.bar
         (0x99u32 << 24) | (b << 16) | (g << 8) | r
     }
@@ -1157,7 +1154,10 @@ impl App {
                 }
             } else {
                 let cx = (anchor.left + anchor.right - tw) / 2;
-                let clamped_x = cx.clamp(self.scale(8), (self.client_w - tw - self.scale(8)).max(self.scale(8)));
+                let clamped_x = cx.clamp(
+                    self.scale(8),
+                    (self.client_w - tw - self.scale(8)).max(self.scale(8)),
+                );
                 let y = if anchor.bottom + th + self.scale(8) > self.client_h {
                     (anchor.top - th - self.scale(6)).max(self.scale(4))
                 } else {
@@ -1590,7 +1590,10 @@ return window.__lnrFindIdx+"/"+count;
         if !unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
             return;
         }
-        let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let end = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
         let path = String::from_utf16_lossy(&file_buf[..end]);
         let Ok(content) = std::fs::read_to_string(&path) else {
             self.toast(
@@ -1624,7 +1627,10 @@ return window.__lnrFindIdx+"/"+count;
             BROWSEINFOW,
         };
         let title_w: Vec<u16> = self
-            .tr("Pilih folder unduhan Launara", "Choose Launara download folder")
+            .tr(
+                "Pilih folder unduhan Launara",
+                "Choose Launara download folder",
+            )
             .encode_utf16()
             .chain(Some(0))
             .collect();
@@ -1657,9 +1663,10 @@ return window.__lnrFindIdx+"/"+count;
             GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
         };
         let mut file_buf = vec![0u16; 520];
-        let filter: Vec<u16> = "HTML Bookmarks (*.html;*.htm)\0*.html;*.htm\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
+        let filter: Vec<u16> =
+            "HTML Bookmarks (*.html;*.htm)\0*.html;*.htm\0All Files (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
         let mut ofn = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: self.hwnd,
@@ -1673,7 +1680,10 @@ return window.__lnrFindIdx+"/"+count;
         if !ok {
             return;
         }
-        let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let end = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
         let path = String::from_utf16_lossy(&file_buf[..end]);
         let Ok(html) = std::fs::read_to_string(&path) else {
             self.toast(
@@ -1704,10 +1714,7 @@ return window.__lnrFindIdx+"/"+count;
             return self.tr("Memeriksa...", "Checking...").to_string();
         }
         if let Some((ref tag, _, _)) = self.update_available {
-            return format!(
-                "{} {tag}",
-                self.tr("Klik untuk pasang", "Click to install")
-            );
+            return format!("{} {tag}", self.tr("Klik untuk pasang", "Click to install"));
         }
         if let Some(ref note) = self.update_note {
             return note.clone();
@@ -1727,15 +1734,16 @@ return window.__lnrFindIdx+"/"+count;
             self.update_checking = true;
             self.update_note = Some(format!(
                 "{} {tag}...",
-                self.tr("Mengunduh & verifikasi SHA-256", "Downloading & verifying SHA-256")
+                self.tr(
+                    "Mengunduh & verifikasi SHA-256",
+                    "Downloading & verifying SHA-256"
+                )
             ));
             self.invalidate();
             let hwnd_val = self.hwnd.0 as usize;
             std::thread::spawn(move || {
-                let res = crate::updater::download_and_verify_update(
-                    &setup_url,
-                    sha_url.as_deref(),
-                );
+                let res =
+                    crate::updater::download_and_verify_update(&setup_url, sha_url.as_deref());
                 match res {
                     Ok(path) => {
                         let _ = std::process::Command::new(&path).arg("--update").spawn();
@@ -1938,10 +1946,12 @@ return window.__lnrFindIdx+"/"+count;
             self.new_tab(&u, Origin::Manual, 0);
             return;
         }
-        // Tutup popup ekstensi sebelumnya bila masih terbuka agar tidak menumpuk.
+        // Tutup popup ekstensi sebelumnya bila masih valid agar tidak menumpuk.
         if let Some(old) = self.ext_popup_hwnd.take() {
             unsafe {
-                let _ = DestroyWindow(old);
+                if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(old)).as_bool() {
+                    let _ = DestroyWindow(old);
+                }
             }
         }
         let Some(env) = self.ensure_env() else {
@@ -1967,7 +1977,8 @@ return window.__lnrFindIdx+"/"+count;
             let _ = ClientToScreen(self.hwnd, &mut pt);
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
-        let px = pt.x.clamp(wr.left + 8, (wr.right - pw - 8).max(wr.left + 8));
+        let px =
+            pt.x.clamp(wr.left + 8, (wr.right - pw - 8).max(wr.left + 8));
         let py = pt.y.clamp(wr.top + 8, (wr.bottom - ph - 8).max(wr.top + 8));
         let title_w: Vec<u16> = ext.name.encode_utf16().chain(std::iter::once(0)).collect();
         let prof = webview::profile_name_for_ruang(self.active_ruang, self.is_private);
@@ -2007,13 +2018,9 @@ return window.__lnrFindIdx+"/"+count;
             );
             let mut rc = RECT::default();
             let _ = GetClientRect(popup_hwnd, &mut rc);
-            if let Ok(view) = webview::attach_url_popup_window(
-                &env,
-                popup_hwnd,
-                &u,
-                Some(&prof),
-                self.is_private,
-            ) {
+            if let Ok(view) =
+                webview::attach_url_popup_window(&env, popup_hwnd, &u, Some(&prof), self.is_private)
+            {
                 view.set_bounds(rc);
                 let boxed = Box::into_raw(Box::new(view));
                 SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, boxed as isize);
@@ -3206,7 +3213,9 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
-    fn ensure_env(&mut self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment> {
+    fn ensure_env(
+        &mut self,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment> {
         if let Some(env) = &self.env {
             return Some(env.clone());
         }
@@ -3312,7 +3321,10 @@ return window.__lnrFindIdx+"/"+count;
             self.buat_kapsul();
             return;
         }
-        if let Some(id) = msg.strip_prefix("kapsul:open:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("kapsul:open:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             if let Some(k) = self.kapsuls.iter().find(|k| k.id == id) {
                 let (url, parent) = (k.url.clone(), k.tab_id);
                 if !url.is_empty() && url != "about:blank" {
@@ -3321,7 +3333,10 @@ return window.__lnrFindIdx+"/"+count;
             }
             return;
         }
-        if let Some(id) = msg.strip_prefix("kapsul:copy:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("kapsul:copy:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             if let Some(k) = self.kapsuls.iter().find(|k| k.id == id) {
                 let text = if k.ai && !k.result.trim().is_empty() {
                     k.result.clone()
@@ -3336,7 +3351,10 @@ return window.__lnrFindIdx+"/"+count;
             }
             return;
         }
-        if let Some(id) = msg.strip_prefix("kapsul:del:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("kapsul:del:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             self.kapsuls.retain(|k| k.id != id);
             for kl in &mut self.klaims {
                 kl.kapsul_ids.retain(|&kid| kid != id);
@@ -3391,7 +3409,10 @@ return window.__lnrFindIdx+"/"+count;
             }
             return;
         }
-        if let Some(id) = msg.strip_prefix("klaim:del:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("klaim:del:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             self.klaims.retain(|k| k.id != id);
             self.dirty = true;
             self.refresh_panel_ui();
@@ -3411,7 +3432,10 @@ return window.__lnrFindIdx+"/"+count;
             self.refresh_panel_ui();
             return;
         }
-        if let Some(idx) = msg.strip_prefix("jejak:switch:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(idx) = msg
+            .strip_prefix("jejak:switch:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             self.switch_tab(idx);
             self.refresh_panel_ui();
             return;
@@ -3429,17 +3453,26 @@ return window.__lnrFindIdx+"/"+count;
         }
         if msg == "pantau:check_all" {
             self.queue_pantau_checks();
-            self.toast(self.tr("Memeriksa pantauan...", "Checking watches...").to_string());
+            self.toast(
+                self.tr("Memeriksa pantauan...", "Checking watches...")
+                    .to_string(),
+            );
             return;
         }
-        if let Some(id) = msg.strip_prefix("pantau:check:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("pantau:check:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             if !self.pantau_queue.contains(&id) {
                 self.pantau_queue.push(id);
                 self.pantau_next();
             }
             return;
         }
-        if let Some(id) = msg.strip_prefix("pantau:open:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("pantau:open:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             let target = self.pantaus.iter_mut().find(|p| p.id == id).map(|p| {
                 p.changed = false;
                 p.url.clone()
@@ -3451,7 +3484,10 @@ return window.__lnrFindIdx+"/"+count;
             }
             return;
         }
-        if let Some(id) = msg.strip_prefix("pantau:del:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("pantau:del:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             self.pantaus.retain(|p| p.id != id);
             self.dirty = true;
             self.refresh_panel_ui();
@@ -3475,7 +3511,10 @@ return window.__lnrFindIdx+"/"+count;
             }
             return;
         }
-        if let Some(id) = msg.strip_prefix("prompt:copy:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("prompt:copy:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             if let Some(pr) = self.prompts.iter().find(|p| p.id == id) {
                 let body = pr.body().to_string();
                 if self.clipboard_set(&body) {
@@ -3484,14 +3523,20 @@ return window.__lnrFindIdx+"/"+count;
             }
             return;
         }
-        if let Some(id) = msg.strip_prefix("prompt:use:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("prompt:use:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             if let Some(pr) = self.prompts.iter().find(|p| p.id == id) {
                 let body = pr.body().to_string();
                 self.mulai_kirim_ke_ai(body);
             }
             return;
         }
-        if let Some(id) = msg.strip_prefix("prompt:del:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("prompt:del:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             self.prompts.retain(|p| p.id != id);
             self.dirty = true;
             self.refresh_panel_ui();
@@ -3523,7 +3568,10 @@ return window.__lnrFindIdx+"/"+count;
             self.refresh_panel_ui();
             return;
         }
-        if let Some(id) = msg.strip_prefix("dl:pause:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("dl:pause:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             webview::pause_download(id);
             if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
                 d.paused = true;
@@ -3531,7 +3579,10 @@ return window.__lnrFindIdx+"/"+count;
             self.refresh_panel_ui();
             return;
         }
-        if let Some(id) = msg.strip_prefix("dl:resume:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("dl:resume:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             webview::resume_download(id);
             if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
                 d.paused = false;
@@ -3550,17 +3601,26 @@ return window.__lnrFindIdx+"/"+count;
             self.choose_download_dir();
             return;
         }
-        if let Some(id) = msg.strip_prefix("dl:cancel:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("dl:cancel:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             webview::cancel_download(id);
             return;
         }
-        if let Some(id) = msg.strip_prefix("dl:open:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("dl:open:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
                 Self::open_path_shell(&d.path, false);
             }
             return;
         }
-        if let Some(id) = msg.strip_prefix("dl:folder:").and_then(|s| s.parse::<usize>().ok()) {
+        if let Some(id) = msg
+            .strip_prefix("dl:folder:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
             if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
                 Self::open_path_shell(&d.path, true);
             }
@@ -3601,9 +3661,7 @@ return window.__lnrFindIdx+"/"+count;
         }
         if msg == "byok:del_key" {
             let _ = crate::ai_byok::delete_api_key();
-            self.toast(
-                self.tr("Kunci API dihapus", "API key deleted").to_string(),
-            );
+            self.toast(self.tr("Kunci API dihapus", "API key deleted").to_string());
             self.refresh_panel_ui();
             return;
         }
@@ -3877,8 +3935,14 @@ return window.__lnrFindIdx+"/"+count;
         };
         self.creating = true;
         let prof = webview::profile_name_for_ruang(self.active_ruang, self.is_private);
-        let result =
-            webview::create_tab_view(&env, self.hwnd, AI_VIEW_ID, &url, Some(&prof), self.is_private);
+        let result = webview::create_tab_view(
+            &env,
+            self.hwnd,
+            AI_VIEW_ID,
+            &url,
+            Some(&prof),
+            self.is_private,
+        );
         self.creating = false;
         match result {
             Ok(view) => {
@@ -4499,9 +4563,8 @@ return window.__lnrFindIdx+"/"+count;
                         .find(|t| t.id == tab_id)
                         .map(|t| (t.title.clone(), t.url.clone()))
                         .unwrap_or_default();
-                    let combined = format!(
-                        "{byok_p}\n\n---\nHalaman: {title}\nURL: {url}\n\n{text}"
-                    );
+                    let combined =
+                        format!("{byok_p}\n\n---\nHalaman: {title}\nURL: {url}\n\n{text}");
                     self.send_byok_chat(combined);
                 } else {
                     self.selesai_kirim_ke_ai(tab_id, text);
@@ -4697,7 +4760,8 @@ return window.__lnrFindIdx+"/"+count;
         };
         if !self.edit_in_peek {
             let edit_h = s(20);
-            let edit_y = edit_rect.top + ((edit_rect.bottom - edit_rect.top - edit_h) / 2).max(s(2));
+            let edit_y =
+                edit_rect.top + ((edit_rect.bottom - edit_rect.top - edit_h) / 2).max(s(2));
             unsafe {
                 let _ = MoveWindow(
                     self.edit,
@@ -4751,19 +4815,13 @@ return window.__lnrFindIdx+"/"+count;
                 }
             }
         }
-        let content_top = lay
-            .find_bar
-            .map(|r| r.bottom)
-            .unwrap_or(lay.chrome_h);
+        let content_top = lay.find_bar.map(|r| r.bottom).unwrap_or(lay.chrome_h);
         let cw = (lay.content_w - lay.left_w).max(1);
         let ch = (self.client_h - content_top).max(1);
         let show_web = !self.firstrun_open && !self.settings_open;
         unsafe {
             let _ = MoveWindow(self.content_host, lay.left_w, content_top, cw, ch, true);
-            let _ = ShowWindow(
-                self.content_host,
-                if show_web { SW_SHOW } else { SW_HIDE },
-            );
+            let _ = ShowWindow(self.content_host, if show_web { SW_SHOW } else { SW_HIDE });
         }
         self.sync_corner_mask();
         let local_bounds = RECT {
@@ -4785,7 +4843,9 @@ return window.__lnrFindIdx+"/"+count;
         // panel lain yang terbuka.
         if let Some(view) = &self.ai_view {
             match lay.ai_rect {
-                Some(r) if !self.edit_mode.is_multi() && !self.firstrun_open && !self.settings_open => {
+                Some(r)
+                    if !self.edit_mode.is_multi() && !self.firstrun_open && !self.settings_open =>
+                {
                     view.set_bounds(r);
                     view.set_visible(true);
                 }
@@ -4870,7 +4930,9 @@ return window.__lnrFindIdx+"/"+count;
                         let mut changed = false;
                         for ext in &mut self.extensions {
                             if ext.enabled && std::path::Path::new(&ext.path).exists() {
-                                if let Ok((wv_id, _)) = view.add_browser_extension(std::path::Path::new(&ext.path)) {
+                                if let Ok((wv_id, _)) =
+                                    view.add_browser_extension(std::path::Path::new(&ext.path))
+                                {
                                     if !wv_id.is_empty() && ext.wv_id != wv_id {
                                         ext.wv_id = wv_id;
                                         changed = true;
@@ -4953,7 +5015,11 @@ return window.__lnrFindIdx+"/"+count;
         self.last_tab_per_ruang.insert(self.active_ruang, id);
         self.create_view(self.active);
         self.dirty = true;
-        self.set_address_text(if url == crate::home_page::HOME_URL { "" } else { url });
+        self.set_address_text(if url == crate::home_page::HOME_URL {
+            ""
+        } else {
+            url
+        });
         self.layout_children();
         self.invalidate();
     }
@@ -5327,7 +5393,13 @@ return window.__lnrFindIdx+"/"+count;
         let extra_ruangs = self.ruangs.iter().filter(|r| r.id != cur_ruang).count() as i32;
         let pop_w = self.scale(236);
         let pop_h = self
-            .scale(308 + if extra_ruangs > 0 { 11 + extra_ruangs * 32 } else { 0 })
+            .scale(
+                308 + if extra_ruangs > 0 {
+                    11 + extra_ruangs * 32
+                } else {
+                    0
+                },
+            )
             .min(self.scale(480));
         let mut pt = POINT {
             x: client_x,
@@ -5337,6 +5409,7 @@ return window.__lnrFindIdx+"/"+count;
             let _ = ClientToScreen(self.hwnd, &mut pt);
         }
         let html = crate::panel_ui::render_tab_menu_html(self, index);
+        self.popover_mode = 3;
         self.show_themed_popover(pt, pop_w, pop_h, &html);
     }
 
@@ -5354,15 +5427,19 @@ return window.__lnrFindIdx+"/"+count;
             let _ = ClientToScreen(self.hwnd, &mut pt);
         }
         let html = crate::panel_ui::render_quick_menu_html(self);
+        self.popover_mode = 2;
         self.show_themed_popover(pt, pop_w, pop_h, &html);
     }
 
     /// Popover kartu Ekstensi modern sinkron tema Launara.
     fn show_extensions_menu(&mut self) {
-        if let Some(h) = self.ext_popover_hwnd {
-            if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool() } {
-                self.hide_extensions_popover();
-                return;
+        if self.popover_mode == 1 {
+            if let Some(h) = self.ext_popover_hwnd {
+                if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool() }
+                {
+                    self.hide_extensions_popover();
+                    return;
+                }
             }
         }
         let lay = ui::layout(self);
@@ -5389,6 +5466,7 @@ return window.__lnrFindIdx+"/"+count;
             let _ = ClientToScreen(self.hwnd, &mut pt);
         }
         let html = crate::panel_ui::render_ext_popover_html(self);
+        self.popover_mode = 1;
         self.show_themed_popover(pt, pop_w, pop_h, &html);
     }
 
@@ -5401,8 +5479,10 @@ return window.__lnrFindIdx+"/"+count;
         unsafe {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
-        let px = pt.x.clamp(wr.left + 8, (wr.right - pop_w - 8).max(wr.left + 8));
-        let py = pt.y.clamp(wr.top + 8, (wr.bottom - pop_h - 8).max(wr.top + 8));
+        let px =
+            pt.x.clamp(wr.left + 8, (wr.right - pop_w - 8).max(wr.left + 8));
+        let py =
+            pt.y.clamp(wr.top + 8, (wr.bottom - pop_h - 8).max(wr.top + 8));
 
         let pop_hwnd = match self.ext_popover_hwnd {
             Some(h) => h,
@@ -5480,6 +5560,7 @@ return window.__lnrFindIdx+"/"+count;
     }
 
     fn hide_extensions_popover(&mut self) {
+        self.popover_mode = 0;
         if let Some(h) = self.ext_popover_hwnd {
             unsafe {
                 let _ = ShowWindow(h, SW_HIDE);
@@ -5488,6 +5569,9 @@ return window.__lnrFindIdx+"/"+count;
     }
 
     fn refresh_ext_popover(&self) {
+        if self.popover_mode != 1 {
+            return;
+        }
         let Some(h) = self.ext_popover_hwnd else {
             return;
         };
@@ -5887,7 +5971,11 @@ return window.__lnrFindIdx+"/"+count;
             .get(self.active)
             .map(|t| t.url.clone())
             .unwrap_or_default();
-        self.set_address_text(if url == crate::home_page::HOME_URL { "" } else { &url });
+        self.set_address_text(if url == crate::home_page::HOME_URL {
+            ""
+        } else {
+            &url
+        });
         self.layout_children();
         self.invalidate();
     }
@@ -6103,7 +6191,10 @@ return window.__lnrFindIdx+"/"+count;
         } else {
             format!(
                 "{} {domain}",
-                self.tr("Blokir pelacak aktif lagi di", "Tracker blocker re-enabled on")
+                self.tr(
+                    "Blokir pelacak aktif lagi di",
+                    "Tracker blocker re-enabled on"
+                )
             )
         });
         self.invalidate_chrome();
@@ -6591,10 +6682,7 @@ return window.__lnrFindIdx+"/"+count;
                         view.set_zoom(factor);
                     }
                 }
-                self.toast(format!(
-                    "{} {pct}%",
-                    self.tr("Zoom bawaan", "Default zoom")
-                ));
+                self.toast(format!("{} {pct}%", self.tr("Zoom bawaan", "Default zoom")));
                 self.invalidate();
             }
             Hit::ShortcutRow(_) => {}
@@ -6803,8 +6891,11 @@ return window.__lnrFindIdx+"/"+count;
                 } else {
                     self.confirm_delete_ruang = Some(id);
                     self.toast(
-                        self.tr("Klik × lagi untuk hapus ruang", "Click × again to delete space")
-                            .to_string(),
+                        self.tr(
+                            "Klik × lagi untuk hapus ruang",
+                            "Click × again to delete space",
+                        )
+                        .to_string(),
                     );
                     self.invalidate();
                 }
@@ -7561,13 +7652,23 @@ extern "system" fn edit_proc(
                             let copied = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
                             let chars = &buf[..copied];
                             let mut pos = (start as usize).min(chars.len());
-                            while pos > 0 && (chars[pos - 1] == b' ' as u16 || chars[pos - 1] == b'/' as u16) {
+                            while pos > 0
+                                && (chars[pos - 1] == b' ' as u16 || chars[pos - 1] == b'/' as u16)
+                            {
                                 pos -= 1;
                             }
-                            while pos > 0 && chars[pos - 1] != b' ' as u16 && chars[pos - 1] != b'/' as u16 {
+                            while pos > 0
+                                && chars[pos - 1] != b' ' as u16
+                                && chars[pos - 1] != b'/' as u16
+                            {
                                 pos -= 1;
                             }
-                            SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(pos)), Some(LPARAM(end as isize)));
+                            SendMessageW(
+                                hwnd,
+                                EM_SETSEL,
+                                Some(WPARAM(pos)),
+                                Some(LPARAM(end as isize)),
+                            );
                         }
                         SendMessageW(hwnd, WM_CUT, None, None);
                         return LRESULT(0);
@@ -7578,7 +7679,11 @@ extern "system" fn edit_proc(
             if wparam.0 == VK_RETURN.0 as usize {
                 let parent = HWND(refdata as *mut core::ffi::c_void);
                 let shift = if GetKeyState(0x10) < 0 { 1 } else { 0 };
-                let ctrl = if GetKeyState(VK_CONTROL.0 as i32) < 0 { 2 } else { 0 };
+                let ctrl = if GetKeyState(VK_CONTROL.0 as i32) < 0 {
+                    2
+                } else {
+                    0
+                };
                 let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                     Some(parent),
                     WM_ADDRESS_ENTER,
@@ -7672,14 +7777,10 @@ extern "system" fn multi_edit_proc(
                             let copied = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
                             let chars = &buf[..copied];
                             let mut pos = (start as usize).min(chars.len());
-                            while pos > 0
-                                && matches!(chars[pos - 1], 0x20 | 0x09 | 0x0A | 0x0D)
-                            {
+                            while pos > 0 && matches!(chars[pos - 1], 0x20 | 0x09 | 0x0A | 0x0D) {
                                 pos -= 1;
                             }
-                            while pos > 0
-                                && !matches!(chars[pos - 1], 0x20 | 0x09 | 0x0A | 0x0D)
-                            {
+                            while pos > 0 && !matches!(chars[pos - 1], 0x20 | 0x09 | 0x0A | 0x0D) {
                                 pos -= 1;
                             }
                             SendMessageW(
@@ -7847,10 +7948,11 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                             app.close_suggestions();
                         }
                         let _ = InvalidateRect(Some(hwnd), None, false);
-                    } else if notify == EN_CHANGE && !app.suppress_edit_change.get() {
-                        if app.edit_mode == EditMode::Address {
-                            app.update_suggestions();
-                        }
+                    } else if notify == EN_CHANGE
+                        && !app.suppress_edit_change.get()
+                        && app.edit_mode == EditMode::Address
+                    {
+                        app.update_suggestions();
                     }
                 }
                 LRESULT(0)
@@ -8251,7 +8353,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if len > 0 {
                     let down = wparam.0 != 0;
                     app.suggestion_sel = Some(match app.suggestion_sel {
-                        None => if down { 0 } else { len - 1 },
+                        None => {
+                            if down {
+                                0
+                            } else {
+                                len - 1
+                            }
+                        }
                         Some(i) if down => (i + 1) % len,
                         Some(i) => (i + len - 1) % len,
                     });
@@ -8644,10 +8752,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if let Some(outcome) = res {
                     match outcome {
                         crate::updater::UpdateOutcome::UpToDate(v) => {
-                            let msg = format!(
-                                "{} ({v})",
-                                app.tr("Sudah versi terbaru", "Up to date")
-                            );
+                            let msg =
+                                format!("{} ({v})", app.tr("Sudah versi terbaru", "Up to date"));
                             app.update_note = Some(msg.clone());
                             app.toast(msg);
                         }
@@ -8719,9 +8825,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if wparam.0 == TOOLTIP_TIMER_ID {
                     let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
                     if !app.ruang_menu_open && app.suggestions.is_empty() {
-                        if let (Some(text), Some(anchor)) =
-                            (ui::tooltip_text(app, app.hover), ui::hit_rect(app, app.hover))
-                        {
+                        if let (Some(text), Some(anchor)) = (
+                            ui::tooltip_text(app, app.hover),
+                            ui::hit_rect(app, app.hover),
+                        ) {
                             app.tooltip = Some((text, anchor));
                             app.sync_popup();
                         }
@@ -8734,6 +8841,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_COPYDATA => {
+                if lparam.0 == 0 {
+                    return LRESULT(0);
+                }
                 let cds = &*(lparam.0 as *const COPYDATASTRUCT);
                 if cds.dwData == COPYDATA_OPEN_URLS {
                     if IsIconic(hwnd).as_bool() {
@@ -8813,6 +8923,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 webview::complete_all_pending_popups();
                 if let Some(view) = app.pantau_view.take() {
                     view.close();
+                }
+                if let Some(pv) = app.ext_popover_view.take() {
+                    pv.close();
+                }
+                if let Some(h) = app.ext_popup_hwnd.take() {
+                    if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(h)).as_bool() {
+                        let _ = DestroyWindow(h);
+                    }
                 }
                 app.close_ai_view();
                 app.close_panel_view();
@@ -8917,9 +9035,7 @@ pub fn run() -> Result<(), String> {
         if !is_private {
             if let Ok(mtx) = CreateMutexW(None, false, w!("Local\\LaunaraSingleInstance")) {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
-                    if let Ok(existing) =
-                        FindWindowW(w!("LaunaraMainWindow"), PCWSTR::null())
-                    {
+                    if let Ok(existing) = FindWindowW(w!("LaunaraMainWindow"), PCWSTR::null()) {
                         if !existing.is_invalid() {
                             let payload = startup_urls.join("\n");
                             let bytes = payload.as_bytes();
@@ -9081,19 +9197,20 @@ pub fn run() -> Result<(), String> {
         let cfg = load_config();
         let theme_index = cfg.theme;
         // First-run hanya bila config.txt belum ada sama sekali (tidak di mode Privat).
-        let firstrun =
-            !is_private && settings::is_first_run(config_path().map(|p| p.exists()).unwrap_or(true));
+        let firstrun = !is_private
+            && settings::is_first_run(config_path().map(|p| p.exists()).unwrap_or(true));
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
 
         let data_full = if is_private {
-            let mut d = store::Data::default();
-            d.ruangs = vec![store::Ruang {
-                id: 1,
-                name: "Privat".to_string(),
-            }];
-            d.active_ruang = 1;
-            d
+            store::Data {
+                ruangs: vec![store::Ruang {
+                    id: 1,
+                    name: "Privat".to_string(),
+                }],
+                active_ruang: 1,
+                ..Default::default()
+            }
         } else {
             match data_path() {
                 Some(path) => store::load(&path),
@@ -9272,6 +9389,7 @@ pub fn run() -> Result<(), String> {
             ext_popup_hwnd: None,
             ext_popover_hwnd: None,
             ext_popover_view: None,
+            popover_mode: 0,
             search: cfg.search,
             startup_restore: cfg.startup_restore,
             show_bookmarks: cfg.show_bookmarks,
@@ -9996,7 +10114,10 @@ mod tests {
 
     #[test]
     fn favicon_host_normalization() {
-        assert_eq!(favicon_host_key("https://www.GitHub.com/Lau-Studio"), "github.com");
+        assert_eq!(
+            favicon_host_key("https://www.GitHub.com/Lau-Studio"),
+            "github.com"
+        );
         assert_eq!(favicon_host_key("http://localhost:8080/app"), "localhost");
         assert_eq!(favicon_host_key("https://docs.rs/windows"), "docs.rs");
     }

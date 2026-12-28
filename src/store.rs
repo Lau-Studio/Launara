@@ -286,7 +286,12 @@ pub fn push_history(history: &mut Vec<HistEntry>, unix: u64, url: &str, title: &
 /// Catat kunjungan ke riwayat global lintas tab/ruang.
 /// URL yang sama dipindah ke posisi paling baru (tanpa duplikat),
 /// dibatasi `GLOBAL_HISTORY_MAKS`.
-pub fn push_global_history(history: &mut Vec<HistEntry>, unix: u64, url: &str, title: &str) -> bool {
+pub fn push_global_history(
+    history: &mut Vec<HistEntry>,
+    unix: u64,
+    url: &str,
+    title: &str,
+) -> bool {
     let url = url.trim();
     if url.is_empty() || url == "about:blank" || url.starts_with("data:") {
         return false;

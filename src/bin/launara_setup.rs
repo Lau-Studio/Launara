@@ -11,9 +11,6 @@ use std::path::{Path, PathBuf};
 
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Storage::FileSystem::{
-    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
     D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
@@ -37,15 +34,18 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::Storage::FileSystem::{
+    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE,
+    KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
@@ -304,7 +304,10 @@ fn browse_install_dir(owner: HWND, en: bool) -> Option<PathBuf> {
         if !ok {
             return None;
         }
-        let len = path_buf.iter().position(|&c| c == 0).unwrap_or(path_buf.len());
+        let len = path_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(path_buf.len());
         let picked = PathBuf::from(String::from_utf16_lossy(&path_buf[..len]));
         let is_launara = picked
             .file_name()
@@ -513,7 +516,7 @@ fn register_windows(exe_path: &Path, uninst_path: &Path, dir: &Path) -> Result<(
 /// Tulis berkas secara atomik lewat berkas sementara `.new` lalu `MoveFileExW`
 /// agar binary tidak pernah rusak/setengah-tulis bila proses terganggu.
 fn atomic_replace_bytes(dst: &Path, data: &[u8]) -> Result<(), String> {
-    let tmp = dst.with_extension("exe.new");
+    let tmp = PathBuf::from(format!("{}.new", dst.display()));
     std::fs::write(&tmp, data).map_err(|e| format!("Gagal menulis berkas sementara: {e}"))?;
     let src_w = to_wide(&tmp.to_string_lossy());
     let dst_w = to_wide(&dst.to_string_lossy());
@@ -687,7 +690,12 @@ impl SetupState {
         let wv2_badge = rf(close.left - 168.0, 14.0, close.left - 10.0, 40.0);
 
         let dir_box = rf(56.0, 260.0, w - 56.0, 290.0);
-        let change_dir = rf(dir_box.right - 78.0, dir_box.top + 3.0, dir_box.right - 4.0, dir_box.bottom - 3.0);
+        let change_dir = rf(
+            dir_box.right - 78.0,
+            dir_box.top + 3.0,
+            dir_box.right - 4.0,
+            dir_box.bottom - 3.0,
+        );
 
         let opt_y = 300.0;
         let opt_h = 28.0;
@@ -714,7 +722,12 @@ impl SetupState {
         let by = h - 106.0;
         let primary = rf(bx0, by, bx0 + btn_w, by + btn_h);
         let secondary = rf(bx0 + btn_w + gap, by, bx0 + btn_w * 2.0 + gap, by + btn_h);
-        let uninst = rf(w / 2.0 - 76.0, by + btn_h + 10.0, w / 2.0 + 76.0, by + btn_h + 30.0);
+        let uninst = rf(
+            w / 2.0 - 76.0,
+            by + btn_h + 10.0,
+            w / 2.0 + 76.0,
+            by + btn_h + 30.0,
+        );
         SetupRects {
             lang_en,
             lang_id,
@@ -847,7 +860,10 @@ impl SetupState {
                         );
                         sink.AddArc(&D2D1_ARC_SEGMENT {
                             point: pt(cx + r * a1.cos(), cy + r * a1.sin()),
-                            size: D2D_SIZE_F { width: r, height: r },
+                            size: D2D_SIZE_F {
+                                width: r,
+                                height: r,
+                            },
                             rotationAngle: 0.0,
                             sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
                             arcSize: D2D1_ARC_SIZE_LARGE,
@@ -942,7 +958,10 @@ impl SetupState {
                     } else {
                         &b_lo
                     };
-                    rt.FillRectangle(&rf(hx as f32, hy as f32, hx as f32 + sz, hy as f32 + sz), brush);
+                    rt.FillRectangle(
+                        &rf(hx as f32, hy as f32, hx as f32 + sz, hy as f32 + sz),
+                        brush,
+                    );
                 }
             }
 
@@ -1047,11 +1066,7 @@ impl SetupState {
                     (
                         col(0x163322, 0.88),
                         col(0x4ADE80, 1.0),
-                        if self.en {
-                            "WebView2 Runtime ✓"
-                        } else {
-                            "WebView2 Runtime ✓"
-                        },
+                        "WebView2 Runtime ✓",
                     )
                 } else {
                     (
@@ -1070,7 +1085,13 @@ impl SetupState {
                 };
                 if let Ok(b) = rt.CreateSolidColorBrush(&bg, None) {
                     rt.FillRoundedRectangle(
-                        &rr(rc.wv2_badge.left, rc.wv2_badge.top, rc.wv2_badge.right, rc.wv2_badge.bottom, 6.0),
+                        &rr(
+                            rc.wv2_badge.left,
+                            rc.wv2_badge.top,
+                            rc.wv2_badge.right,
+                            rc.wv2_badge.bottom,
+                            6.0,
+                        ),
                         &b,
                     );
                 }
@@ -1084,13 +1105,28 @@ impl SetupState {
                 col(0x1E1E22, 0.85)
             };
             if let Ok(b) = rt.CreateSolidColorBrush(&close_bg, None) {
-                rt.FillRoundedRectangle(&rr(close.left, close.top, close.right, close.bottom, 6.0), &b);
+                rt.FillRoundedRectangle(
+                    &rr(close.left, close.top, close.right, close.bottom, 6.0),
+                    &b,
+                );
             }
             if let Ok(xb) = rt.CreateSolidColorBrush(&col(0xFFFFFF, 0.92), None) {
                 let cx = (close.left + close.right) / 2.0;
                 let cy = (close.top + close.bottom) / 2.0;
-                rt.DrawLine(pt(cx - 4.5, cy - 4.5), pt(cx + 4.5, cy + 4.5), &xb, 1.4, None);
-                rt.DrawLine(pt(cx + 4.5, cy - 4.5), pt(cx - 4.5, cy + 4.5), &xb, 1.4, None);
+                rt.DrawLine(
+                    pt(cx - 4.5, cy - 4.5),
+                    pt(cx + 4.5, cy + 4.5),
+                    &xb,
+                    1.4,
+                    None,
+                );
+                rt.DrawLine(
+                    pt(cx + 4.5, cy - 4.5),
+                    pt(cx - 4.5, cy + 4.5),
+                    &xb,
+                    1.4,
+                    None,
+                );
             }
 
             // Kotak ikon Launara di tengah atas (launara-app-icon.svg: #000000 + simbol #FFFFFF)
@@ -1166,7 +1202,13 @@ impl SetupState {
                     rt.CreateSolidColorBrush(&col(0x1D1727, 0.90), None),
                     rt.CreateSolidColorBrush(&col(0xFFFFFF, 0.12), None),
                 ) {
-                    let dr = rr(rc.dir_box.left, rc.dir_box.top, rc.dir_box.right, rc.dir_box.bottom, 7.0);
+                    let dr = rr(
+                        rc.dir_box.left,
+                        rc.dir_box.top,
+                        rc.dir_box.right,
+                        rc.dir_box.bottom,
+                        7.0,
+                    );
                     rt.FillRoundedRectangle(&dr, &bg);
                     rt.DrawRoundedRectangle(&dr, &bd, 1.0, None);
                 }
@@ -1186,7 +1228,12 @@ impl SetupState {
                     &rt,
                     &self.fmt_small,
                     &short_path,
-                    rf(rc.dir_box.left + 8.0, rc.dir_box.top, rc.change_dir.left - 6.0, rc.dir_box.bottom),
+                    rf(
+                        rc.dir_box.left + 8.0,
+                        rc.dir_box.top,
+                        rc.change_dir.left - 6.0,
+                        rc.dir_box.bottom,
+                    ),
                     col(0xD8D0E2, 0.92),
                 );
                 let cbg = if self.hover == Hit::ChangeDir {
@@ -1196,7 +1243,13 @@ impl SetupState {
                 };
                 if let Ok(b) = rt.CreateSolidColorBrush(&cbg, None) {
                     rt.FillRoundedRectangle(
-                        &rr(rc.change_dir.left, rc.change_dir.top, rc.change_dir.right, rc.change_dir.bottom, 5.0),
+                        &rr(
+                            rc.change_dir.left,
+                            rc.change_dir.top,
+                            rc.change_dir.right,
+                            rc.change_dir.bottom,
+                            5.0,
+                        ),
                         &b,
                     );
                 }
@@ -1301,7 +1354,13 @@ impl SetupState {
                 };
                 if let Ok(b) = rt.CreateSolidColorBrush(&p_bg, None) {
                     rt.FillRoundedRectangle(
-                        &rr(primary.left, primary.top, primary.right, primary.bottom, 8.0),
+                        &rr(
+                            primary.left,
+                            primary.top,
+                            primary.right,
+                            primary.bottom,
+                            8.0,
+                        ),
                         &b,
                     );
                 }
@@ -1316,7 +1375,13 @@ impl SetupState {
                     rt.CreateSolidColorBrush(&s_bg, None),
                     rt.CreateSolidColorBrush(&col(0xFFFFFF, 0.16), None),
                 ) {
-                    let srr = rr(secondary.left, secondary.top, secondary.right, secondary.bottom, 8.0);
+                    let srr = rr(
+                        secondary.left,
+                        secondary.top,
+                        secondary.right,
+                        secondary.bottom,
+                        8.0,
+                    );
                     rt.FillRoundedRectangle(&srr, &b);
                     rt.DrawRoundedRectangle(&srr, &bd, 1.0, None);
                 }
@@ -1332,7 +1397,11 @@ impl SetupState {
                     self.draw_text(
                         &rt,
                         &self.fmt_small,
-                        if self.en { "Uninstall Launara" } else { "Hapus Launara" },
+                        if self.en {
+                            "Uninstall Launara"
+                        } else {
+                            "Hapus Launara"
+                        },
                         uninst,
                         u_col,
                     );
@@ -1660,11 +1729,20 @@ fn main() {
 
     let update_mode = args.iter().any(|a| a == "--update");
     if update_mode {
-        // Beri jeda singkat agar proses Launara lama sempat keluar bersih sebelum swap atomik.
-        std::thread::sleep(std::time::Duration::from_millis(900));
-        if let Ok(dir) = install_dir() {
-            if let Ok(exe) = do_install(&dir, false) {
-                let _ = std::process::Command::new(&exe).spawn();
+        // Hormati folder instalasi kustom dari registry (fallback ke default) + retry loop
+        // agar proses Launara lama punya cukup waktu melepas lock WebView2 sebelum swap.
+        let target_dir = saved_install_dir().or_else(|| install_dir().ok());
+        if let Some(dir) = target_dir {
+            for attempt in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 {
+                    700
+                } else {
+                    500
+                }));
+                if let Ok(exe) = do_install(&dir, false) {
+                    let _ = std::process::Command::new(&exe).spawn();
+                    break;
+                }
             }
         }
         unsafe { CoUninitialize() };
@@ -1672,7 +1750,7 @@ fn main() {
     }
 
     if silent {
-        if let Ok(dir) = install_dir() {
+        if let Some(dir) = saved_install_dir().or_else(|| install_dir().ok()) {
             let _ = do_install(&dir, true);
         }
         unsafe { CoUninitialize() };
@@ -1682,7 +1760,12 @@ fn main() {
     unsafe {
         let Ok(d2d) = D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
         else {
-            show_msg(None, "Launara Setup", "Direct2D gagal diinisialisasi.", MB_OK | MB_ICONERROR);
+            show_msg(
+                None,
+                "Launara Setup",
+                "Direct2D gagal diinisialisasi.",
+                MB_OK | MB_ICONERROR,
+            );
             CoUninitialize();
             return;
         };
@@ -1703,8 +1786,8 @@ fn main() {
         let instance = GetModuleHandleW(None)
             .map(|h| HINSTANCE(h.0))
             .unwrap_or_default();
-        let icon = LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1)))
-            .unwrap_or_default();
+        let icon =
+            LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default();
 
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),

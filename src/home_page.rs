@@ -24,7 +24,7 @@ fn esc(s: &str) -> String {
 /// Encode bytes menjadi base64 standar (tanpa crate eksternal) untuk wallpaper lokal.
 fn b64_encode(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -93,12 +93,16 @@ pub fn render_home_html(
     let mut tiles = String::new();
     let mut count = 0usize;
     for b in bookmarks.iter().take(12) {
-        let ch = b
+        if !b.url.starts_with("http://") && !b.url.starts_with("https://") {
+            continue;
+        }
+        let ch = esc(&b
             .title
             .chars()
             .next()
             .unwrap_or('•')
-            .to_ascii_uppercase();
+            .to_ascii_uppercase()
+            .to_string());
         tiles.push_str(&format!(
             r#"<a class="tile" href="{url}"><span class="ico">{ch}</span><span class="lbl">{title}</span></a>"#,
             url = esc(&b.url),
@@ -194,7 +198,15 @@ mod tests {
     fn b64_dan_home_html() {
         assert_eq!(b64_encode(b"Launara"), "TGF1bmFyYQ==");
         let c = crate::theme::colors(0);
-        let html = render_home_html(&c, true, SearchEngine::DuckDuckGo, "Personal", &[], 12, None);
+        let html = render_home_html(
+            &c,
+            true,
+            SearchEngine::DuckDuckGo,
+            "Personal",
+            &[],
+            12,
+            None,
+        );
         assert!(html.contains("Launara"));
         assert!(html.contains("Wikipedia"));
         assert!(html.contains("12"));

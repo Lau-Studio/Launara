@@ -145,18 +145,21 @@ pub struct Pantau {
 /// berubah spasi/layout tidak dianggap berubah isinya.
 pub fn normalize_text(text: &str, maks: usize) -> String {
     let mut out = String::new();
+    let mut count = 0usize;
     let mut last_space = true;
     for ch in text.chars() {
         if ch.is_whitespace() {
             if !last_space {
                 out.push(' ');
+                count += 1;
                 last_space = true;
             }
         } else {
             out.push(ch);
+            count += 1;
             last_space = false;
         }
-        if out.chars().count() >= maks {
+        if count >= maks {
             break;
         }
     }

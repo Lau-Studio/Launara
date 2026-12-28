@@ -54,14 +54,18 @@ impl ByokProvider {
         }
     }
 
-    fn host_and_path(self, model: &str, api_key: &str) -> (&'static str, String) {
+    fn host_and_path(self, model: &str) -> (&'static str, String) {
+        let safe_model: String = model
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':'))
+            .collect();
         match self {
             Self::OpenAi => ("api.openai.com", "/v1/chat/completions".to_string()),
             Self::DeepSeek => ("api.deepseek.com", "/chat/completions".to_string()),
             Self::OpenRouter => ("openrouter.ai", "/api/v1/chat/completions".to_string()),
             Self::Gemini => (
                 "generativelanguage.googleapis.com",
-                format!("/v1beta/models/{model}:generateContent?key={api_key}"),
+                format!("/v1beta/models/{safe_model}:generateContent"),
             ),
         }
     }
@@ -93,7 +97,13 @@ pub fn load_api_key() -> Option<String> {
     let target_w: Vec<u16> = CRED_TARGET.encode_utf16().chain(Some(0)).collect();
     let mut ptr: *mut CREDENTIALW = std::ptr::null_mut();
     unsafe {
-        if CredReadW(PCWSTR(target_w.as_ptr()), CRED_TYPE_GENERIC, Some(0), &mut ptr).is_err()
+        if CredReadW(
+            PCWSTR(target_w.as_ptr()),
+            CRED_TYPE_GENERIC,
+            Some(0),
+            &mut ptr,
+        )
+        .is_err()
             || ptr.is_null()
         {
             return None;
@@ -148,9 +158,7 @@ pub fn build_request_body(provider: ByokProvider, model: &str, prompt: &str) -> 
         }
         _ => {
             let m = json_escape(model);
-            format!(
-                r#"{{"model":"{m}","messages":[{{"role":"user","content":"{p}"}}]}}"#
-            )
+            format!(r#"{{"model":"{m}","messages":[{{"role":"user","content":"{p}"}}]}}"#)
         }
     }
 }
@@ -227,11 +235,15 @@ pub fn send_chat(
     } else {
         model.trim()
     };
-    let (host, path) = provider.host_and_path(model, api_key);
+    let clean_key: String = api_key
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n')
+        .collect();
+    let (host, path) = provider.host_and_path(model);
     let body = build_request_body(provider, model, prompt);
     let body_bytes = body.as_bytes();
 
-    let agent_w: Vec<u16> = "Launara/1.0".encode_utf16().chain(Some(0)).collect();
+    let agent_w: Vec<u16> = "Launara/2.0".encode_utf16().chain(Some(0)).collect();
     let host_w: Vec<u16> = host.encode_utf16().chain(Some(0)).collect();
     let path_w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     let verb_w: Vec<u16> = "POST".encode_utf16().chain(Some(0)).collect();
@@ -247,6 +259,9 @@ pub fn send_chat(
         if session.is_null() {
             return Err("WinHttpOpen gagal".to_string());
         }
+        let _ = windows::Win32::Networking::WinHttp::WinHttpSetTimeouts(
+            session, 8_000, 8_000, 15_000, 45_000,
+        );
         let connect = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), 443, 0);
         if connect.is_null() {
             let _ = WinHttpCloseHandle(session);
@@ -268,10 +283,10 @@ pub fn send_chat(
         }
 
         let headers = match provider {
-            ByokProvider::Gemini => "Content-Type: application/json\r\n".to_string(),
-            _ => format!(
-                "Content-Type: application/json\r\nAuthorization: Bearer {api_key}\r\n"
-            ),
+            ByokProvider::Gemini => {
+                format!("Content-Type: application/json\r\nx-goog-api-key: {clean_key}\r\n")
+            }
+            _ => format!("Content-Type: application/json\r\nAuthorization: Bearer {clean_key}\r\n"),
         };
         let headers_w: Vec<u16> = headers.encode_utf16().collect();
         let _ = WinHttpAddRequestHeaders(req, &headers_w, WINHTTP_ADDREQ_FLAG_ADD);
@@ -335,7 +350,8 @@ mod tests {
         let body = build_request_body(ByokProvider::OpenAi, "gpt-4o-mini", "Halo\n\"Launara\"");
         assert!(body.contains("gpt-4o-mini"));
         assert!(body.contains("Halo\\n\\\"Launara\\\""));
-        let sample = r#"{"choices":[{"message":{"role":"assistant","content":"Halo juga!\nSiap bantu."}}]}"#;
+        let sample =
+            r#"{"choices":[{"message":{"role":"assistant","content":"Halo juga!\nSiap bantu."}}]}"#;
         assert_eq!(
             extract_reply(ByokProvider::OpenAi, sample).unwrap(),
             "Halo juga!\nSiap bantu."

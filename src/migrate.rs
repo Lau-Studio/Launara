@@ -205,7 +205,12 @@ pub fn parse_password_csv(content: &str) -> Vec<PasswordEntry> {
         }
         let cols = parse_csv_row(line);
         let url = cols.get(iu).cloned().unwrap_or_default().trim().to_string();
-        let username = cols.get(iusr).cloned().unwrap_or_default().trim().to_string();
+        let username = cols
+            .get(iusr)
+            .cloned()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         let password = cols.get(ip).cloned().unwrap_or_default();
         if url.is_empty() || password.is_empty() {
             continue;
@@ -264,9 +269,16 @@ mod sqlite_win {
     use windows::Win32::Foundation::FreeLibrary;
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
-    type FnOpenV2 = unsafe extern "C" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
+    type FnOpenV2 =
+        unsafe extern "C" fn(*const c_char, *mut *mut c_void, c_int, *const c_char) -> c_int;
     type FnClose = unsafe extern "C" fn(*mut c_void) -> c_int;
-    type FnPrepareV2 = unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut *mut c_void, *mut *const c_char) -> c_int;
+    type FnPrepareV2 = unsafe extern "C" fn(
+        *mut c_void,
+        *const c_char,
+        c_int,
+        *mut *mut c_void,
+        *mut *const c_char,
+    ) -> c_int;
     type FnStep = unsafe extern "C" fn(*mut c_void) -> c_int;
     type FnFinalize = unsafe extern "C" fn(*mut c_void) -> c_int;
     type FnColText = unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char;
@@ -295,8 +307,15 @@ mod sqlite_win {
                 let fin_p = GetProcAddress(lib, windows::core::s!("sqlite3_finalize"));
                 let txt_p = GetProcAddress(lib, windows::core::s!("sqlite3_column_text"));
                 let i64_p = GetProcAddress(lib, windows::core::s!("sqlite3_column_int64"));
-                if let (Some(open_p), Some(close_p), Some(prep_p), Some(step_p), Some(fin_p), Some(txt_p), Some(i64_p)) =
-                    (open_p, close_p, prep_p, step_p, fin_p, txt_p, i64_p)
+                if let (
+                    Some(open_p),
+                    Some(close_p),
+                    Some(prep_p),
+                    Some(step_p),
+                    Some(fin_p),
+                    Some(txt_p),
+                    Some(i64_p),
+                ) = (open_p, close_p, prep_p, step_p, fin_p, txt_p, i64_p)
                 {
                     let open: FnOpenV2 = std::mem::transmute(open_p);
                     let close: FnClose = std::mem::transmute(close_p);
@@ -311,8 +330,12 @@ mod sqlite_win {
                         CString::new(sql),
                     ) {
                         let mut db: *mut c_void = std::ptr::null_mut();
-                        if open(cpath.as_ptr(), &mut db, SQLITE_OPEN_READONLY, std::ptr::null())
-                            == SQLITE_OK
+                        if open(
+                            cpath.as_ptr(),
+                            &mut db,
+                            SQLITE_OPEN_READONLY,
+                            std::ptr::null(),
+                        ) == SQLITE_OK
                             && !db.is_null()
                         {
                             let mut stmt: *mut c_void = std::ptr::null_mut();

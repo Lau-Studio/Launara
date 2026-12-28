@@ -33,8 +33,14 @@ pub fn parse_semver(tag: &str) -> Option<(u32, u32, u32)> {
     let core = core.split(['-', '+']).next().unwrap_or(core);
     let mut parts = core.split('.');
     let maj = parts.next()?.parse::<u32>().ok()?;
-    let min = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-    let pat = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    let min = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let pat = parts
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
     Some((maj, min, pat))
 }
 
@@ -123,8 +129,8 @@ pub fn parse_sha256_from_text(text: &str) -> Option<String> {
 #[cfg(windows)]
 pub fn sha256_hex(data: &[u8]) -> Option<String> {
     use windows::Win32::Security::Cryptography::{
-        BCryptCloseAlgorithmProvider, BCryptHash, BCryptOpenAlgorithmProvider,
-        BCRYPT_ALG_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCRYPT_SHA256_ALGORITHM,
+        BCryptCloseAlgorithmProvider, BCryptHash, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE,
+        BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCRYPT_SHA256_ALGORITHM,
     };
     unsafe {
         let mut alg = BCRYPT_ALG_HANDLE::default();
@@ -175,16 +181,17 @@ fn winhttp_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     use windows::core::{w, PCWSTR};
     use windows::Win32::Networking::WinHttp::{
         WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen,
-        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpReadData, WinHttpReceiveResponse,
-        WinHttpSendRequest, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
-        WINHTTP_FLAG_SECURE,
+        WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData,
+        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_FLAG_SECURE,
+        WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
     };
     let (host, path) = parse_https_url(url).ok_or_else(|| "URL harus HTTPS".to_string())?;
     let host_w: Vec<u16> = host.encode_utf16().chain(Some(0)).collect();
     let path_w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     unsafe {
         let session = WinHttpOpen(
-            w!("Launara-Updater/1.5"),
+            w!("Launara-Updater/2.0"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -193,6 +200,7 @@ fn winhttp_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         if session.is_null() {
             return Err("WinHttpOpen gagal".into());
         }
+        let _ = WinHttpSetTimeouts(session, 8_000, 8_000, 15_000, 30_000);
         let conn = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), 443, 0);
         if conn.is_null() {
             let _ = WinHttpCloseHandle(session);
@@ -213,37 +221,59 @@ fn winhttp_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
             return Err("WinHttpOpenRequest gagal".into());
         }
         let hdr = w!("Accept: application/vnd.github+json\r\n");
-        let _ = WinHttpAddRequestHeaders(req, &hdr.as_wide(), WINHTTP_ADDREQ_FLAG_ADD);
+        let _ = WinHttpAddRequestHeaders(req, hdr.as_wide(), WINHTTP_ADDREQ_FLAG_ADD);
         let ok = WinHttpSendRequest(req, None, None, 0, 0, 0).is_ok()
             && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok();
-        let mut out = Vec::new();
+        let mut status: u32 = 0;
+        let mut status_len = std::mem::size_of::<u32>() as u32;
         if ok {
-            loop {
-                let mut avail = 0u32;
-                if WinHttpQueryDataAvailable(req, &mut avail).is_err() || avail == 0 {
-                    break;
-                }
-                if out.len() + avail as usize > max_bytes {
-                    let _ = WinHttpCloseHandle(req);
-                    let _ = WinHttpCloseHandle(conn);
-                    let _ = WinHttpCloseHandle(session);
-                    return Err("Ukuran berkas melebihi batas aman".into());
-                }
-                let mut chunk = vec![0u8; avail as usize];
-                let mut read = 0u32;
-                if WinHttpReadData(req, chunk.as_mut_ptr() as *mut _, avail, &mut read).is_err()
-                    || read == 0
-                {
-                    break;
-                }
-                out.extend_from_slice(&chunk[..read as usize]);
+            let _ = WinHttpQueryHeaders(
+                req,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status as *mut u32 as *mut _),
+                &mut status_len,
+                std::ptr::null_mut(),
+            );
+        }
+        if !ok || !(200..300).contains(&status) {
+            let _ = WinHttpCloseHandle(req);
+            let _ = WinHttpCloseHandle(conn);
+            let _ = WinHttpCloseHandle(session);
+            return Err(if status == 404 {
+                "Belum ada rilis publik di GitHub (HTTP 404)".into()
+            } else if status > 0 {
+                format!("GitHub Releases mengembalikan HTTP {status}")
+            } else {
+                "Gagal menghubungi GitHub Releases".into()
+            });
+        }
+        let mut out = Vec::new();
+        loop {
+            let mut avail = 0u32;
+            if WinHttpQueryDataAvailable(req, &mut avail).is_err() || avail == 0 {
+                break;
             }
+            if out.len() + avail as usize > max_bytes {
+                let _ = WinHttpCloseHandle(req);
+                let _ = WinHttpCloseHandle(conn);
+                let _ = WinHttpCloseHandle(session);
+                return Err("Ukuran berkas melebihi batas aman".into());
+            }
+            let mut chunk = vec![0u8; avail as usize];
+            let mut read = 0u32;
+            if WinHttpReadData(req, chunk.as_mut_ptr() as *mut _, avail, &mut read).is_err()
+                || read == 0
+            {
+                break;
+            }
+            out.extend_from_slice(&chunk[..read as usize]);
         }
         let _ = WinHttpCloseHandle(req);
         let _ = WinHttpCloseHandle(conn);
         let _ = WinHttpCloseHandle(session);
-        if !ok || out.is_empty() {
-            return Err("Gagal menghubungi GitHub Releases".into());
+        if out.is_empty() {
+            return Err("Respons GitHub Releases kosong".into());
         }
         Ok(out)
     }
@@ -272,21 +302,23 @@ pub fn check_latest_release() -> UpdateOutcome {
     }
 }
 
-/// Unduh `launara-setup.exe`, verifikasi SHA-256 (bila tersedia), lalu simpan di `%TEMP%`.
+/// Unduh `launara-setup.exe`, wajib verifikasi SHA-256 (fail-closed), lalu simpan di `%TEMP%`.
 #[cfg(windows)]
 pub fn download_and_verify_update(
     setup_url: &str,
     sha256_url: Option<&str>,
 ) -> Result<PathBuf, String> {
+    let surl = sha256_url.ok_or_else(|| {
+        "Rilis tidak menyertakan berkas SHA256SUMS.txt — pembaruan dibatalkan demi keamanan"
+            .to_string()
+    })?;
+    let sum_bytes = winhttp_get_bytes(surl, 64 * 1024)?;
+    let sum_txt = String::from_utf8_lossy(&sum_bytes);
+    let expected = parse_sha256_from_text(&sum_txt)
+        .ok_or_else(|| "Format berkas SHA-256 tidak valid".to_string())?;
     let exe_bytes = winhttp_get_bytes(setup_url, 64 * 1024 * 1024)?;
-    if let Some(surl) = sha256_url {
-        let sum_bytes = winhttp_get_bytes(surl, 64 * 1024)?;
-        let sum_txt = String::from_utf8_lossy(&sum_bytes);
-        let expected = parse_sha256_from_text(&sum_txt)
-            .ok_or_else(|| "Format berkas SHA-256 tidak valid".to_string())?;
-        if !verify_sha256(&exe_bytes, &expected) {
-            return Err("Verifikasi SHA-256 gagal — unduhan dibatalkan".into());
-        }
+    if !verify_sha256(&exe_bytes, &expected) {
+        return Err("Verifikasi SHA-256 gagal — unduhan dibatalkan".into());
     }
     let out_path = std::env::temp_dir().join("launara-setup-update.exe");
     std::fs::write(&out_path, &exe_bytes).map_err(|e| format!("Gagal tulis update: {e}"))?;
@@ -315,7 +347,8 @@ mod tests {
         assert!(info.setup_url.ends_with("launara-setup.exe"));
         assert!(info.sha256_url.unwrap().ends_with("SHA256SUMS.txt"));
 
-        let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  launara-setup.exe\n";
+        let sum =
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  launara-setup.exe\n";
         assert_eq!(
             parse_sha256_from_text(sum).as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
@@ -333,6 +366,9 @@ mod tests {
             b"abc",
             "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
         ));
-        assert!(!verify_sha256(b"abcd", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assert!(!verify_sha256(
+            b"abcd",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        ));
     }
 }

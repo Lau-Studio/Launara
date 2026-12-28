@@ -927,12 +927,21 @@ mod tests {
         assert_eq!(parse_config(&render_config(&cfg)), cfg);
         assert_eq!(Config::default().language, Language::English);
         assert_eq!(force_https("http://10.0.0.5/app"), "http://10.0.0.5/app");
-        assert_eq!(force_https("http://172.20.1.2:8080"), "http://172.20.1.2:8080");
-        assert_eq!(force_https("http://printer.local/"), "http://printer.local/");
+        assert_eq!(
+            force_https("http://172.20.1.2:8080"),
+            "http://172.20.1.2:8080"
+        );
+        assert_eq!(
+            force_https("http://printer.local/"),
+            "http://printer.local/"
+        );
         assert_eq!(force_https("http://172.32.0.1/"), "https://172.32.0.1/");
         assert!(patch_doh_json("{}", "automatic").contains("\"mode\":\"automatic\""));
-        assert!(patch_doh_json("{\"a\":1,\"dns_over_https\":{\"mode\":\"automatic\"}}", "off")
-            .contains("\"mode\":\"off\""));
+        assert!(patch_doh_json(
+            "{\"a\":1,\"dns_over_https\":{\"mode\":\"automatic\"}}",
+            "off"
+        )
+        .contains("\"mode\":\"off\""));
         // Config v0.1 dan v0.3 tetap terbaca, sisanya bawaan.
         let lama = parse_config("theme=3\n");
         assert_eq!(lama.theme, 3);
