@@ -129,6 +129,10 @@ pub enum Hit {
     Suggestion(usize),
     ImportBookmarksEdgeChrome,
     ImportBookmarksHtml,
+    ExportBookmarksHtml,
+    ImportPasswordsCsv,
+    DownloadAskToggle,
+    DownloadDirChoose,
     ExportMarkdown,
     OpenPrivateWindow,
     ToggleFullScreen,
@@ -1291,6 +1295,14 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             hits.push((Hit::ImportBookmarksEdgeChrome, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::ImportBookmarksHtml, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::ExportBookmarksHtml, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::ImportPasswordsCsv, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::DownloadAskToggle, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::DownloadDirChoose, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::ExportMarkdown, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
@@ -2478,9 +2490,39 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 p.round_fill(r, 7.0, c.field);
                 p.round_outline(r, 7.0, c.hover, 1.0);
                 let accent = rect(r.left + s(2), r.top + s(6), r.left + s(5), r.bottom - s(6));
-                p.gradient_round(&accent, 2.0, c.grad_a, c.grad_b);
-            } else if hover {
-                p.round_fill_alpha(r, 7.0, c.hover, 0.45);
+                if tab.group_color > 0 {
+                    let gc = match tab.group_color {
+                        1 => 0x6366F1,
+                        2 => 0x10B981,
+                        3 => 0xF59E0B,
+                        4 => 0xF43F5E,
+                        _ => 0x06B6D4,
+                    };
+                    p.round_fill(&accent, 2.0, gc);
+                } else if tab.burn {
+                    p.round_fill(&accent, 2.0, 0xF97316);
+                } else {
+                    p.gradient_round(&accent, 2.0, c.grad_a, c.grad_b);
+                }
+            } else {
+                if hover {
+                    p.round_fill_alpha(r, 7.0, c.hover, 0.45);
+                }
+                if tab.group_color > 0 || tab.burn {
+                    let accent = rect(r.left + s(2), r.top + s(8), r.left + s(5), r.bottom - s(8));
+                    let gc = if tab.burn {
+                        0xF97316
+                    } else {
+                        match tab.group_color {
+                            1 => 0x6366F1,
+                            2 => 0x10B981,
+                            3 => 0xF59E0B,
+                            4 => 0xF43F5E,
+                            _ => 0x06B6D4,
+                        }
+                    };
+                    p.round_fill(&accent, 2.0, gc);
+                }
             }
             let fav = rect(r.left + s(9), r.top + s(6), r.left + s(27), r.top + s(24));
             let t_host = crate::app::favicon_host_key(&tab.url);
@@ -3592,8 +3634,16 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 p,
                 app,
                 r,
-                tr(app, "Import Bookmark Chrome / Edge", "Import Chrome / Edge Bookmarks"),
-                tr(app, "klik untuk impor otomatis", "click to auto-import"),
+                tr(
+                    app,
+                    "Import Bookmark & Riwayat (13 Browser)",
+                    "Import Bookmarks & History (13 Browsers)",
+                ),
+                tr(
+                    app,
+                    "Chrome, Edge, Brave, Firefox, Zen, dll.",
+                    "Chrome, Edge, Brave, Firefox, Zen, etc.",
+                ),
                 hover,
                 c,
             ),
@@ -3606,6 +3656,57 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 hover,
                 c,
             ),
+            Hit::ExportBookmarksHtml => setting_row(
+                p,
+                app,
+                r,
+                tr(app, "Ekspor Bookmark ke HTML", "Export Bookmarks to HTML"),
+                tr(app, "simpan format Netscape HTML", "save Netscape HTML format"),
+                hover,
+                c,
+            ),
+            Hit::ImportPasswordsCsv => setting_row(
+                p,
+                app,
+                r,
+                tr(app, "Import Sandi (CSV)", "Import Passwords (CSV)"),
+                tr(
+                    app,
+                    "simpan aman ke Windows Credential Manager",
+                    "store securely in Windows Credential Manager",
+                ),
+                hover,
+                c,
+            ),
+            Hit::DownloadAskToggle => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Tanya lokasi simpan sebelum mengunduh",
+                    "Ask where to save each file before downloading",
+                ),
+                app.download_ask_path,
+                hover,
+                c,
+            ),
+            Hit::DownloadDirChoose => {
+                let sub = if app.download_dir.is_empty() {
+                    tr(app, "Bawaan (Downloads)", "Default (Downloads)")
+                } else {
+                    &app.download_dir
+                };
+                setting_row(
+                    p,
+                    app,
+                    r,
+                    tr(app, "Folder Unduhan Kustom", "Custom Download Folder"),
+                    sub,
+                    hover,
+                    c,
+                );
+            }
             Hit::ExportMarkdown => setting_row(
                 p,
                 app,

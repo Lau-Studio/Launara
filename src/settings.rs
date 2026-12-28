@@ -255,6 +255,16 @@ pub struct Config {
     pub no_gpu: bool,
     /// Paksa mode gelap ke halaman web (`Emulation.setAutoDarkModeOverride`).
     pub force_dark: bool,
+    /// Tanya lokasi simpan setiap kali mengunduh berkas.
+    pub download_ask_path: bool,
+    /// Folder unduhan kustom (kosong = folder Downloads bawaan Windows).
+    pub download_dir: String,
+    /// Posisi & ukuran jendela terakhir (0 = belum tersimpan).
+    pub win_x: i32,
+    pub win_y: i32,
+    pub win_w: i32,
+    pub win_h: i32,
+    pub win_max: bool,
     pub search: SearchEngine,
     /// true = pulihkan Ruang & tab terakhir; false = mulai dari
     /// halaman awal baru di ruang Pribadi (data lama tidak dihapus).
@@ -294,6 +304,13 @@ impl Default for Config {
             ram_cache: false,
             no_gpu: false,
             force_dark: false,
+            download_ask_path: false,
+            download_dir: String::new(),
+            win_x: 0,
+            win_y: 0,
+            win_w: 0,
+            win_h: 0,
+            win_max: true,
             search: SearchEngine::DuckDuckGo,
             startup_restore: true,
             show_bookmarks: true,
@@ -364,6 +381,29 @@ pub fn parse_config(content: &str) -> Config {
             "cache_ram" => cfg.ram_cache = parse_bool(value, cfg.ram_cache),
             "tanpa_gpu" => cfg.no_gpu = parse_bool(value, cfg.no_gpu),
             "paksa_gelap" => cfg.force_dark = parse_bool(value, cfg.force_dark),
+            "tanya_simpan" => cfg.download_ask_path = parse_bool(value, cfg.download_ask_path),
+            "folder_unduh" => cfg.download_dir = value.to_string(),
+            "win_x" => {
+                if let Ok(n) = value.parse::<i32>() {
+                    cfg.win_x = n;
+                }
+            }
+            "win_y" => {
+                if let Ok(n) = value.parse::<i32>() {
+                    cfg.win_y = n;
+                }
+            }
+            "win_w" => {
+                if let Ok(n) = value.parse::<i32>() {
+                    cfg.win_w = n.clamp(0, 16000);
+                }
+            }
+            "win_h" => {
+                if let Ok(n) = value.parse::<i32>() {
+                    cfg.win_h = n.clamp(0, 16000);
+                }
+            }
+            "win_max" => cfg.win_max = parse_bool(value, cfg.win_max),
             "mesin_cari" => cfg.search = SearchEngine::from_code(value),
             "awal_pulihkan" => cfg.startup_restore = parse_bool(value, cfg.startup_restore),
             "tampil_bookmark" => cfg.show_bookmarks = parse_bool(value, cfg.show_bookmarks),
@@ -394,7 +434,7 @@ pub fn render_config(cfg: &Config) -> String {
         format!("idle_menit={}", cfg.idle_minutes)
     };
     format!(
-        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nbatas_ram_mb={}\ncache_ram={}\ntanpa_gpu={}\npaksa_gelap={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
+        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nbatas_ram_mb={}\ncache_ram={}\ntanpa_gpu={}\npaksa_gelap={}\ntanya_simpan={}\nfolder_unduh={}\nwin_x={}\nwin_y={}\nwin_w={}\nwin_h={}\nwin_max={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
         cfg.theme,
         cfg.default_zoom,
         b(cfg.hemat),
@@ -404,6 +444,13 @@ pub fn render_config(cfg: &Config) -> String {
         b(cfg.ram_cache),
         b(cfg.no_gpu),
         b(cfg.force_dark),
+        b(cfg.download_ask_path),
+        cfg.download_dir,
+        cfg.win_x,
+        cfg.win_y,
+        cfg.win_w,
+        cfg.win_h,
+        b(cfg.win_max),
         cfg.search.code(),
         b(cfg.startup_restore),
         b(cfg.show_bookmarks),
@@ -855,6 +902,13 @@ mod tests {
             ram_cache: true,
             no_gpu: true,
             force_dark: true,
+            download_ask_path: true,
+            download_dir: "D:\\Downloads".to_string(),
+            win_x: 100,
+            win_y: 80,
+            win_w: 1280,
+            win_h: 720,
+            win_max: false,
             search: SearchEngine::Brave,
             startup_restore: false,
             show_bookmarks: false,

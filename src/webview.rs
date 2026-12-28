@@ -15,13 +15,13 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2Environment, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
     ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Deferral,
     ICoreWebView2DownloadOperation, ICoreWebView2Environment, ICoreWebView2Environment10,
-    ICoreWebView2Environment8, ICoreWebView2EnvironmentOptions,
+    ICoreWebView2Environment8, ICoreWebView2Environment9, ICoreWebView2EnvironmentOptions,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
     ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Settings2, ICoreWebView2Settings4,
-    ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_16, ICoreWebView2_19, ICoreWebView2_2,
-    ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_COLOR,
-    COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
-    COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+    ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_16, ICoreWebView2_19,
+    ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_COLOR,
+    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_DOWNLOAD_STATE,
+    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
@@ -35,8 +35,9 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, CoTaskMemPWSTR,
-    ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, CustomItemSelectedEventHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
     FaviconChangedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
@@ -69,12 +70,12 @@ pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bo
             0x31..=0x39 => true,                                           // Ctrl+1..9 (lompat tab)
             0x42 | 0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0x4B | 0x50 | 0xBC => true, // B, T, W, L, R, D, F, J, K, P (print), ','
             0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true,               // Zoom + / - / 0
-            0x41 | 0x4E if shift => true,                                  // Ctrl+Shift+A, Ctrl+Shift+N (InPrivate)
+            0x41 | 0x4E | 0x47 | 0x55 if shift => true,                    // Ctrl+Shift+A, N (InPrivate), G (Tab Group), U (Burn Tab)
             _ => false,
         };
     }
     if alt && !ctrl {
-        return vk == 0x25 || vk == 0x27 || vk == 0x44; // Alt+Left, Alt+Right, Alt+D (fokus address bar)
+        return matches!(vk, 0x25 | 0x27 | 0x44 | 0x50 | 0x52); // Alt+Left, Alt+Right, Alt+D, Alt+P (PiP), Alt+R (Reader)
     }
     false
 }
@@ -129,6 +130,50 @@ pub const EVENT_ZOOM_CHANGED: isize = 16;
 pub const EVENT_HISTORY_CHANGED: isize = 17;
 /// Navigasi gagal (jaringan/DNS/SSL) — tampilkan halaman error kustom Launara.
 pub const EVENT_NAV_ERROR: isize = 18;
+/// Item menu klik kanan "Simpan ke Kapsul Bukti" dipilih pengguna.
+pub const EVENT_CONTEXT_KAPSUL: isize = 19;
+
+static CONTEXT_KAPSULS: std::sync::Mutex<Vec<(usize, String)>> = std::sync::Mutex::new(Vec::new());
+static CONTEXT_MENU_EN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_context_menu_en(en: bool) {
+    CONTEXT_MENU_EN.store(en, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn take_context_kapsuls() -> Vec<(usize, String)> {
+    match CONTEXT_KAPSULS.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Skrip toggle Mode Baca (`Alt+R`): overlay bersih bebas distraksi.
+pub const READER_MODE_JS: &str = r#"(function(){
+  var id='__launara_reader__';
+  var ex=document.getElementById(id);
+  if(ex){ex.remove();return;}
+  var root=document.querySelector('article,main,[role=main]')||document.body;
+  var title=document.title||'Reader';
+  var parts=[];
+  root.querySelectorAll('h1,h2,h3,p,blockquote,li').forEach(function(el){
+    var t=(el.innerText||'').trim();
+    if(t.length>25) parts.push('<'+el.tagName.toLowerCase()+'>'+t.replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</'+el.tagName.toLowerCase()+'>');
+  });
+  if(!parts.length) parts.push('<p>'+(root.innerText||'').slice(0,20000).replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</p>');
+  var ov=document.createElement('div');
+  ov.id=id;
+  ov.style.cssText='position:fixed;inset:0;z-index:2147483647;overflow:auto;background:#141518;color:#e8eaed;font:18px/1.75 Georgia,serif;padding:48px 20px';
+  ov.innerHTML='<div style="max-width:700px;margin:0 auto"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;font-family:system-ui,sans-serif"><span style="font-size:12px;opacity:.6">Launara Reader (Alt+R)</span><button onclick="document.getElementById(\''+id+'\').remove()" style="background:#2b2d31;color:#fff;border:1px solid #444;border-radius:8px;padding:6px 14px;cursor:pointer">Close</button></div><h1 style="font-size:28px;line-height:1.3;margin-bottom:20px">'+title.replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</h1>'+parts.join('')+'</div>';
+  document.body.appendChild(ov);
+})();"#;
+
+/// Skrip toggle Picture-in-Picture (`Alt+P`) untuk video aktif di halaman.
+pub const PIP_TOGGLE_JS: &str = r#"(function(){
+  if(document.pictureInPictureElement){document.exitPictureInPicture().catch(function(){});return;}
+  var vids=Array.from(document.querySelectorAll('video')).filter(function(v){return v.readyState>=2;});
+  vids.sort(function(a,b){return (b.paused?0:1)-(a.paused?0:1) || (b.videoWidth*b.videoHeight)-(a.videoWidth*a.videoHeight);});
+  if(vids[0] && vids[0].requestPictureInPicture){vids[0].requestPictureInPicture().catch(function(){});}
+})();"#;
 
 static NAV_ERRORS: std::sync::Mutex<Vec<(usize, i32)>> = std::sync::Mutex::new(Vec::new());
 
@@ -559,7 +604,7 @@ pub fn take_new_windows() -> Vec<(usize, String)> {
     }
 }
 
-/// Status satu unduhan yang sedang berjalan / selesai / dibatalkan.
+/// Status satu unduhan yang sedang berjalan / dijeda / selesai / dibatalkan.
 #[derive(Clone, Debug)]
 pub struct DownloadItem {
     pub id: usize,
@@ -570,6 +615,9 @@ pub struct DownloadItem {
     pub total: i64,
     /// 0 = berjalan, 1 = dibatalkan/terputus, 2 = selesai.
     pub state: u8,
+    pub paused: bool,
+    pub speed_bps: u64,
+    pub eta_secs: u64,
 }
 
 struct DownloadOpHolder(ICoreWebView2DownloadOperation);
@@ -581,6 +629,31 @@ static DOWNLOAD_OPS: std::sync::Mutex<Vec<(usize, DownloadOpHolder)>> =
     std::sync::Mutex::new(Vec::new());
 static DOWNLOAD_UPDATES: std::sync::Mutex<Vec<DownloadItem>> =
     std::sync::Mutex::new(Vec::new());
+static DOWNLOAD_SPEEDS: std::sync::Mutex<Vec<(usize, i64, std::time::Instant, u64)>> =
+    std::sync::Mutex::new(Vec::new());
+static DOWNLOAD_PAUSED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+static DOWNLOAD_ASK_PATH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static DOWNLOAD_CUSTOM_DIR: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Perbarui preferensi unduhan ("Tanya lokasi simpan" & folder kustom).
+pub fn set_download_config(ask_path: bool, custom_dir: String) {
+    DOWNLOAD_ASK_PATH.store(ask_path, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut d) = DOWNLOAD_CUSTOM_DIR.lock() {
+        *d = custom_dir;
+    }
+}
+
+/// Tulis NTFS Alternate Data Stream `:Zone.Identifier` (Mark-of-the-Web)
+/// pada berkas hasil unduhan agar Windows SmartScreen tetap mengenalinya.
+fn write_zone_identifier(path: &str, uri: &str) {
+    if path.is_empty() || !std::path::Path::new(path).is_file() {
+        return;
+    }
+    let ads = format!("{path}:Zone.Identifier");
+    let body = format!("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl={uri}\r\n");
+    let _ = std::fs::write(ads, body);
+}
 
 fn snapshot_download(id: usize, op: &ICoreWebView2DownloadOperation, path: &str) -> DownloadItem {
     let mut uri_pw = PWSTR::null();
@@ -599,10 +672,50 @@ fn snapshot_download(id: usize, op: &ICoreWebView2DownloadOperation, path: &str)
         let _ = op.TotalBytesToReceive(&mut total);
         let _ = op.State(&mut st);
     }
+    let received = received.max(0);
+    let total = total.max(0);
+    let paused = DOWNLOAD_PAUSED
+        .lock()
+        .map(|p| p.contains(&id))
+        .unwrap_or(false);
     let state = if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
         2
     } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
         1
+    } else {
+        0
+    };
+    let mut speed_bps = 0u64;
+    if state == 0 && !paused {
+        let now = std::time::Instant::now();
+        if let Ok(mut sp) = DOWNLOAD_SPEEDS.lock() {
+            if let Some(entry) = sp.iter_mut().find(|e| e.0 == id) {
+                let dt = now.duration_since(entry.2).as_secs_f64();
+                if dt >= 0.35 {
+                    let db = (received - entry.1).max(0) as f64;
+                    let cur = (db / dt) as u64;
+                    entry.3 = if entry.3 == 0 { cur } else { (entry.3 * 3 + cur) / 4 };
+                    entry.1 = received;
+                    entry.2 = now;
+                }
+                speed_bps = entry.3;
+            } else {
+                sp.push((id, received, now, 0));
+            }
+        }
+    } else if state != 0 {
+        if let Ok(mut sp) = DOWNLOAD_SPEEDS.lock() {
+            sp.retain(|e| e.0 != id);
+        }
+        if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
+            ps.retain(|&x| x != id);
+        }
+        if state == 2 {
+            write_zone_identifier(path, &uri);
+        }
+    }
+    let eta_secs = if state == 0 && !paused && speed_bps > 0 && total > received {
+        ((total - received) as u64) / speed_bps
     } else {
         0
     };
@@ -625,9 +738,12 @@ fn snapshot_download(id: usize, op: &ICoreWebView2DownloadOperation, path: &str)
         uri,
         path: path.to_string(),
         filename,
-        received: received.max(0),
-        total: total.max(0),
+        received,
+        total,
         state,
+        paused,
+        speed_bps,
+        eta_secs,
     }
 }
 
@@ -636,6 +752,43 @@ pub fn take_download_updates() -> Vec<DownloadItem> {
     match DOWNLOAD_UPDATES.lock() {
         Ok(mut q) => std::mem::take(&mut *q),
         Err(_) => Vec::new(),
+    }
+}
+
+/// True bila masih ada unduhan yang sedang berjalan.
+pub fn has_active_downloads() -> bool {
+    DOWNLOAD_OPS.lock().map(|ops| !ops.is_empty()).unwrap_or(false)
+}
+
+/// Jeda unduhan yang sedang berjalan.
+pub fn pause_download(id: usize) {
+    if let Ok(ops) = DOWNLOAD_OPS.lock() {
+        if let Some((_, holder)) = ops.iter().find(|(did, _)| *did == id) {
+            unsafe {
+                if holder.0.Pause().is_ok() {
+                    if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
+                        if !ps.contains(&id) {
+                            ps.push(id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Lanjutkan unduhan yang dijeda.
+pub fn resume_download(id: usize) {
+    if let Ok(ops) = DOWNLOAD_OPS.lock() {
+        if let Some((_, holder)) = ops.iter().find(|(did, _)| *did == id) {
+            unsafe {
+                if holder.0.Resume().is_ok() {
+                    if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
+                        ps.retain(|&x| x != id);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -828,6 +981,7 @@ pub struct TabView {
     token_audio: Option<i64>,
     token_muted: Option<i64>,
     token_download: Option<i64>,
+    token_context_menu: Option<i64>,
     token_process_failed: i64,
     token_window_close: i64,
     token_zoom_changed: i64,
@@ -906,6 +1060,7 @@ pub fn create_tab_view(
     is_private: bool,
 ) -> Result<TabView, String> {
     let env_for_res = env.clone();
+    let env_for_ctx = env.clone();
     let env = env.clone();
     let profile_owned = profile_name.map(|s| s.to_string());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1294,11 +1449,55 @@ pub fn create_tab_view(
                         // Sembunyikan popup unduhan bawaan Edge agar panel Unduhan Launara yang menangani.
                         let _ = args.SetHandled(true);
                         let mut path_pw = PWSTR::null();
-                        let path = if args.ResultFilePath(&mut path_pw).is_ok() {
+                        let mut path = if args.ResultFilePath(&mut path_pw).is_ok() {
                             CoTaskMemPWSTR::from(path_pw).to_string()
                         } else {
                             String::new()
                         };
+                        // Terapkan folder unduhan kustom bila diatur pengguna.
+                        if let Ok(custom) = DOWNLOAD_CUSTOM_DIR.lock() {
+                            if !custom.trim().is_empty() {
+                                if let Some(fname) = std::path::Path::new(&path).file_name() {
+                                    let _ = std::fs::create_dir_all(custom.as_str());
+                                    let joined = std::path::Path::new(custom.as_str()).join(fname);
+                                    if let Some(s) = joined.to_str() {
+                                        path = s.to_string();
+                                        let wide = CoTaskMemPWSTR::from(path.as_str());
+                                        let _ = args.SetResultFilePath(*wide.as_ref().as_pcwstr());
+                                    }
+                                }
+                            }
+                        }
+                        // Opsi "Tanya lokasi simpan" via dialog Save As Windows.
+                        if DOWNLOAD_ASK_PATH.load(std::sync::atomic::Ordering::Relaxed) {
+                            use windows::Win32::UI::Controls::Dialogs::{
+                                GetSaveFileNameW, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+                                OPENFILENAMEW,
+                            };
+                            let mut buf = vec![0u16; 520];
+                            for (dst, src) in buf.iter_mut().zip(path.encode_utf16()) {
+                                *dst = src;
+                            }
+                            let filter: Vec<u16> = "All Files (*.*)\0*.*\0\0".encode_utf16().collect();
+                            let mut ofn = OPENFILENAMEW {
+                                lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+                                hwndOwner: parent,
+                                lpstrFilter: PCWSTR(filter.as_ptr()),
+                                lpstrFile: PWSTR(buf.as_mut_ptr()),
+                                nMaxFile: buf.len() as u32,
+                                Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
+                                ..Default::default()
+                            };
+                            if GetSaveFileNameW(&mut ofn).as_bool() {
+                                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                                path = String::from_utf16_lossy(&buf[..end]);
+                                let wide = CoTaskMemPWSTR::from(path.as_str());
+                                let _ = args.SetResultFilePath(*wide.as_ref().as_pcwstr());
+                            } else {
+                                let _ = args.SetCancel(true);
+                                return Ok(());
+                            }
+                        }
                         if let Ok(op) = args.DownloadOperation() {
                             let dl_id = NEXT_DOWNLOAD_ID
                                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1357,6 +1556,77 @@ pub fn create_tab_view(
             };
             if res.is_ok() {
                 token_download = Some(tok);
+            }
+        }
+    }
+
+    let mut token_context_menu = None;
+    {
+        use windows::core::Interface;
+        if let (Ok(wv11), Ok(env9)) = (
+            webview.cast::<ICoreWebView2_11>(),
+            env_for_ctx.cast::<ICoreWebView2Environment9>(),
+        ) {
+            let mut tok = 0i64;
+            let p = post;
+            let res = unsafe {
+                wv11.add_ContextMenuRequested(
+                    &ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let Ok(target) = args.ContextMenuTarget() else {
+                            return Ok(());
+                        };
+                        let mut has_sel = windows::core::BOOL(0);
+                        if target.HasSelection(&mut has_sel).is_ok() && has_sel.as_bool() {
+                            let mut sel_pw = PWSTR::null();
+                            let sel_text = if target.SelectionText(&mut sel_pw).is_ok() {
+                                CoTaskMemPWSTR::from(sel_pw).to_string()
+                            } else {
+                                String::new()
+                            };
+                            if !sel_text.trim().is_empty() {
+                                let label = if CONTEXT_MENU_EN
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                                {
+                                    "Save to Evidence Capsule"
+                                } else {
+                                    "Simpan ke Kapsul Bukti"
+                                };
+                                let label_w = CoTaskMemPWSTR::from(label);
+                                if let Ok(item) = env9.CreateContextMenuItem(
+                                    *label_w.as_ref().as_pcwstr(),
+                                    None,
+                                    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                                ) {
+                                    let mut click_tok = 0i64;
+                                    let text_owned = sel_text;
+                                    let _ = item.add_CustomItemSelected(
+                                        &CustomItemSelectedEventHandler::create(Box::new(
+                                            move |_, _| {
+                                                if let Ok(mut q) = CONTEXT_KAPSULS.lock() {
+                                                    q.push((tab_id, text_owned.clone()));
+                                                }
+                                                p(EVENT_CONTEXT_KAPSUL);
+                                                Ok(())
+                                            },
+                                        )),
+                                        &mut click_tok,
+                                    );
+                                    if let Ok(items) = args.MenuItems() {
+                                        let _ = items.InsertValueAtIndex(0, &item);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut tok,
+                )
+            };
+            if res.is_ok() {
+                token_context_menu = Some(tok);
             }
         }
     }
@@ -1448,6 +1718,7 @@ pub fn create_tab_view(
         token_audio,
         token_muted,
         token_download,
+        token_context_menu,
         token_process_failed,
         token_window_close,
         token_zoom_changed,
@@ -1882,6 +2153,12 @@ impl TabView {
                 use windows::core::Interface;
                 if let Ok(wv4) = self.webview.cast::<ICoreWebView2_4>() {
                     let _ = wv4.remove_DownloadStarting(tok);
+                }
+            }
+            if let Some(tok) = self.token_context_menu {
+                use windows::core::Interface;
+                if let Ok(wv11) = self.webview.cast::<ICoreWebView2_11>() {
+                    let _ = wv11.remove_ContextMenuRequested(tok);
                 }
             }
             let _ = self

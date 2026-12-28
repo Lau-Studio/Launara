@@ -11,6 +11,8 @@ mod ai_byok;
 mod app;
 mod bukti;
 mod hemat;
+mod home_page;
+mod migrate;
 mod panel_ui;
 mod prompt;
 mod render;

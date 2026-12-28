@@ -186,6 +186,10 @@ pub struct Tab {
     pub muted: bool,
     /// Tab disematkan (pinned) di bagian atas daftar tab ruangnya.
     pub pinned: bool,
+    /// Warna grup tab (0 = tanpa grup, 1..=5 = warna aksen grup).
+    pub group_color: u8,
+    /// Burn Tab sementara: tidak disimpan ke `data.txt`, hangus saat ditutup.
+    pub burn: bool,
 }
 
 impl Tab {
@@ -204,6 +208,7 @@ impl Tab {
             parent_title: self.parent_title.clone(),
             history: self.history.clone(),
             pinned: self.pinned,
+            group_color: self.group_color,
         }
     }
 }
@@ -578,6 +583,13 @@ pub struct App {
     pub ram_cache: bool,
     pub no_gpu: bool,
     pub force_dark: bool,
+    pub download_ask_path: bool,
+    pub download_dir: String,
+    win_x: i32,
+    win_y: i32,
+    win_w: i32,
+    win_h: i32,
+    win_max: bool,
     env_failed: bool,
     pending_startup_urls: Vec<String>,
     pub search: SearchEngine,
@@ -1324,6 +1336,7 @@ return window.__lnrFindIdx+"/"+count;
         } else if self.panel_open && self.panel_tab == PanelTab::Unduhan {
             self.refresh_panel_ui();
         }
+        self.dirty = true;
         self.invalidate_chrome();
     }
 
@@ -1468,42 +1481,153 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
-    /// Impor bookmark otomatis dari instalasi lokal Microsoft Edge / Google Chrome.
+    /// Impor bookmark & riwayat otomatis dari hingga 13 browser terpasang
+    /// (Chrome, Edge, Brave, Vivaldi, Opera/GX, Arc, Chromium, Firefox, LibreWolf, Waterfox, Zen, Floorp).
     fn import_bookmarks_edge_chrome(&mut self) {
-        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
-            return;
-        };
-        let base = PathBuf::from(local);
-        let candidates = [
-            base.join("Microsoft\\Edge\\User Data\\Default\\Bookmarks"),
-            base.join("Google\\Chrome\\User Data\\Default\\Bookmarks"),
-        ];
-        let mut added = 0usize;
-        for path in &candidates {
-            if let Ok(content) = std::fs::read_to_string(path) {
-                for b in store::parse_chromium_bookmarks_json(&content) {
-                    if store::add_bookmark(&mut self.bookmarks, &b.title, &b.url) {
-                        added += 1;
-                    }
-                }
+        let (bms, hists, sources) = crate::migrate::import_all_browsers();
+        let mut added_bm = 0usize;
+        for b in bms {
+            if store::add_bookmark(&mut self.bookmarks, &b.title, &b.url) {
+                added_bm += 1;
             }
         }
-        if added > 0 {
+        let mut added_h = 0usize;
+        for h in hists {
+            if store::push_global_history(&mut self.global_history, h.unix_secs, &h.url, &h.title) {
+                added_h += 1;
+            }
+        }
+        if added_bm > 0 || added_h > 0 {
             self.dirty = true;
             self.save_data();
             self.invalidate_chrome();
+            let src_txt = if sources.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", sources.join(", "))
+            };
             self.toast(format!(
-                "{} {added} bookmark",
-                self.tr("Berhasil impor", "Imported")
+                "{} {added_bm} bookmark, {added_h} {}{src_txt}",
+                self.tr("Berhasil impor", "Imported"),
+                self.tr("riwayat", "history")
             ));
         } else {
             self.toast(
                 self.tr(
-                    "Tidak ada bookmark baru dari Chrome/Edge",
-                    "No new bookmarks found from Chrome/Edge",
+                    "Tidak ada bookmark/riwayat baru ditemukan dari 13 browser",
+                    "No new bookmarks/history found across 13 browsers",
                 )
                 .to_string(),
             );
+        }
+    }
+
+    /// Ekspor seluruh bookmark ke berkas Netscape HTML standar.
+    fn export_bookmarks_html(&mut self) {
+        let html = crate::migrate::export_bookmarks_html(&self.bookmarks);
+        let dir = if !self.download_dir.is_empty() {
+            PathBuf::from(&self.download_dir)
+        } else {
+            std::env::var_os("USERPROFILE")
+                .map(|p| PathBuf::from(p).join("Downloads"))
+                .unwrap_or_else(|| PathBuf::from("."))
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let file_path = dir.join(format!("Launara-Bookmarks-{}.html", store::now_unix()));
+        match std::fs::write(&file_path, html) {
+            Ok(()) => {
+                if let Some(s) = file_path.to_str() {
+                    Self::open_path_shell(s, true);
+                }
+                self.toast(format!(
+                    "{} ({})",
+                    self.tr("Bookmark diekspor ke HTML", "Bookmarks exported to HTML"),
+                    self.bookmarks.len()
+                ));
+            }
+            Err(e) => self.toast(format!("Export failed: {e}")),
+        }
+    }
+
+    /// Impor sandi CSV (Chrome/Edge/Firefox) ke Windows Credential Manager.
+    fn import_passwords_csv(&mut self) {
+        use windows::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+        let mut file_buf = vec![0u16; 520];
+        let filter: Vec<u16> = "CSV Passwords (*.csv)\0*.csv\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: self.hwnd,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
+            ..Default::default()
+        };
+        if !unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
+            return;
+        }
+        let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let path = String::from_utf16_lossy(&file_buf[..end]);
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            self.toast(
+                self.tr("Gagal membaca berkas CSV", "Failed to read CSV file")
+                    .to_string(),
+            );
+            return;
+        };
+        let entries = crate::migrate::parse_password_csv(&content);
+        let mut saved = 0usize;
+        for e in &entries {
+            if crate::migrate::save_password_credential(e) {
+                saved += 1;
+            }
+        }
+        self.toast(format!(
+            "{} {saved} {}",
+            self.tr("Berhasil simpan", "Saved"),
+            self.tr(
+                "sandi ke Windows Credential Manager",
+                "passwords to Windows Credential Manager"
+            )
+        ));
+    }
+
+    /// Pilih folder unduhan kustom via dialog folder Windows.
+    fn choose_download_dir(&mut self) {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS,
+            BROWSEINFOW,
+        };
+        let title_w: Vec<u16> = self
+            .tr("Pilih folder unduhan Launara", "Choose Launara download folder")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let bi = BROWSEINFOW {
+            hwndOwner: self.hwnd,
+            lpszTitle: PCWSTR(title_w.as_ptr()),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            ..Default::default()
+        };
+        let pidl = unsafe { SHBrowseForFolderW(&bi) };
+        if !pidl.is_null() {
+            let mut buf = [0u16; 260];
+            if unsafe { SHGetPathFromIDListW(pidl, &mut buf).as_bool() } {
+                let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                self.download_dir = String::from_utf16_lossy(&buf[..end]);
+                webview::set_download_config(self.download_ask_path, self.download_dir.clone());
+                self.save_config();
+                self.refresh_panel_ui();
+                self.invalidate();
+            }
+            unsafe {
+                CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
+            }
         }
     }
 
@@ -3024,6 +3148,33 @@ return window.__lnrFindIdx+"/"+count;
             self.refresh_panel_ui();
             return;
         }
+        if let Some(id) = msg.strip_prefix("dl:pause:").and_then(|s| s.parse::<usize>().ok()) {
+            webview::pause_download(id);
+            if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                d.paused = true;
+            }
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("dl:resume:").and_then(|s| s.parse::<usize>().ok()) {
+            webview::resume_download(id);
+            if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
+                d.paused = false;
+            }
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "dl:toggle_ask" {
+            self.download_ask_path = !self.download_ask_path;
+            webview::set_download_config(self.download_ask_path, self.download_dir.clone());
+            self.save_config();
+            self.refresh_panel_ui();
+            return;
+        }
+        if msg == "dl:choose_dir" {
+            self.choose_download_dir();
+            return;
+        }
         if let Some(id) = msg.strip_prefix("dl:cancel:").and_then(|s| s.parse::<usize>().ok()) {
             webview::cancel_download(id);
             return;
@@ -4181,11 +4332,13 @@ return window.__lnrFindIdx+"/"+count;
         if let Some(env) = self.ensure_env() {
             self.creating = true;
             let prof = webview::profile_name_for_ruang(ruang, self.is_private);
+            let is_home = url == crate::home_page::HOME_URL;
+            let initial_url = if is_home { "about:blank" } else { url.as_str() };
             let result = webview::create_tab_view(
                 &env,
                 self.content_host,
                 id,
-                &url,
+                initial_url,
                 Some(&prof),
                 self.is_private,
             );
@@ -4196,6 +4349,10 @@ return window.__lnrFindIdx+"/"+count;
                     view.apply_theme_bg(c.bar, self.theme_is_dark());
                     if self.force_dark {
                         view.set_force_dark(true);
+                    }
+                    if is_home {
+                        let html = self.render_home_html();
+                        view.navigate_to_string(&html);
                     }
                     if self.pending_clear_ruangs.remove(&ruang) {
                         let _ = view.clear_browsing_data_all();
@@ -4262,14 +4419,52 @@ return window.__lnrFindIdx+"/"+count;
             playing_audio: false,
             muted: false,
             pinned: false,
+            group_color: 0,
+            burn: false,
         });
         self.active = self.tabs.len() - 1;
         self.last_tab_per_ruang.insert(self.active_ruang, id);
         self.create_view(self.active);
         self.dirty = true;
-        self.set_address_text(url);
+        self.set_address_text(if url == crate::home_page::HOME_URL { "" } else { url });
         self.layout_children();
         self.invalidate();
+    }
+
+    /// Buka Burn Tab sementara (tidak disimpan ke `data.txt`, hangus otomatis saat ditutup).
+    fn new_burn_tab(&mut self) {
+        let home = self.home_url();
+        self.new_tab(&home, Origin::Manual, 0);
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.burn = true;
+            t.title = if self.language.is_en() {
+                "Burn Tab".to_string()
+            } else {
+                "Tab Hangus".to_string()
+            };
+        }
+        self.toast(
+            self.tr(
+                "Burn Tab dibuka — tidak disimpan ke riwayat sesi",
+                "Burn Tab opened — never saved to session",
+            )
+            .to_string(),
+        );
+        self.invalidate();
+    }
+
+    fn render_home_html(&self) -> String {
+        let c = theme::colors(self.theme);
+        let dir = launara_data_dir();
+        crate::home_page::render_home_html(
+            &c,
+            self.language.is_en(),
+            self.search,
+            self.active_ruang_name(),
+            &self.bookmarks,
+            webview::blocked_tracker_count(),
+            dir.as_deref(),
+        )
     }
 
     pub fn is_fullscreen(&self) -> bool {
@@ -5107,22 +5302,39 @@ return window.__lnrFindIdx+"/"+count;
             .get(self.active)
             .map(|t| t.url.clone())
             .unwrap_or_default();
-        self.set_address_text(&url);
+        self.set_address_text(if url == crate::home_page::HOME_URL { "" } else { &url });
         self.layout_children();
         self.invalidate();
     }
 
     fn navigate_active(&mut self, url: &str) {
-        let url_owned = self.apply_privacy(url);
+        let is_home = url == crate::home_page::HOME_URL;
+        let url_owned = if is_home {
+            url.to_string()
+        } else {
+            self.apply_privacy(url)
+        };
         let url = &url_owned;
+        let home_html = if is_home {
+            Some(self.render_home_html())
+        } else {
+            None
+        };
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.url = url.to_string();
+            if is_home {
+                tab.title = "Launara".to_string();
+            }
             if let Some(view) = &tab.view {
-                view.navigate(url);
+                if let Some(html) = home_html {
+                    view.navigate_to_string(&html);
+                } else {
+                    view.navigate(url);
+                }
             }
         }
         self.dirty = true;
-        self.set_address_text(url);
+        self.set_address_text(if is_home { "" } else { url });
         self.invalidate();
     }
 
@@ -5217,9 +5429,9 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
-    /// Halaman awal mengikuti mesin pencari pilihan pengguna.
+    /// Halaman Beranda Speed Dial internal (`launara://home`).
     pub fn home_url(&self) -> String {
-        self.search.home_url().to_string()
+        crate::home_page::HOME_URL.to_string()
     }
 
     /// Terapkan opsi privasi URL (tracker/HTTPS) pada navigasi yang
@@ -5240,6 +5452,13 @@ return window.__lnrFindIdx+"/"+count;
             ram_cache: self.ram_cache,
             no_gpu: self.no_gpu,
             force_dark: self.force_dark,
+            download_ask_path: self.download_ask_path,
+            download_dir: self.download_dir.clone(),
+            win_x: self.win_x,
+            win_y: self.win_y,
+            win_w: self.win_w,
+            win_h: self.win_h,
+            win_max: self.win_max,
             search: self.search,
             startup_restore: self.startup_restore,
             show_bookmarks: self.show_bookmarks,
@@ -5915,6 +6134,15 @@ return window.__lnrFindIdx+"/"+count;
             Hit::OpenDataFolder => self.open_data_folder(),
             Hit::ImportBookmarksEdgeChrome => self.import_bookmarks_edge_chrome(),
             Hit::ImportBookmarksHtml => self.import_bookmarks_html(),
+            Hit::ExportBookmarksHtml => self.export_bookmarks_html(),
+            Hit::ImportPasswordsCsv => self.import_passwords_csv(),
+            Hit::DownloadAskToggle => {
+                self.download_ask_path = !self.download_ask_path;
+                webview::set_download_config(self.download_ask_path, self.download_dir.clone());
+                self.save_config();
+                self.invalidate();
+            }
+            Hit::DownloadDirChoose => self.choose_download_dir(),
             Hit::ExportMarkdown => self.export_notes_markdown(),
             Hit::OpenPrivateWindow => self.launch_private_window(),
             Hit::AiServiceChoice(i) => {
@@ -5941,6 +6169,7 @@ return window.__lnrFindIdx+"/"+count;
                 } else {
                     Language::Indonesia
                 };
+                webview::set_context_menu_en(en);
                 if !self.firstrun_open {
                     self.save_config();
                 }
@@ -6432,6 +6661,39 @@ return window.__lnrFindIdx+"/"+count;
                 }
             }
         }
+        if kind == webview::EVENT_CONTEXT_KAPSUL {
+            for (from, sel_text) in webview::take_context_kapsuls() {
+                if let Some(ti) = self.tabs.iter().position(|t| t.id == from) {
+                    let ruang = self.tabs[ti].ruang;
+                    let url = self.tabs[ti].url.clone();
+                    let title = self.tabs[ti].title.clone();
+                    let id = self.next_kapsul_id;
+                    self.next_kapsul_id += 1;
+                    self.kapsuls.push(bukti::Kapsul {
+                        id,
+                        ruang,
+                        tab_id: from,
+                        url,
+                        title,
+                        quote: sel_text,
+                        unix: store::now_unix(),
+                        ai: false,
+                        prompt_title: String::new(),
+                        prompt_text: String::new(),
+                        result: String::new(),
+                    });
+                    self.dirty = true;
+                    self.toast(
+                        self.tr("Disimpan ke Kapsul Bukti", "Saved to Evidence Capsule")
+                            .to_string(),
+                    );
+                    if self.panel_open && self.panel_tab == PanelTab::Kapsul {
+                        self.refresh_panel_ui();
+                    }
+                }
+            }
+            return;
+        }
         if kind == webview::EVENT_NAV_ERROR {
             let errs = webview::take_nav_errors();
             let c = theme::colors(self.theme);
@@ -6532,14 +6794,20 @@ pub fn favicon_host_key(url: &str) -> String {
     host.trim_start_matches("www.").to_ascii_lowercase()
 }
 
+fn launara_data_dir() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    crate::migrate::resolve_data_dir(exe_dir.as_deref(), appdata.as_deref())
+}
+
 fn webview_data_dir() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("Launara").join("WebView2"))
+    Some(launara_data_dir()?.join("WebView2"))
 }
 
 fn config_path() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("Launara").join("config.txt"))
+    Some(launara_data_dir()?.join("config.txt"))
 }
 
 fn load_config() -> settings::Config {
@@ -6563,13 +6831,13 @@ impl App {
 }
 
 fn data_path() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("Launara").join("data.txt"))
+    Some(launara_data_dir()?.join("data.txt"))
 }
 
 impl App {
     /// Simpan ruang/tab/jejak secara atomik (store.rs).
     /// Jendela Privat (InPrivate) tidak pernah menulis ke `data.txt`.
+    /// Burn Tabs juga tidak disimpan.
     fn save_data(&self) {
         if self.is_private {
             return;
@@ -6578,7 +6846,12 @@ impl App {
         let mut data = store::Data {
             ruangs: self.ruangs.clone(),
             active_ruang: self.active_ruang,
-            tabs: self.tabs.iter().map(|t| t.record()).collect(),
+            tabs: self
+                .tabs
+                .iter()
+                .filter(|t| !t.burn)
+                .map(|t| t.record())
+                .collect(),
             arsip: self.arsip.clone(),
             bookmarks: self.bookmarks.clone(),
             global_history: self.global_history.clone(),
@@ -6589,6 +6862,18 @@ impl App {
             pantaus: self.pantaus.clone(),
             izins: self.izins.clone(),
             prompts: self.prompts.clone(),
+            downloads: self
+                .downloads
+                .iter()
+                .filter(|d| d.state != 0)
+                .map(|d| store::DownloadRecord {
+                    uri: d.uri.clone(),
+                    path: d.path.clone(),
+                    filename: d.filename.clone(),
+                    total: d.total,
+                    state: d.state,
+                })
+                .collect(),
             next_tab_id: self.next_id,
             next_ruang_id: self.next_ruang_id,
             next_kapsul_id: self.next_kapsul_id,
@@ -7829,6 +8114,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_CLOSE => {
+                if webview::has_active_downloads() {
+                    let msg = if app.language.is_en() {
+                        w!("A download is still in progress. Close Launara and cancel active downloads?")
+                    } else {
+                        w!("Masih ada unduhan berjalan. Tutup Launara dan batalkan unduhan aktif?")
+                    };
+                    let ans = MessageBoxW(
+                        Some(hwnd),
+                        msg,
+                        w!("Launara"),
+                        windows::Win32::UI::WindowsAndMessaging::MB_YESNO
+                            | windows::Win32::UI::WindowsAndMessaging::MB_ICONWARNING,
+                    );
+                    if ans != windows::Win32::UI::WindowsAndMessaging::IDYES {
+                        return LRESULT(0);
+                    }
+                }
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
             }
@@ -7836,6 +8138,27 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = KillTimer(Some(hwnd), TIMER_ID);
                 let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
                 let _ = KillTimer(Some(hwnd), ZEN_TIMER_ID);
+                // Simpan posisi & ukuran jendela terakhir (multi-monitor aman).
+                let mut wp = windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT {
+                    length: std::mem::size_of::<
+                        windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT,
+                    >() as u32,
+                    ..Default::default()
+                };
+                if windows::Win32::UI::WindowsAndMessaging::GetWindowPlacement(hwnd, &mut wp)
+                    .is_ok()
+                {
+                    let rc = wp.rcNormalPosition;
+                    app.win_x = rc.left;
+                    app.win_y = rc.top;
+                    app.win_w = (rc.right - rc.left).max(480);
+                    app.win_h = (rc.bottom - rc.top).max(360);
+                    app.win_max = wp.showCmd
+                        == windows::Win32::UI::WindowsAndMessaging::SW_SHOWMAXIMIZED.0 as u32;
+                    if !app.is_private && !app.firstrun_open {
+                        app.save_config();
+                    }
+                }
                 if app.clear_on_exit && !app.is_private {
                     app.clear_browsing_data();
                 } else {
@@ -8152,6 +8475,7 @@ pub fn run() -> Result<(), String> {
                 pantaus: data_full.pantaus.clone(),
                 izins: data_full.izins.clone(),
                 prompts: data_full.prompts.clone(),
+                downloads: data_full.downloads.clone(),
                 next_tab_id: data_full.next_tab_id,
                 next_ruang_id: data_full.next_ruang_id.max(pribadi.id + 1),
                 next_kapsul_id: data_full.next_kapsul_id,
@@ -8185,7 +8509,23 @@ pub fn run() -> Result<(), String> {
             arsip: data.arsip.clone(),
             bookmarks: data.bookmarks.clone(),
             global_history: data.global_history.clone(),
-            downloads: Vec::new(),
+            downloads: data
+                .downloads
+                .iter()
+                .enumerate()
+                .map(|(idx, d)| webview::DownloadItem {
+                    id: 100_000 + idx,
+                    uri: d.uri.clone(),
+                    path: d.path.clone(),
+                    filename: d.filename.clone(),
+                    received: d.total,
+                    total: d.total,
+                    state: d.state,
+                    paused: false,
+                    speed_bps: 0,
+                    eta_secs: 0,
+                })
+                .collect(),
             find_open: false,
             find_query: String::new(),
             find_status: String::new(),
@@ -8257,6 +8597,13 @@ pub fn run() -> Result<(), String> {
             ram_cache: cfg.ram_cache,
             no_gpu: cfg.no_gpu,
             force_dark: cfg.force_dark,
+            download_ask_path: cfg.download_ask_path,
+            download_dir: cfg.download_dir.clone(),
+            win_x: cfg.win_x,
+            win_y: cfg.win_y,
+            win_w: cfg.win_w,
+            win_h: cfg.win_h,
+            win_max: cfg.win_max,
             env_failed: false,
             pending_startup_urls: startup_urls,
             search: cfg.search,
@@ -8324,6 +8671,8 @@ pub fn run() -> Result<(), String> {
         app.sync_permission_decisions();
         app.sync_tracker_blocker();
         app.sync_privacy_settings();
+        webview::set_download_config(app.download_ask_path, app.download_dir.clone());
+        webview::set_context_menu_en(app.language.is_en());
         // Pulihkan tab sesi lalu sebagai tab tidur tanpa controller;
         // WebView2 environment & tab aktif dimuat lazy setelah jendela tampil
         // agar startup terasa instan tanpa white flash.
@@ -8348,14 +8697,45 @@ pub fn run() -> Result<(), String> {
                 playing_audio: false,
                 muted: false,
                 pinned: rec.pinned,
+                group_color: rec.group_color,
+                burn: false,
             });
         }
         // Meter RAM awal (proses utama) langsung terisi, lalu timer memperbaruinya.
         app.ram_bytes = hemat::measure::own_private_bytes();
         let _ = SetTimer(Some(hwnd), TIMER_ID, 2000, None);
-        // Buka jendela langsung maximized & gambar frame pertama SEBELUM WebView2 mulai.
-        app.is_maximized = true;
-        let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+        // Pulihkan posisi & ukuran jendela terakhir bila valid di monitor aktif;
+        // selain itu buka maximized.
+        let restore_rc = RECT {
+            left: cfg.win_x,
+            top: cfg.win_y,
+            right: cfg.win_x + cfg.win_w,
+            bottom: cfg.win_y + cfg.win_h,
+        };
+        let valid_pos = !cfg.win_max
+            && cfg.win_w >= 480
+            && cfg.win_h >= 360
+            && !windows::Win32::Graphics::Gdi::MonitorFromRect(
+                &restore_rc,
+                windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL,
+            )
+            .is_invalid();
+        if valid_pos {
+            app.is_maximized = false;
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                cfg.win_x,
+                cfg.win_y,
+                cfg.win_w,
+                cfg.win_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+        } else {
+            app.is_maximized = true;
+            let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+        }
         app.layout_children();
         app.invalidate();
         let _ = PostMessageW(Some(hwnd), WM_LAZY_INIT, WPARAM(0), LPARAM(0));
@@ -8554,6 +8934,34 @@ fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, 
                 }
                 let _ = SetFocus(Some(app.edit));
                 SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                true
+            }
+            (false, true, 0x52) => {
+                // Alt+R: toggle Reader Mode (bebas distraksi).
+                if let Some(v) = app.active_view() {
+                    v.run_script_fire_and_forget(webview::READER_MODE_JS);
+                }
+                true
+            }
+            (false, true, 0x50) => {
+                // Alt+P: toggle Picture-in-Picture video.
+                if let Some(v) = app.active_view() {
+                    v.run_script_fire_and_forget(webview::PIP_TOGGLE_JS);
+                }
+                true
+            }
+            (true, false, 0x47) if shift => {
+                // Ctrl+Shift+G: putar warna Tab Group (0..=5).
+                if let Some(t) = app.tabs.get_mut(app.active) {
+                    t.group_color = (t.group_color + 1) % 6;
+                    app.dirty = true;
+                    app.invalidate_chrome();
+                }
+                true
+            }
+            (true, false, 0x55) if shift => {
+                // Ctrl+Shift+U: buka Burn Tab sementara.
+                app.new_burn_tab();
                 true
             }
             (true, _, 0x54) if shift => {

@@ -980,9 +980,41 @@ fn format_bytes(b: i64) -> String {
     }
 }
 
+fn format_eta(secs: u64) -> String {
+    if secs == 0 {
+        return String::new();
+    }
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
 fn render_unduhan(app: &App, en: bool) -> String {
+    let ask_lbl = if app.download_ask_path {
+        if en { "Ask path: ON" } else { "Tanya lokasi: ON" }
+    } else if en {
+        "Ask path: OFF"
+    } else {
+        "Tanya lokasi: OFF"
+    };
+    let dir_lbl = if app.download_dir.is_empty() {
+        if en { "Default folder" } else { "Folder bawaan" }
+    } else {
+        &app.download_dir
+    };
     let mut out = format!(
-        r#"<div class="sec-title"><span>{} ({})</span>{}</div>"#,
+        r#"<div class="sec-title"><span>{} ({})</span>{}</div>
+<div class="card" style="padding:10px;gap:8px">
+  <div style="display:flex;gap:6px;flex-wrap:wrap">
+    <button class="chip-btn {ask_cls}" onclick="send('dl:toggle_ask')">{ask_lbl}</button>
+    <button class="chip-btn" onclick="send('dl:choose_dir')">{}</button>
+  </div>
+  <div class="sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{}</div>
+</div>"#,
         if en { "Downloads" } else { "Unduhan" },
         app.downloads.len(),
         if app.downloads.iter().any(|d| d.state != 0) {
@@ -992,16 +1024,19 @@ fn render_unduhan(app: &App, en: bool) -> String {
             )
         } else {
             String::new()
-        }
+        },
+        if en { "Change folder" } else { "Ubah folder" },
+        esc(dir_lbl),
+        ask_cls = if app.download_ask_path { "allow" } else { "" },
     );
     if app.downloads.is_empty() {
         out.push_str(&format!(
             r#"<div class="empty"><b>{}</b>{}</div>"#,
             if en { "No downloads yet" } else { "Belum ada unduhan" },
             if en {
-                "Files you download in Launara will appear here with live progress, open file, and reveal in Explorer."
+                "Files you download in Launara will appear here with speed, ETA, pause/resume, open file, and reveal in Explorer."
             } else {
-                "Berkas yang diunduh di Launara akan tampil di sini lengkap dengan progres, buka berkas, dan buka folder."
+                "Berkas yang diunduh di Launara akan tampil di sini lengkap dengan kecepatan, ETA, jeda/lanjutkan, buka berkas, dan buka folder."
             }
         ));
         return out;
@@ -1010,6 +1045,7 @@ fn render_unduhan(app: &App, en: bool) -> String {
         let (badge_cls, badge_txt) = match d.state {
             2 => ("green", if en { "Completed" } else { "Selesai" }),
             1 => ("muted", if en { "Cancelled" } else { "Dibatalkan" }),
+            _ if d.paused => ("muted", if en { "Paused" } else { "Dijeda" }),
             _ => ("amber", if en { "Downloading" } else { "Mengunduh" }),
         };
         let pct = if d.total > 0 {
@@ -1019,11 +1055,18 @@ fn render_unduhan(app: &App, en: bool) -> String {
         } else {
             0.0
         };
-        let size_str = if d.total > 0 {
+        let mut size_str = if d.total > 0 {
             format!("{} / {}", format_bytes(d.received), format_bytes(d.total))
         } else {
             format_bytes(d.received)
         };
+        if d.state == 0 && !d.paused && d.speed_bps > 0 {
+            size_str.push_str(&format!(" · {}/s", format_bytes(d.speed_bps as i64)));
+            let eta = format_eta(d.eta_secs);
+            if !eta.is_empty() {
+                size_str.push_str(&format!(" · {eta}"));
+            }
+        }
         let bar_html = if d.state == 0 {
             format!(
                 r#"<div style="height:5px;border-radius:99px;background:var(--bar);overflow:hidden;margin:2px 0">
@@ -1034,8 +1077,19 @@ fn render_unduhan(app: &App, en: bool) -> String {
             String::new()
         };
         let actions_html = match d.state {
+            0 if d.paused => format!(
+                r#"<button class="chip-btn allow" onclick="send('dl:resume:{}')">{}</button>
+<button class="chip-btn danger" onclick="send('dl:cancel:{}')">{}</button>"#,
+                d.id,
+                if en { "Resume" } else { "Lanjutkan" },
+                d.id,
+                if en { "Cancel" } else { "Batal" }
+            ),
             0 => format!(
-                r#"<button class="chip-btn danger" onclick="send('dl:cancel:{}')">{}</button>"#,
+                r#"<button class="chip-btn" onclick="send('dl:pause:{}')">{}</button>
+<button class="chip-btn danger" onclick="send('dl:cancel:{}')">{}</button>"#,
+                d.id,
+                if en { "Pause" } else { "Jeda" },
                 d.id,
                 if en { "Cancel" } else { "Batal" }
             ),

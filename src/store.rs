@@ -107,6 +107,18 @@ pub struct TabRecord {
     pub parent_title: String,
     pub history: Vec<HistEntry>,
     pub pinned: bool,
+    /// Warna grup tab (0 = tanpa grup, 1..=5 = warna aksen grup).
+    pub group_color: u8,
+}
+
+/// Catatan riwayat unduhan persisten.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadRecord {
+    pub uri: String,
+    pub path: String,
+    pub filename: String,
+    pub total: i64,
+    pub state: u8,
 }
 
 /// Satu Ruang Launara (PRD F7).
@@ -156,6 +168,8 @@ pub struct Data {
     /// Kotak Prompt pengguna per ruang (F10); kosong secara
     /// bawaan, tidak ada prompt contoh.
     pub prompts: Vec<crate::prompt::Prompt>,
+    /// Riwayat unduhan persisten (terbaru di belakang, maks 100).
+    pub downloads: Vec<DownloadRecord>,
     pub next_tab_id: usize,
     pub next_ruang_id: usize,
     pub next_kapsul_id: usize,
@@ -189,6 +203,7 @@ impl Default for Data {
             pantaus: Vec::new(),
             izins: Vec::new(),
             prompts: Vec::new(),
+            downloads: Vec::new(),
             next_tab_id: 1,
             next_ruang_id: 2,
             next_kapsul_id: 1,
@@ -458,7 +473,7 @@ fn unesc(s: &str) -> String {
 
 fn render_tab(kind: &str, t: &TabRecord, out: &mut String) {
     out.push_str(&format!(
-        "{kind}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "{kind}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         t.id,
         t.ruang,
         t.parent,
@@ -470,6 +485,7 @@ fn render_tab(kind: &str, t: &TabRecord, out: &mut String) {
         esc(&t.parent_url),
         esc(&t.parent_title),
         if t.pinned { "1" } else { "0" },
+        t.group_color,
     ));
 }
 
@@ -506,6 +522,16 @@ pub fn render(data: &Data) -> String {
     }
     for b in &data.bookmarks {
         out.push_str(&format!("bookmark\t{}\t{}\n", esc(&b.title), esc(&b.url)));
+    }
+    for d in data.downloads.iter().rev().take(100).rev() {
+        out.push_str(&format!(
+            "dl\t{}\t{}\t{}\t{}\t{}\n",
+            d.state,
+            d.total,
+            esc(&d.filename),
+            esc(&d.path),
+            esc(&d.uri)
+        ));
     }
     for h in &data.global_history {
         out.push_str(&format!(
@@ -611,6 +637,11 @@ fn parse_tab(fields: &[&str]) -> Option<TabRecord> {
         parent_title: unesc(fields[10]),
         history: Vec::new(),
         pinned: fields.get(11).copied() == Some("1"),
+        group_color: fields
+            .get(12)
+            .and_then(|s| s.parse::<u8>().ok())
+            .unwrap_or(0)
+            .min(5),
     })
 }
 
@@ -660,6 +691,15 @@ pub fn parse(content: &str) -> Data {
             Some("bookmark") if fields.len() >= 3 => {
                 // Duplikat di file (edit manual) hanya diambil sekali.
                 add_bookmark(&mut data.bookmarks, &unesc(fields[1]), &unesc(fields[2]));
+            }
+            Some("dl") if fields.len() >= 6 => {
+                data.downloads.push(DownloadRecord {
+                    state: fields[1].parse().unwrap_or(2),
+                    total: fields[2].parse().unwrap_or(0),
+                    filename: unesc(fields[3]),
+                    path: unesc(fields[4]),
+                    uri: unesc(fields[5]),
+                });
             }
             Some("ghist") if fields.len() >= 4 => {
                 if let Ok(unix) = fields[1].parse::<u64>() {
@@ -980,6 +1020,7 @@ mod tests {
                 title: "Contoh — ünicode ✓".to_string(),
             }],
             pinned: true,
+            group_color: 2,
         });
         d.tabs.push(TabRecord {
             id: 2,
@@ -994,6 +1035,7 @@ mod tests {
             parent_title: "pencarian".to_string(),
             history: Vec::new(),
             pinned: false,
+            group_color: 0,
         });
         d.bookmarks.push(Bookmark {
             title: "Contoh\tTab".to_string(),
@@ -1018,6 +1060,14 @@ mod tests {
             parent_title: String::new(),
             history: Vec::new(),
             pinned: false,
+            group_color: 0,
+        });
+        d.downloads.push(DownloadRecord {
+            uri: "https://example.com/file.pdf".to_string(),
+            path: "C:\\Downloads\\file.pdf".to_string(),
+            filename: "file.pdf".to_string(),
+            total: 4096,
+            state: 2,
         });
         d
     }
