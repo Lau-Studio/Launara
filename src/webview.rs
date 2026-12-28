@@ -150,6 +150,70 @@ pub fn take_context_kapsuls() -> Vec<(usize, String)> {
     }
 }
 
+/// Helper ringan khusus halaman Chrome Web Store:
+/// 1) menyembunyikan banner "Switch to Chrome to install extensions and themes",
+/// 2) menambahkan tombol 1-klik "+ Add to Launara" di halaman detail ekstensi.
+pub const CWS_HELPER_JS: &str = r#"(function(){
+if(window.__launaraCwsHelper) return;
+window.__launaraCwsHelper = true;
+function findExtId(){
+  var m = location.pathname.match(/\/([a-p]{32})(?:\/|$)/i);
+  return m ? m[1].toLowerCase() : null;
+}
+function hideSwitchBanner(){
+  var nodes = document.querySelectorAll('div, section, aside, [role="alert"], [role="banner"]');
+  for(var i=0;i<nodes.length;i++){
+    var el = nodes[i];
+    if(el.dataset && el.dataset.launaraKeep) continue;
+    var txt = (el.innerText || '').trim();
+    if(txt.length > 0 && txt.length < 180 && /switch to chrome/i.test(txt) && /install chrome/i.test(txt)){
+      if(el.clientHeight > 0 && el.clientHeight < 120){
+        el.style.setProperty('display', 'none', 'important');
+      }
+    }
+  }
+}
+function syncButton(){
+  hideSwitchBanner();
+  var id = findExtId();
+  var btn = document.getElementById('launara-cws-install-btn');
+  if(!id){
+    if(btn) btn.remove();
+    return;
+  }
+  if(!btn){
+    btn = document.createElement('button');
+    btn.id = 'launara-cws-install-btn';
+    btn.dataset.launaraKeep = '1';
+    btn.style.cssText = 'position:fixed;top:14px;right:20px;z-index:2147483647;background:#111;color:#fff;border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:9px 18px;font:600 13px/1 system-ui,-apple-system,Segoe UI,sans-serif;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.38);display:flex;align-items:center;gap:8px;transition:transform .12s,opacity .12s;';
+    btn.onmouseenter = function(){ btn.style.transform = 'scale(1.03)'; };
+    btn.onmouseleave = function(){ btn.style.transform = 'scale(1)'; };
+    document.body.appendChild(btn);
+  }
+  if(btn.dataset.extId !== id){
+    btn.dataset.extId = id;
+    btn.disabled = false;
+    btn.textContent = '+ Add to Launara';
+    btn.onclick = function(){
+      if(window.chrome && window.chrome.webview){
+        btn.disabled = true;
+        btn.textContent = 'Installing in Launara...';
+        window.chrome.webview.postMessage('ext:install_cws:' + id);
+        setTimeout(function(){ btn.disabled = false; btn.textContent = '+ Add to Launara'; }, 6000);
+      }
+    };
+  }
+}
+syncButton();
+var timer = null;
+var obs = new MutationObserver(function(){
+  if(timer) return;
+  timer = setTimeout(function(){ timer = null; syncButton(); }, 250);
+});
+obs.observe(document.documentElement, { childList: true, subtree: true });
+window.addEventListener('popstate', syncButton);
+})();"#;
+
 /// Skrip toggle Mode Baca (`Alt+R`): overlay bersih bebas distraksi.
 pub const READER_MODE_JS: &str = r#"(function(){
   var id='__launara_reader__';
@@ -990,6 +1054,7 @@ pub struct TabView {
     token_zoom_changed: i64,
     token_history_changed: i64,
     token_nav_starting: i64,
+    token_web_msg: i64,
 }
 
 /// Buat environment WebView2 bersama untuk semua tab dengan flag
@@ -1640,6 +1705,41 @@ pub fn create_tab_view(
     let mut token_zoom_changed = 0i64;
     let mut token_history_changed = 0i64;
     let mut token_nav_starting = 0i64;
+    let mut token_web_msg = 0i64;
+    unsafe {
+        let _ = webview.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |wv_opt, args| {
+                // Hanya izinkan pesan `ext:install_cws:` dari origin resmi Chrome Web Store.
+                let is_cws_origin = wv_opt
+                    .and_then(|w| {
+                        let mut p = PWSTR::null();
+                        w.Source(&mut p).ok().map(|_| webview2_com::take_pwstr(p))
+                    })
+                    .map(|u| {
+                        u.starts_with("https://chromewebstore.google.com/")
+                            || u.starts_with("https://chrome.google.com/webstore/")
+                    })
+                    .unwrap_or(false);
+                if !is_cws_origin {
+                    return Ok(());
+                }
+                if let Some(args) = args {
+                    let mut pw = PWSTR::null();
+                    if args.TryGetWebMessageAsString(&mut pw).is_ok() {
+                        let s = webview2_com::take_pwstr(pw);
+                        if s.starts_with("ext:install_cws:") {
+                            if let Ok(mut q) = PANEL_MESSAGES.lock() {
+                                q.push(s);
+                            }
+                            let _ = PostMessageW(Some(parent), WM_PANEL_MSG, WPARAM(0), LPARAM(0));
+                        }
+                    }
+                }
+                Ok(())
+            })),
+            &mut token_web_msg,
+        );
+    }
     unsafe {
         let _ = webview.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
@@ -1728,6 +1828,7 @@ pub fn create_tab_view(
         token_zoom_changed,
         token_history_changed,
         token_nav_starting,
+        token_web_msg,
     };
     view.apply_privacy_settings(
         BLOCKER_ENABLED.load(std::sync::atomic::Ordering::Relaxed),
@@ -2325,6 +2426,7 @@ impl TabView {
             let _ = self
                 .webview
                 .remove_NavigationStarting(self.token_nav_starting);
+            let _ = self.webview.remove_WebMessageReceived(self.token_web_msg);
             let _ = self
                 .controller
                 .remove_ZoomFactorChanged(self.token_zoom_changed);

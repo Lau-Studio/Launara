@@ -149,6 +149,7 @@ pub enum Icon {
     VolumeMuted,
     Pin,
     Download,
+    Extensions,
 }
 
 /// Warna tema `0xRRGGBB` + alpha 0..1 menjadi D2D1_COLOR_F.
@@ -1437,6 +1438,18 @@ fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1Path
                 p.begin(9.8, 3.0, false);
                 p.line(9.8, 13.0);
                 p.end(false);
+            }
+            Icon::Extensions => {
+                // Ikon puzzle ekstensi (16x16): kotak dengan kenop di atas & kanan.
+                p.begin(3.0, 5.2, false);
+                p.line(6.4, 5.2);
+                p.bezier(6.4, 3.0, 9.6, 3.0, 9.6, 5.2);
+                p.line(11.6, 5.2);
+                p.line(11.6, 7.6);
+                p.bezier(13.8, 7.6, 13.8, 10.8, 11.6, 10.8);
+                p.line(11.6, 13.0);
+                p.line(3.0, 13.0);
+                p.end(true);
             }
             Icon::Star => {
                 // Bintang lima sudut dari pusat (8,8) r luar 6.2.

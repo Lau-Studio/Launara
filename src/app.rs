@@ -5480,6 +5480,198 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
+    /// Popup cepat Ekstensi dari tombol puzzle di toolbar atas / rel kiri:
+    /// menampilkan daftar ekstensi aktif & nonaktif beserta aksi Popup, Opsi,
+    /// Toggle aktif/nonaktif, Hapus, Kelola Ekstensi, dan Buka Chrome Web Store.
+    fn show_extensions_menu(&mut self) {
+        let en = self.language.is_en();
+        let lay = ui::layout(self);
+        let anchor = lay.ext_button;
+        if anchor.right <= anchor.left {
+            self.show_panel(PanelTab::Ekstensi);
+            return;
+        }
+        const CMD_MANAGE: usize = 1;
+        const CMD_OPEN_CWS: usize = 2;
+        const CMD_EXT_BASE: usize = 100; // per ekstensi: +0 toggle, +1 popup, +2 options, +3 remove
+
+        let exts = self.extensions.clone();
+        let active_count = exts.iter().filter(|e| e.enabled).count();
+        let inactive_count = exts.len().saturating_sub(active_count);
+
+        let cmd = unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return;
+            };
+            let add_item = |target: windows::Win32::UI::WindowsAndMessaging::HMENU,
+                            id: usize,
+                            label: &str,
+                            flags: windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS| {
+                let w: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+                let _ = AppendMenuW(target, flags, id, PCWSTR(w.as_ptr()));
+            };
+            let gray = MF_STRING | windows::Win32::UI::WindowsAndMessaging::MF_GRAYED;
+
+            if exts.is_empty() {
+                add_item(
+                    menu,
+                    0,
+                    if en {
+                        "No extensions installed"
+                    } else {
+                        "Belum ada ekstensi terpasang"
+                    },
+                    gray,
+                );
+            } else {
+                if active_count > 0 {
+                    let hdr = if en {
+                        format!("Active ({active_count})")
+                    } else {
+                        format!("Aktif ({active_count})")
+                    };
+                    add_item(menu, 0, &hdr, gray);
+                    for (idx, ext) in exts.iter().enumerate().filter(|(_, e)| e.enabled) {
+                        let base = CMD_EXT_BASE + idx * 4;
+                        if let Ok(sub) = CreatePopupMenu() {
+                            if ext.popup_url().is_some() {
+                                add_item(
+                                    sub,
+                                    base + 1,
+                                    if en { "Open Popup" } else { "Buka Popup" },
+                                    MF_STRING,
+                                );
+                            }
+                            if ext.options_url().is_some() {
+                                add_item(
+                                    sub,
+                                    base + 2,
+                                    if en { "Open Options" } else { "Buka Opsi" },
+                                    MF_STRING,
+                                );
+                            }
+                            add_item(
+                                sub,
+                                base,
+                                if en { "Disable" } else { "Nonaktifkan" },
+                                MF_STRING,
+                            );
+                            add_item(
+                                sub,
+                                base + 3,
+                                if en { "Remove" } else { "Hapus" },
+                                MF_STRING,
+                            );
+                            let lbl = format!("● {}  (v{})", ext.name, ext.version);
+                            let w: Vec<u16> = lbl.encode_utf16().chain(std::iter::once(0)).collect();
+                            let _ = AppendMenuW(
+                                menu,
+                                windows::Win32::UI::WindowsAndMessaging::MF_POPUP,
+                                sub.0 as usize,
+                                PCWSTR(w.as_ptr()),
+                            );
+                        }
+                    }
+                }
+                if inactive_count > 0 {
+                    if active_count > 0 {
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    }
+                    let hdr = if en {
+                        format!("Disabled ({inactive_count})")
+                    } else {
+                        format!("Nonaktif ({inactive_count})")
+                    };
+                    add_item(menu, 0, &hdr, gray);
+                    for (idx, ext) in exts.iter().enumerate().filter(|(_, e)| !e.enabled) {
+                        let base = CMD_EXT_BASE + idx * 4;
+                        if let Ok(sub) = CreatePopupMenu() {
+                            add_item(
+                                sub,
+                                base,
+                                if en { "Enable" } else { "Aktifkan" },
+                                MF_STRING,
+                            );
+                            add_item(
+                                sub,
+                                base + 3,
+                                if en { "Remove" } else { "Hapus" },
+                                MF_STRING,
+                            );
+                            let lbl = format!("○ {}  (v{})", ext.name, ext.version);
+                            let w: Vec<u16> = lbl.encode_utf16().chain(std::iter::once(0)).collect();
+                            let _ = AppendMenuW(
+                                menu,
+                                windows::Win32::UI::WindowsAndMessaging::MF_POPUP,
+                                sub.0 as usize,
+                                PCWSTR(w.as_ptr()),
+                            );
+                        }
+                    }
+                }
+            }
+
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            add_item(
+                menu,
+                CMD_MANAGE,
+                if en {
+                    "Manage Extensions..."
+                } else {
+                    "Kelola Ekstensi..."
+                },
+                MF_STRING,
+            );
+            add_item(
+                menu,
+                CMD_OPEN_CWS,
+                if en {
+                    "Open Chrome Web Store"
+                } else {
+                    "Buka Chrome Web Store"
+                },
+                MF_STRING,
+            );
+
+            let mut pt = POINT {
+                x: anchor.left,
+                y: anchor.bottom + 4,
+            };
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+            let chosen = TrackPopupMenu(
+                menu,
+                TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                Some(0),
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            chosen.0 as usize
+        };
+
+        match cmd {
+            CMD_MANAGE => self.show_panel(PanelTab::Ekstensi),
+            CMD_OPEN_CWS => self.new_tab("https://chromewebstore.google.com/", Origin::Manual, 0),
+            c if c >= CMD_EXT_BASE => {
+                let offset = c - CMD_EXT_BASE;
+                let idx = offset / 4;
+                let op = offset % 4;
+                if let Some(ext) = exts.get(idx) {
+                    match op {
+                        0 => self.toggle_extension(&ext.id),
+                        1 => self.open_extension_page(&ext.id, false),
+                        2 => self.open_extension_page(&ext.id, true),
+                        3 => self.remove_extension(&ext.id),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn close_tab(&mut self, index: usize) {
         if index >= self.tabs.len() {
             return;
@@ -6790,6 +6982,7 @@ return window.__lnrFindIdx+"/"+count;
             }
             Hit::RuangMenu => {}
             Hit::PanelButton => self.toggle_panel(),
+            Hit::ExtButton => self.show_extensions_menu(),
             Hit::PanelEntry(i) => {
                 let entries = self.panel_entries();
                 if let Some(entry) = entries.get(i) {
@@ -7274,6 +7467,11 @@ return window.__lnrFindIdx+"/"+count;
                     if self.block_autoplay {
                         view.run_script_fire_and_forget(webview::AUTOPLAY_BLOCK_JS);
                     }
+                }
+                if url_now.starts_with("https://chromewebstore.google.com/")
+                    || url_now.starts_with("https://chrome.google.com/webstore/")
+                {
+                    view.run_script_fire_and_forget(webview::CWS_HELPER_JS);
                 }
                 if self.hemat_enabled {
                     view.collect_garbage();

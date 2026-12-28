@@ -76,6 +76,7 @@ pub enum Hit {
     RuangDelete(usize),
     RuangMenu,
     PanelButton,
+    ExtButton,
     PantauButton,
     #[allow(dead_code)]
     PanelEntry(usize),
@@ -196,6 +197,7 @@ pub struct Layout {
     pub meter: RECT,
     pub sleep_button: RECT,
     pub panel_button: RECT,
+    pub ext_button: RECT,
     pub bookmarks: Vec<RECT>,
     pub panel: Option<RECT>,
     pub panel_web_rect: Option<RECT>,
@@ -401,6 +403,7 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         kapsul_button,
         meter,
         panel_button,
+        ext_button,
         minimize,
         maximize,
         close_window,
@@ -439,6 +442,13 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             panel_button.left - s(4),
             nav_y + nb,
         );
+        // Saat sidebar terbuka, ikon Ekstensi ditaruh rapi di rel kiri tepat di bawah Unduhan.
+        let ext_button = if !zen_hidden {
+            let ry = s(124) + 5 * s(38);
+            rect(rx0, ry, rx0 + rbtn, ry + rbtn)
+        } else {
+            rect(0, 0, 0, 0)
+        };
 
         // Baris 3 sidebar (y=70..100): Address Bar Pill (gaya Arc/Linear)
         let addr_y = nav_y + nb + s(6);
@@ -531,6 +541,7 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             kapsul_button,
             meter,
             panel_button,
+            ext_button,
             minimize,
             maximize,
             close_window,
@@ -571,11 +582,17 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             panel_button.left - s(4),
             by + btn,
         );
+        let ext_button = rect(
+            kapsul_button.left - s(4) - btn,
+            by,
+            kapsul_button.left - s(4),
+            by + btn,
+        );
         let meter = rect(0, 0, 0, 0);
         let address = rect(
             home.right + s(8),
             s(4),
-            (kapsul_button.left - s(8)).max(home.right + s(110)),
+            (ext_button.left - s(8)).max(home.right + s(110)),
             s(30),
         );
         let bookmark_star = rect(
@@ -598,6 +615,7 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             kapsul_button,
             meter,
             panel_button,
+            ext_button,
             minimize,
             maximize,
             close_window,
@@ -903,6 +921,7 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         meter,
         sleep_button,
         panel_button,
+        ext_button,
         bookmarks,
         panel,
         panel_web_rect,
@@ -1602,6 +1621,9 @@ fn hit_test_inner(app: &App, x: i32, y: i32, force_peek: bool) -> Hit {
     if contains(&lay.panel_button, x, y) {
         return Hit::PanelButton;
     }
+    if lay.ext_button.right > lay.ext_button.left && contains(&lay.ext_button, x, y) {
+        return Hit::ExtButton;
+    }
     if contains(&lay.bookmark_star, x, y) {
         return Hit::BookmarkStar;
     }
@@ -1682,6 +1704,7 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
         Hit::OpenIzinPanel => Some(lay.izin_button),
         Hit::SleepOthers => Some(lay.sleep_button),
         Hit::PanelButton => Some(lay.panel_button),
+        Hit::ExtButton => Some(lay.ext_button),
         Hit::BookmarkStar => Some(lay.bookmark_star),
         Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => {
             lay.tabs.iter().find(|(idx, _)| *idx == i).map(|(_, r)| *r)
@@ -1744,6 +1767,7 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
             tr(app, "Tangkap Kapsul Bukti (Ctrl+Shift+K)", "Capture Capsule (Ctrl+Shift+K)")
         }
         Hit::PanelButton => tr(app, "Buka/tutup panel samping (Ctrl+J)", "Toggle side panel (Ctrl+J)"),
+        Hit::ExtButton => tr(app, "Ekstensi aktif & nonaktif (Ctrl+Shift+E)", "Extensions (Ctrl+Shift+E)"),
         Hit::BookmarkStar => {
             if app.active_bookmarked() {
                 tr(app, "Sudah di-bookmark (Ctrl+D)", "Bookmarked (Ctrl+D)")
@@ -1801,6 +1825,7 @@ pub fn focus_order(app: &App) -> Vec<Hit> {
         Hit::OpenIzinPanel,
         Hit::SleepOthers,
         Hit::PanelButton,
+        Hit::ExtButton,
         Hit::ThemeButton,
         Hit::SettingsButton,
         Hit::Minimize,
@@ -3018,6 +3043,29 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             );
         }
         if app.pantau_changed_unread() {
+            p.ellipse_fill(r.right - s(7), r.top + s(6), 3.0, 3.0, 0x22c55e);
+        }
+    }
+
+    // Tombol Ekstensi (puzzle) di toolbar atas (mode lipat) atau rel kiri (mode sidebar)
+    if lay.ext_button.right > lay.ext_button.left {
+        let r = &lay.ext_button;
+        let ext_open = app.panel_open && app.panel_tab == PanelTab::Ekstensi && !app.settings_open;
+        if ext_open {
+            p.round_fill_alpha(r, 999.0, c.hover, 0.85);
+        } else if app.hover == Hit::ExtButton {
+            p.round_fill_alpha(r, 999.0, c.hover, 0.55);
+        }
+        let cx = (r.left + r.right) / 2;
+        let cy = (r.top + r.bottom) / 2;
+        p.icon(
+            Icon::Extensions,
+            cx,
+            cy,
+            14.0,
+            if ext_open { c.accent } else { c.text },
+        );
+        if app.extensions.iter().any(|e| e.enabled) {
             p.ellipse_fill(r.right - s(7), r.top + s(6), 3.0, 3.0, 0x22c55e);
         }
     }
