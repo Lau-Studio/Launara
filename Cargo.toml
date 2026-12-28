@@ -5,7 +5,6 @@ edition = "2021"
 description = "Launara — native Windows browser by Lau Studio (v2.0: CRX3 & Unpacked Extensions, Auto-Updater SHA-256, 0-warning clean-room Rust)"
 license = "MIT"
 repository = "https://github.com/Lau-Studio/Launara"
-homepage = "https://github.com/Lau-Studio/Launara"
 readme = "README.md"
 
 # Dependensi sengaja ramping: hanya binding Win32 dan WebView2.
