@@ -1046,7 +1046,6 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
     let mut hits: Vec<(Hit, RECT)> = Vec::new();
     let mut headers: Vec<(String, RECT)> = Vec::new();
     let mut cards: Vec<RECT> = Vec::new();
-    let mut banner: Option<RECT> = None;
     let mut awake_input: Option<RECT> = None;
     let mut ai_input: Option<RECT> = None;
 
@@ -1074,11 +1073,13 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
         y + chip_h + s(12)
     };
 
+    // Semua tab Pengaturan menampilkan banner hero seragam dengan ilustrasi piksel minimalis.
+    let banner = Some(rect(left, y, right, y + s(96)));
+    y += s(96) + s(18);
+
     match app.settings_tab {
-        // 0: Tampilan (banner gradien + siluet kota + grid miniatur tema gaya Loka + toggle)
+        // 0: Tampilan (grid miniatur tema + toggle antarmuka)
         0 => {
-            banner = Some(rect(left, y, right, y + s(96)));
-            y += s(96) + s(18);
 
             // Kartu Tema
             let card_top = y;
@@ -2174,8 +2175,8 @@ fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_b
     );
 }
 
-/// Siluet kota piksel di sisi kanan banner tema.
-fn draw_skyline(p: &mut Painter, banner: &RECT, app: &App) {
+/// Ilustrasi piksel minimalis sederhana di sisi kanan banner tiap tab Pengaturan.
+fn draw_settings_pixel_art(p: &mut Painter, banner: &RECT, app: &App, tab: usize) {
     let c = theme::colors(app.theme);
     let s = |v: i32| app.scale(v);
     let width = s(240);
@@ -2186,9 +2187,36 @@ fn draw_skyline(p: &mut Painter, banner: &RECT, app: &App) {
     let h = banner.bottom - banner.top;
     let step = (h / 11).max(4);
     let cols = width / step;
+
+    // Pola tinggi kolom (0..=9 sel) bergaya piksel minimalis seragam dengan skyline.
+    const ART_SEARCH: [i32; 24] = [
+        1, 2, 3, 4, 5, 4, 3, 2, 3, 5, 7, 8, 7, 5, 4, 3, 4, 6, 5, 4, 3, 2, 2, 1,
+    ];
+    const ART_MEMORY: [i32; 24] = [
+        2, 2, 5, 5, 2, 7, 7, 3, 8, 8, 4, 6, 6, 3, 9, 9, 4, 5, 5, 2, 6, 6, 3, 2,
+    ];
+    const ART_PRIVACY: [i32; 24] = [
+        1, 2, 2, 4, 4, 3, 5, 6, 7, 8, 9, 9, 9, 8, 7, 6, 5, 3, 4, 4, 2, 2, 1, 1,
+    ];
+    const ART_AI: [i32; 24] = [
+        1, 1, 3, 2, 4, 6, 4, 3, 5, 8, 6, 9, 6, 8, 5, 3, 4, 6, 4, 2, 3, 2, 1, 1,
+    ];
+    const ART_DATA: [i32; 24] = [
+        2, 5, 5, 5, 1, 7, 7, 7, 1, 8, 8, 8, 1, 6, 6, 6, 1, 7, 7, 7, 1, 4, 4, 2,
+    ];
+
+    let profile: &[i32] = match tab {
+        0 => &theme::SKYLINE,
+        1 => &ART_SEARCH,
+        2 => &ART_MEMORY,
+        3 => &ART_PRIVACY,
+        4 => &ART_AI,
+        _ => &ART_DATA,
+    };
+
     for col in 0..cols {
-        let idx = (col as usize * theme::SKYLINE.len()) / cols.max(1) as usize;
-        let cells = theme::SKYLINE[idx.min(theme::SKYLINE.len() - 1)];
+        let idx = (col as usize * profile.len()) / cols.max(1) as usize;
+        let cells = profile[idx.min(profile.len() - 1)];
         let x = left + col * step;
         let bh = (cells * step).min(h);
         p.fill_alpha(
@@ -2207,16 +2235,36 @@ fn draw_skyline(p: &mut Painter, banner: &RECT, app: &App) {
                 c.grad_b,
             );
         }
-        if cells >= 6 && col % 2 == 0 {
+        // Titik piksel aksen halus (jendela / bintang / LED / node) sesuai kategori.
+        let show_dot = match tab {
+            1 => cells >= 7 && col % 3 == 0,
+            2 => cells >= 6 && col % 2 == 1,
+            3 => cells >= 7 && col % 2 == 0,
+            4 => cells >= 5 && col % 3 == 1,
+            5 => cells >= 5 && col % 2 == 0,
+            _ => cells >= 6 && col % 2 == 0,
+        };
+        if show_dot {
+            let dot_sz = (step / 2).max(2);
             p.fill(
                 &rect(
                     x + step / 4,
                     banner.bottom - bh + step * 2,
-                    x + step / 4 + (step / 2).max(2),
-                    banner.bottom - bh + step * 2 + (step / 2).max(2),
+                    x + step / 4 + dot_sz,
+                    banner.bottom - bh + step * 2 + dot_sz,
                 ),
                 c.accent,
             );
+        }
+    }
+
+    // Aksen bintang/partikel piksel melayang halus di langit untuk tab Pencarian & AI.
+    if tab == 1 || tab == 4 {
+        let dot = (step / 2).max(3);
+        for &(cx_frac, cy_steps) in &[(0.18f32, 2), (0.42, 1), (0.76, 2), (0.88, 3)] {
+            let px = left + (width as f32 * cx_frac) as i32;
+            let py = banner.top + cy_steps * step;
+            p.fill_alpha(&rect(px, py, px + dot, py + dot), c.accent, 0.75);
         }
     }
 }
@@ -3387,39 +3435,71 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
     if let Some(banner) = lay.settings_banner {
         if banner.bottom > body.top && banner.top < body.bottom {
             p.gradient_round(&banner, 14.0, c.deep, c.grad_b);
-            draw_skyline(p, &banner, app);
+            draw_settings_pixel_art(p, &banner, app, app.settings_tab);
+            let (b_title, b_sub) = match app.settings_tab {
+                0 => (
+                    tr(app, "Tampilan", "Appearance"),
+                    tr(
+                        app,
+                        "Tema, warna, dan tampilan antarmuka",
+                        "Themes, colors, and interface layout",
+                    ),
+                ),
+                1 => (
+                    tr(app, "Awal & Pencarian", "Startup & Search"),
+                    tr(
+                        app,
+                        "Mesin pencari bawaan dan perilaku saat dibuka",
+                        "Default search engine and startup behavior",
+                    ),
+                ),
+                2 => (
+                    tr(app, "Mode Hemat & RAM", "Memory Saver"),
+                    tr(
+                        app,
+                        "Tidur tab otomatis, batas RAM, dan optimasi mesin",
+                        "Tab sleep timers, RAM limits, and engine tuning",
+                    ),
+                ),
+                3 => (
+                    tr(app, "Privasi & Izin", "Privacy & Permissions"),
+                    tr(
+                        app,
+                        "Pemblokir iklan, DNS over HTTPS, dan izin situs",
+                        "Ad blocker, DNS over HTTPS, and site permissions",
+                    ),
+                ),
+                4 => (
+                    tr(app, "Asisten AI", "AI Assistant"),
+                    tr(
+                        app,
+                        "Panel samping AI web dan asisten BYOK lokal",
+                        "Web AI side panel and local BYOK assistant",
+                    ),
+                ),
+                _ => (
+                    tr(app, "Data & Tentang", "Data & About"),
+                    tr(
+                        app,
+                        "Cadangan data, migrasi browser, dan pembaruan",
+                        "Backups, browser migration, and verified updates",
+                    ),
+                ),
+            };
             let title = rect(
                 banner.left + s(24),
                 banner.top + s(18),
                 banner.left + s(400),
                 banner.top + s(50),
             );
-            p.text(
-                tr(app, "Tampilan", "Appearance"),
-                &title,
-                0xffffff,
-                22.0,
-                Weight::SemiBold,
-                Align::Left,
-            );
+            p.text(b_title, &title, 0xffffff, 22.0, Weight::SemiBold, Align::Left);
             let sub = rect(
                 banner.left + s(24),
                 banner.top + s(54),
-                banner.left + s(420),
+                banner.left + s(440),
                 banner.bottom - s(14),
             );
-            p.text(
-                tr(
-                    app,
-                    "Tema, warna, dan tampilan antarmuka",
-                    "Themes, colors, and interface layout",
-                ),
-                &sub,
-                0xe4e4e7,
-                12.5,
-                Weight::Normal,
-                Align::Left,
-            );
+            p.text(b_sub, &sub, 0xe4e4e7, 12.5, Weight::Normal, Align::Left);
         }
     }
 
