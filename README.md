@@ -4,12 +4,12 @@
 
 **Launara** is a native Windows desktop browser by **Lau Studio**, built from scratch with Rust, Win32, Direct2D/DirectWrite, and Microsoft Edge WebView2. Designed to be fast, lightweight, and memory-efficient—without Electron—it keeps your browsing, research, and privacy strictly local on your device.
 
-`v2.0.0` · Windows Native · Rust · Zero Telemetry · MIT License
+`v2.1.0` · Windows Native · Rust · Zero Telemetry · MIT License
 
-![Launara Desktop Browser](assets/screenshots/launara-preview.png)
+![Launara Desktop Browser](assets/demo/launara-intro-preview.webp)
 
 <p align="center">
-  <a href="assets/demo/launara-intro-16x9.mp4"><strong>▶ Watch the 22-Second Launara Launch Video (1080p)</strong></a>
+  <a href="assets/demo/launara-intro-16x9.mp4"><strong>▶ Watch Full 1080p Launch Video (with Audio)</strong></a>
 </p>
 
 ---
@@ -27,6 +27,8 @@
 
 ### Interface & Reading Experience
 - **Compact Vertical Sidebar:** A slim left icon rail paired with a collapsible tab sidebar that stays out of your way when you need more screen space.
+- **Split View (`Ctrl+Shift+S`):** View two tabs side-by-side in one window with a theme-synced draggable divider (double-click divider to reset 50/50) and one-click **Open in Split View** from the tab right-click menu.
+- **Command Palette (`Ctrl+Shift+P`):** Instant keyboard launcher to jump between tabs, switch workspaces or themes, toggle Split View / FullScreen / Reader / PiP, and run actions without touching menus.
 - **FullScreen Mode with Translucent Peek:** Hide the entire sidebar for distraction-free browsing; move your cursor to the left edge of the screen to reveal a frosted translucent peek sidebar.
 - **Visual Comfort:** Customizable color themes, optional **Force Dark Mode** for bright websites, and theme-matched backgrounds that prevent harsh white flashes while pages load.
 - **Default Page Zoom:** Set your preferred default zoom level from `60%` to `200%` in Settings. Temporary zoom adjustments on a tab automatically reset to your default when switching or opening tabs.
@@ -63,7 +65,7 @@
 - **Import from 13 Browsers:** Automatically import bookmarks and history from Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Arc, Chromium, Firefox, LibreWolf, Waterfox, Zen, and Floorp. Also supports HTML bookmark export and CSV password import into Windows Credential Manager.
 - **Portable Mode:** Place a `data/` folder or an empty `portable.txt` file next to `launara.exe` to store all settings, data, and profiles locally without touching `%APPDATA%`.
 - **Default Browser & Single-Instance:** External links clicked in other Windows apps open seamlessly in your existing Launara window.
-- **Single-File Installer & Verified Updates:** Install with one standalone `launara-setup.exe` featuring atomic updates, a clean self-removing uninstaller, and GitHub Releases update checks verified with **SHA-256**.
+- **Single-File Installer & Verified Updates:** Install with one standalone `launara-setup.exe` featuring atomic updates, a clean self-removing uninstaller, GitHub Releases update checks verified with **SHA-256**, and an opt-in startup auto-update check toggle in **Settings → Data & About** (off by default for Zero Telemetry).
 
 ---
 
@@ -71,6 +73,8 @@
 
 | Shortcut | Action |
 |---|---|
+| `Ctrl+Shift+P` | Open Command Palette |
+| `Ctrl+Shift+S` | Toggle Split View (side-by-side tabs) |
 | `Ctrl+B` | Toggle sidebar |
 | `Ctrl+Shift+B` | Toggle FullScreen mode |
 | `Ctrl+T` / `Ctrl+W` | New tab / close active tab |
@@ -132,8 +136,8 @@ Launara keeps dependencies strictly minimal—relying only on `windows` and `web
 | File | Responsibility |
 |---|---|
 | `src/main.rs` | Application entry point, COM initialization, and per-monitor DPI setup |
-| `src/app.rs` | Application state, Win32 message loop, tabs, workspaces, side panels, and quick menu |
-| `src/ui.rs` | Main chrome layout, sidebar, full-page Settings UI, and hit testing |
+| `src/app.rs` + `src/app/` | Application state, Win32 message loop, Split View, Command Palette (`palette.rs`), shortcuts (`shortcuts.rs`), panel bridge (`panel_bridge.rs`), extension ops (`ext_ops.rs`), and I/O ops (`io_ops.rs`) |
+| `src/ui.rs` + `src/ui/` | Main chrome layout, sidebar, hit testing, full-page Settings UI (`settings_view.rs`), and popovers (`popup_view.rs`) |
 | `src/render.rs` | Direct2D/DirectWrite renderer and translucent composition for the peek sidebar |
 | `src/panel_ui.rs` | Theme-synced HTML/CSS interface for the side panel |
 | `src/webview.rs` | WebView2 lifecycle, engine flags, ad blocker, downloads, context menus, and error pages |
