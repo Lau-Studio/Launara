@@ -12,9 +12,16 @@
 [![License](https://img.shields.io/github/license/Lau-Studio/Launara?style=flat&label=license&labelColor=111111&color=e5e5e5)](LICENSE)
 [![CI](https://github.com/Lau-Studio/Launara/actions/workflows/ci.yml/badge.svg)](https://github.com/Lau-Studio/Launara/actions/workflows/ci.yml)
 [![Release Build](https://github.com/Lau-Studio/Launara/actions/workflows/release.yml/badge.svg)](https://github.com/Lau-Studio/Launara/releases/latest)
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-111111?style=flat&logo=kofi&logoColor=ffffff&labelColor=111111&color=e5e5e5)](https://ko-fi.com/laustudio_)
 
 Windows Native · Rust · Zero Telemetry · 100% Clean-Room
+
+---
+
+<p align="center">
+  <a href="https://ko-fi.com/laustudio_">
+    <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Lau Studio on Ko-fi" height="36" />
+  </a>
+</p>
 
 ---
 
@@ -158,14 +165,6 @@ Launara keeps dependencies strictly minimal—relying only on `windows` and `web
 | `src/ipc.rs` | Single-instance IPC and external URL argument handling |
 | `src/updater.rs` | GitHub Releases update checker with SHA-256 verification |
 | `src/bin/launara_setup.rs` | Standalone native Direct2D installer, uninstaller, and updater (`launara-setup.exe`) |
-
----
-
-<p align="center">
-  <a href="https://ko-fi.com/laustudio_">
-    <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Lau Studio on Ko-fi" height="36" />
-  </a>
-</p>
 
 ---
 
