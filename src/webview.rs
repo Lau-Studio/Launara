@@ -15,27 +15,31 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2Environment, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
     ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
     ICoreWebView2Environment, ICoreWebView2Environment10,
-    ICoreWebView2NewWindowRequestedEventArgs,
-    ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2_15, ICoreWebView2_19, ICoreWebView2_2,
-    ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_DOWNLOAD_STATE,
-    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
-    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
+    ICoreWebView2Profile2, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_16,
+    ICoreWebView2_19, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8,
+    COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler, CoTaskMemPWSTR,
+    AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
+    ClearBrowsingDataCompletedHandler, CoTaskMemPWSTR,
     ContainsFullScreenElementChangedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
     DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
-    GetFaviconCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
-    IsMutedChangedEventHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, SourceChangedEventHandler, StateChangedEventHandler,
-    TrySuspendCompletedHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
-    WindowCloseRequestedEventHandler,
+    GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
+    NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
+    StateChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
+    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
+    ZoomFactorChangedEventHandler,
 };
 
 /// Pesan kustom saat panel samping HTML/CSS mengirim aksi via postMessage.
@@ -50,20 +54,22 @@ pub const ACCEL_ALT: isize = 4;
 /// Pintasan tingkat browser yang tetap aktif walau fokus di dalam WebView2.
 /// Sengaja tidak mencegat Ctrl+C/V/X/A/Z atau tombol ketik halaman.
 pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
-    if !ctrl && !alt && (vk == 0x75 || vk == 0x7A) {
-        // F6 (fokus chrome) / F11 (fullscreen browser)
+    if !ctrl && !alt && matches!(vk, 0x74 | 0x75 | 0x7A) {
+        // F5 (muat ulang) / F6 (fokus chrome) / F11 (fullscreen browser)
         return true;
     }
     if ctrl && !alt {
         return match vk {
-            0x42 | 0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0xBC => true, // B, T (+Shift+T), W, L, R, D, F, J, ','
+            0x09 | 0x21 | 0x22 => true,                                    // Ctrl+Tab (+Shift), Ctrl+PgUp, Ctrl+PgDn
+            0x31..=0x39 => true,                                           // Ctrl+1..9 (lompat tab)
+            0x42 | 0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0x4B | 0x50 | 0xBC => true, // B, T, W, L, R, D, F, J, K, P (print), ','
             0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true,               // Zoom + / - / 0
-            0x4B | 0x41 | 0x4E if shift => true,                           // Ctrl+Shift+K, Ctrl+Shift+A, Ctrl+Shift+N (InPrivate)
+            0x41 | 0x4E if shift => true,                                  // Ctrl+Shift+A, Ctrl+Shift+N (InPrivate)
             _ => false,
         };
     }
     if alt && !ctrl {
-        return vk == 0x25 || vk == 0x27; // Alt+Left, Alt+Right
+        return vk == 0x25 || vk == 0x27 || vk == 0x44; // Alt+Left, Alt+Right, Alt+D (fokus address bar)
     }
     false
 }
@@ -108,6 +114,14 @@ pub const EVENT_AUDIO: isize = 11;
 pub const EVENT_DOWNLOAD: isize = 12;
 /// Permintaan popup OAuth/window.open dengan `window.opener` antre di `take_popup_requests`.
 pub const EVENT_POPUP_WINDOW: isize = 13;
+/// Proses renderer WebView2 crash (`ProcessFailed`) — app.rs pulihkan otomatis.
+pub const EVENT_PROCESS_FAILED: isize = 14;
+/// Halaman memanggil `window.close()` — tutup tab dengan aman.
+pub const EVENT_WINDOW_CLOSE: isize = 15;
+/// Faktor zoom berubah (mis. Ctrl+Scroll / pinch) — sinkronkan state tab.
+pub const EVENT_ZOOM_CHANGED: isize = 16;
+/// Riwayat Back/Forward berubah (termasuk SPA `pushState`).
+pub const EVENT_HISTORY_CHANGED: isize = 17;
 
 /// Antrean favicon PNG: (id tab, byte PNG).
 static FAVICONS: std::sync::Mutex<Vec<(usize, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
@@ -612,6 +626,10 @@ pub struct TabView {
     token_audio: Option<i64>,
     token_muted: Option<i64>,
     token_download: Option<i64>,
+    token_process_failed: i64,
+    token_window_close: i64,
+    token_zoom_changed: i64,
+    token_history_changed: i64,
 }
 
 /// Buat environment WebView2 bersama untuk semua tab.
@@ -1096,6 +1114,45 @@ pub fn create_tab_view(
         }
     }
 
+    let mut token_process_failed = 0i64;
+    let mut token_window_close = 0i64;
+    let mut token_zoom_changed = 0i64;
+    let mut token_history_changed = 0i64;
+    unsafe {
+        let p = post;
+        let _ = webview.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, _| {
+                p(EVENT_PROCESS_FAILED);
+                Ok(())
+            })),
+            &mut token_process_failed,
+        );
+        let p = post;
+        let _ = webview.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                p(EVENT_WINDOW_CLOSE);
+                Ok(())
+            })),
+            &mut token_window_close,
+        );
+        let p = post;
+        let _ = controller.add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |_, _| {
+                p(EVENT_ZOOM_CHANGED);
+                Ok(())
+            })),
+            &mut token_zoom_changed,
+        );
+        let p = post;
+        let _ = webview.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |_, _| {
+                p(EVENT_HISTORY_CHANGED);
+                Ok(())
+            })),
+            &mut token_history_changed,
+        );
+    }
+
     let view = TabView {
         controller,
         webview,
@@ -1111,6 +1168,10 @@ pub fn create_tab_view(
         token_audio,
         token_muted,
         token_download,
+        token_process_failed,
+        token_window_close,
+        token_zoom_changed,
+        token_history_changed,
     };
     view.navigate(url);
     Ok(view)
@@ -1241,10 +1302,25 @@ impl TabView {
         }
     }
 
-    /// Hapus semua cookie profil WebView2 (Pengaturan > Privasi).
-    /// CookieManager melekat pada profil bersama, jadi memanggilnya
-    /// dari satu tab menghapus cookie semua tab/ruang. Mengembalikan
-    /// false bila antarmuka tidak tersedia di runtime lama.
+    /// Hapus semua data browsing profil WebView2 tab ini (cookie, cache,
+    /// localStorage, IndexedDB) lewat `ICoreWebView2Profile2::ClearBrowsingDataAll`,
+    /// jatuh ke `CookieManager::DeleteAllCookies` di runtime lama.
+    pub fn clear_browsing_data_all(&self) -> bool {
+        use windows::core::Interface;
+        if let Ok(wv13) = self.webview.cast::<ICoreWebView2_13>() {
+            if let Ok(profile) = unsafe { wv13.Profile() } {
+                if let Ok(profile2) = profile.cast::<ICoreWebView2Profile2>() {
+                    let handler = ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(())));
+                    if unsafe { profile2.ClearBrowsingDataAll(&handler) }.is_ok() {
+                        return true;
+                    }
+                }
+            }
+        }
+        self.delete_all_cookies()
+    }
+
+    /// Hapus semua cookie profil WebView2 (fallback untuk runtime lama).
     pub fn delete_all_cookies(&self) -> bool {
         use windows::core::Interface;
         let Ok(webview2) = self.webview.cast::<ICoreWebView2_2>() else {
@@ -1256,6 +1332,25 @@ impl TabView {
                 Err(_) => false,
             }
         }
+    }
+
+    /// Buka dialog cetak bawaan browser (`Ctrl+P`).
+    pub fn show_print_ui(&self) {
+        use windows::core::Interface;
+        if let Ok(wv16) = self.webview.cast::<ICoreWebView2_16>() {
+            unsafe {
+                let _ = wv16.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER);
+            }
+        }
+    }
+
+    /// Baca faktor zoom WebView2 saat ini (mis. setelah Ctrl+Scroll/pinch).
+    pub fn zoom_factor(&self) -> f64 {
+        let mut z = 1.0f64;
+        unsafe {
+            let _ = self.controller.ZoomFactor(&mut z);
+        }
+        if z.is_finite() && z > 0.1 { z } else { 1.0 }
     }
 
     /// Jalankan skrip di halaman; hasil JSON antre dan diteruskan
@@ -1383,6 +1478,18 @@ impl TabView {
                     let _ = wv4.remove_DownloadStarting(tok);
                 }
             }
+            let _ = self
+                .webview
+                .remove_ProcessFailed(self.token_process_failed);
+            let _ = self
+                .webview
+                .remove_WindowCloseRequested(self.token_window_close);
+            let _ = self
+                .webview
+                .remove_HistoryChanged(self.token_history_changed);
+            let _ = self
+                .controller
+                .remove_ZoomFactorChanged(self.token_zoom_changed);
             let _ = self
                 .controller
                 .remove_AcceleratorKeyPressed(self.token_accel);

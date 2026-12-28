@@ -6,10 +6,14 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Storage::FileSystem::{
+    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
     D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
@@ -486,15 +490,50 @@ fn register_windows(exe_path: &Path, uninst_path: &Path, dir: &Path) -> Result<(
     )?;
 
     let uninst = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Launara";
+    let quiet_uninst_cmd = format!("\"{}\" --uninstall --silent", uninst_path.to_string_lossy());
+    let est_kb = ((std::fs::metadata(exe_path).map(|m| m.len()).unwrap_or(0)
+        + std::fs::metadata(uninst_path).map(|m| m.len()).unwrap_or(0))
+        / 1024)
+        .max(1) as u32;
     reg_set_sz(uninst, Some("DisplayName"), "Launara")?;
     reg_set_sz(uninst, Some("DisplayVersion"), APP_VERSION)?;
     reg_set_sz(uninst, Some("Publisher"), "Lau Studio")?;
     reg_set_sz(uninst, Some("DisplayIcon"), &icon)?;
     reg_set_sz(uninst, Some("InstallLocation"), &dir.to_string_lossy())?;
     reg_set_sz(uninst, Some("UninstallString"), &uninst_cmd)?;
+    reg_set_sz(uninst, Some("QuietUninstallString"), &quiet_uninst_cmd)?;
+    reg_set_dword(uninst, "EstimatedSize", est_kb)?;
     reg_set_dword(uninst, "NoModify", 1)?;
     reg_set_dword(uninst, "NoRepair", 1)?;
     Ok(())
+}
+
+/// Tulis berkas secara atomik lewat berkas sementara `.new` lalu `MoveFileExW`
+/// agar binary tidak pernah rusak/setengah-tulis bila proses terganggu.
+fn atomic_replace_bytes(dst: &Path, data: &[u8]) -> Result<(), String> {
+    let tmp = dst.with_extension("exe.new");
+    std::fs::write(&tmp, data).map_err(|e| format!("Gagal menulis berkas sementara: {e}"))?;
+    let src_w = to_wide(&tmp.to_string_lossy());
+    let dst_w = to_wide(&dst.to_string_lossy());
+    let ok = unsafe {
+        MoveFileExW(
+            PCWSTR(src_w.as_ptr()),
+            PCWSTR(dst_w.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if let Err(e) = ok {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "Tutup jendela Launara yang sedang aktif terlebih dahulu ({e})"
+        ));
+    }
+    Ok(())
+}
+
+fn atomic_copy_exe(src: &Path, dst: &Path) -> Result<(), String> {
+    let data = std::fs::read(src).map_err(|e| format!("Gagal membaca {}: {e}", src.display()))?;
+    atomic_replace_bytes(dst, &data)
 }
 
 fn do_install(dir: &Path, make_desktop: bool) -> Result<PathBuf, String> {
@@ -502,14 +541,11 @@ fn do_install(dir: &Path, make_desktop: bool) -> Result<PathBuf, String> {
     let exe_dst = dir.join("launara.exe");
 
     if EMBEDDED_EXE.len() > 2 && &EMBEDDED_EXE[..2] == b"MZ" {
-        std::fs::write(&exe_dst, EMBEDDED_EXE).map_err(|e| {
-            format!("Tutup jendela Launara yang sedang aktif terlebih dahulu ({e})")
-        })?;
+        atomic_replace_bytes(&exe_dst, EMBEDDED_EXE)?;
     } else if let Ok(cur) = std::env::current_exe() {
         let sibling = cur.with_file_name("launara.exe");
         if sibling.exists() {
-            std::fs::copy(&sibling, &exe_dst)
-                .map_err(|e| format!("Gagal menyalin launara.exe: {e}"))?;
+            atomic_copy_exe(&sibling, &exe_dst)?;
         } else {
             return Err("Payload launara.exe tidak ditemukan.".to_string());
         }
@@ -518,7 +554,7 @@ fn do_install(dir: &Path, make_desktop: bool) -> Result<PathBuf, String> {
     let uninst_dst = dir.join("launara-uninstall.exe");
     if let Ok(cur) = std::env::current_exe() {
         if cur != uninst_dst {
-            let _ = std::fs::copy(&cur, &uninst_dst);
+            let _ = atomic_copy_exe(&cur, &uninst_dst);
         }
     }
 
@@ -574,9 +610,26 @@ fn do_uninstall(custom_dir: Option<&Path>) {
     }
     if let Some(dir) = target {
         let _ = std::fs::remove_file(dir.join("launara.exe"));
+        let _ = std::fs::remove_file(dir.join("launara.exe.new"));
         let _ = std::fs::remove_file(dir.join("LICENSE"));
         let _ = std::fs::remove_file(dir.join("README.md"));
-        let _ = std::fs::remove_dir(&dir);
+        let uninst = dir.join("launara-uninstall.exe");
+        if std::fs::remove_file(&uninst).is_err() && uninst.exists() {
+            // Self-delete tertunda agar launara-uninstall.exe & folder instalasi
+            // bersih tuntas tepat setelah proses uninstaller keluar.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let cmd = format!(
+                "ping 127.0.0.1 -n 2 >NUL & del /F /Q \"{}\" & rmdir \"{}\"",
+                uninst.to_string_lossy(),
+                dir.to_string_lossy()
+            );
+            let _ = std::process::Command::new("cmd.exe")
+                .args(["/C", &cmd])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        } else {
+            let _ = std::fs::remove_dir(&dir);
+        }
     }
 }
 
@@ -1566,27 +1619,32 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().collect();
+    let silent = args.iter().any(|a| a == "--silent");
     if args.iter().any(|a| a == "--uninstall") {
-        let ans = show_msg(
-            None,
-            "Uninstall Launara",
-            "Hapus aplikasi Launara dari PC ini?\n(Data profil & catatan di %APPDATA%\\Launara tetap aman.)",
-            MB_YESNO | MB_ICONQUESTION,
-        );
-        if ans == IDYES.0 {
+        if silent {
             do_uninstall(None);
-            show_msg(
+        } else {
+            let ans = show_msg(
                 None,
                 "Uninstall Launara",
-                "Launara berhasil dihapus.",
-                MB_OK | MB_ICONINFORMATION,
+                "Hapus aplikasi Launara dari PC ini?\n(Data profil & catatan di %APPDATA%\\Launara tetap aman.)",
+                MB_YESNO | MB_ICONQUESTION,
             );
+            if ans == IDYES.0 {
+                do_uninstall(None);
+                show_msg(
+                    None,
+                    "Uninstall Launara",
+                    "Launara berhasil dihapus.",
+                    MB_OK | MB_ICONINFORMATION,
+                );
+            }
         }
         unsafe { CoUninitialize() };
         return;
     }
 
-    if args.iter().any(|a| a == "--silent") {
+    if silent {
         if let Ok(dir) = install_dir() {
             let _ = do_install(&dir, true);
         }

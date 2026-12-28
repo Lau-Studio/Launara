@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 
 use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
-    GlobalFree, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    CloseHandle, GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM,
+    LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
@@ -43,9 +44,11 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    COPYDATASTRUCT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -55,24 +58,27 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW, GetParent,
-    GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
-    MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
-    SetCursor, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TrackPopupMenu, TranslateMessage, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS,
-    GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND, MB_ICONERROR, MB_OK,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SM_CXFRAME,
-    SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW,
+    GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
+    IsZoomed, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW,
+    PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow, SetParent,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenu,
+    TranslateMessage, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS, GWLP_USERDATA,
+    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND, MB_ICONERROR, MB_OK, MF_GRAYED,
+    MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER,
+    SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_COPYDATA, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
     WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
     WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW,
     WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
+
+/// Tag `COPYDATASTRUCT.dwData` untuk meneruskan URL `%1` antar-proses Launara.
+const COPYDATA_OPEN_URLS: usize = 0x4C41_554E;
 
 const EM_SETSEL: u32 = 0x00B1;
 const EM_GETSEL: u32 = 0x00B0;
@@ -539,6 +545,9 @@ pub struct App {
     pub ruang_menu_open: bool,
     /// Ruang yang sedang menunggu klik kedua untuk benar-benar dihapus.
     pub confirm_delete_ruang: Option<usize>,
+    /// Daftar id Ruang yang profil WebView2-nya harus dibersihkan saat tabnya bangun
+    /// (karena sebelumnya sedang tidur/discard ketika pengguna menekan Hapus Data).
+    pending_clear_ruangs: std::collections::HashSet<usize>,
     pub edit_mode: EditMode,
     /// Data berubah sejak simpan terakhir; timer menyimpannya.
     dirty: bool,
@@ -3985,6 +3994,9 @@ return window.__lnrFindIdx+"/"+count;
             self.creating = false;
             match result {
                 Ok(view) => {
+                    if self.pending_clear_ruangs.remove(&ruang) {
+                        let _ = view.clear_browsing_data_all();
+                    }
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         if (tab.zoom - 1.0).abs() > 0.001 {
                             view.set_zoom(tab.zoom);
@@ -4895,17 +4907,28 @@ return window.__lnrFindIdx+"/"+count;
 
     /// Enter di address bar: tab yang masih segar (belum ada riwayat)
     /// mencatat asal lahirnya dari pencarian/alamat yang diketik.
-    fn address_enter(&mut self) {
-        if let Some(sel) = self.suggestion_sel {
-            if let Some(item) = self.suggestions.get(sel).cloned() {
-                self.close_suggestions();
-                self.navigate_active(&item.url);
-                return;
+    /// Bila `ctrl_enter` true, kata tunggal otomatis dibungkus `https://www.<kata>.com`.
+    fn address_enter(&mut self, ctrl_enter: bool) {
+        if !ctrl_enter {
+            if let Some(sel) = self.suggestion_sel {
+                if let Some(item) = self.suggestions.get(sel).cloned() {
+                    self.close_suggestions();
+                    self.navigate_active(&item.url);
+                    return;
+                }
             }
         }
         self.close_suggestions();
         let text = self.address_text();
-        let (url, is_search) = settings::resolve_address(&text, self.search);
+        let (url, is_search) = if ctrl_enter {
+            if let Some(com) = expand_ctrl_enter_url(&text) {
+                (com, false)
+            } else {
+                settings::resolve_address(&text, self.search)
+            }
+        } else {
+            settings::resolve_address(&text, self.search)
+        };
         if let Some(tab) = self.tabs.get_mut(self.active) {
             if tab.history.is_empty() && tab.origin == Origin::Manual {
                 tab.origin = if is_search {
@@ -5136,27 +5159,41 @@ return window.__lnrFindIdx+"/"+count;
             tab.parent_url.clear();
             tab.parent_title.clear();
         }
-        // Cookie melekat pada profil bersama; satu view cukup.
-        let mut cookie_ok = false;
+        // Bersihkan seluruh data browsing (cookie, cache, localStorage) untuk
+        // setiap Ruang yang punya tab hidup; Ruang yang sedang tidur/discard
+        // ditandai di `pending_clear_ruangs` agar langsung dibersihkan saat bangun.
+        let mut cleared_ruangs = std::collections::HashSet::new();
+        let mut cleared_any = false;
         for tab in &self.tabs {
+            if cleared_ruangs.contains(&tab.ruang) {
+                continue;
+            }
             if let Some(view) = &tab.view {
-                cookie_ok = view.delete_all_cookies();
-                break;
+                if view.clear_browsing_data_all() {
+                    cleared_ruangs.insert(tab.ruang);
+                    cleared_any = true;
+                }
             }
         }
-        if !cookie_ok {
-            if let Some(view) = &self.ai_view {
-                cookie_ok = view.delete_all_cookies();
+        if let Some(view) = &self.ai_view {
+            if view.clear_browsing_data_all() {
+                cleared_any = true;
+            }
+        }
+        self.pending_clear_ruangs.clear();
+        for r in &self.ruangs {
+            if !cleared_ruangs.contains(&r.id) {
+                self.pending_clear_ruangs.insert(r.id);
             }
         }
         self.close_ai_view();
         self.dirty = true;
         self.save_data();
         self.savings = Some((
-            if cookie_ok {
-                "Data browsing dan cookie dihapus".to_string()
+            if cleared_any {
+                "Data browsing, cache & cookie semua Ruang dihapus".to_string()
             } else {
-                "Data browsing dihapus; cookie belum bisa dihapus".to_string()
+                "Data browsing dihapus; profil WebView2 dibersihkan saat dibuka".to_string()
             },
             Instant::now() + Duration::from_secs(8),
         ));
@@ -5952,6 +5989,37 @@ return window.__lnrFindIdx+"/"+count;
             self.invalidate_chrome();
             return;
         }
+        if kind == webview::EVENT_PROCESS_FAILED {
+            // Pemulihan otomatis saat proses renderer WebView2 crash.
+            if let Some(view) = &self.tabs[index].view {
+                view.reload();
+            }
+            if index == self.active {
+                self.savings = Some((
+                    "Tab pulih otomatis dari crash".to_string(),
+                    Instant::now() + Duration::from_secs(5),
+                ));
+            }
+            self.invalidate_chrome();
+            return;
+        }
+        if kind == webview::EVENT_WINDOW_CLOSE {
+            self.close_tab(index);
+            return;
+        }
+        if kind == webview::EVENT_ZOOM_CHANGED {
+            if let Some(view) = &self.tabs[index].view {
+                self.tabs[index].zoom = view.zoom_factor();
+                self.invalidate_chrome();
+            }
+            return;
+        }
+        if kind == webview::EVENT_HISTORY_CHANGED {
+            if index == self.active {
+                self.invalidate_chrome();
+            }
+            return;
+        }
         if kind == webview::EVENT_NEW_WINDOW {
             // Tautan target baru / Ctrl+klik / window.open dari tab
             // induk: buka sebagai tab anak di ruang induknya.
@@ -6276,11 +6344,12 @@ extern "system" fn edit_proc(
             if wparam.0 == VK_RETURN.0 as usize {
                 let parent = HWND(refdata as *mut core::ffi::c_void);
                 let shift = if GetKeyState(0x10) < 0 { 1 } else { 0 };
+                let ctrl = if GetKeyState(VK_CONTROL.0 as i32) < 0 { 2 } else { 0 };
                 let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
                     Some(parent),
                     WM_ADDRESS_ENTER,
                     WPARAM(0),
-                    LPARAM(shift),
+                    LPARAM(shift | ctrl),
                 );
                 return LRESULT(0);
             }
@@ -6353,11 +6422,47 @@ extern "system" fn multi_edit_proc(
                         SendMessageW(hwnd, WM_UNDO, None, None);
                         return LRESULT(0);
                     }
+                    0x08 => {
+                        // Ctrl+Backspace: hapus satu kata ke belakang di editor multiline.
+                        let mut start: u32 = 0;
+                        let mut end: u32 = 0;
+                        SendMessageW(
+                            hwnd,
+                            EM_GETSEL,
+                            Some(WPARAM(&mut start as *mut u32 as usize)),
+                            Some(LPARAM(&mut end as *mut u32 as isize)),
+                        );
+                        if start == end && start > 0 {
+                            let len = GetWindowTextLengthW(hwnd).max(0) as usize;
+                            let mut buf = vec![0u16; len + 1];
+                            let copied = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
+                            let chars = &buf[..copied];
+                            let mut pos = (start as usize).min(chars.len());
+                            while pos > 0
+                                && matches!(chars[pos - 1], 0x20 | 0x09 | 0x0A | 0x0D)
+                            {
+                                pos -= 1;
+                            }
+                            while pos > 0
+                                && !matches!(chars[pos - 1], 0x20 | 0x09 | 0x0A | 0x0D)
+                            {
+                                pos -= 1;
+                            }
+                            SendMessageW(
+                                hwnd,
+                                EM_SETSEL,
+                                Some(WPARAM(pos)),
+                                Some(LPARAM(end as isize)),
+                            );
+                        }
+                        SendMessageW(hwnd, WM_CUT, None, None);
+                        return LRESULT(0);
+                    }
                     _ => {}
                 }
             }
         }
-        if msg == WM_CHAR && matches!(wparam.0, 0x01 | 0x03 | 0x16 | 0x18 | 0x1A | 0x1B) {
+        if msg == WM_CHAR && matches!(wparam.0, 0x01 | 0x03 | 0x16 | 0x18 | 0x1A | 0x1B | 0x7F) {
             return LRESULT(0);
         }
         if msg == WM_KEYDOWN && wparam.0 == VK_ESCAPE.0 as usize {
@@ -7102,12 +7207,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_ADDRESS_ENTER => {
                 match app.edit_mode {
                     EditMode::Address => {
-                        app.address_enter();
+                        app.address_enter((lparam.0 & 2) != 0);
                         let _ = SetFocus(Some(hwnd));
                     }
                     EditMode::Find => {
                         app.find_query = app.address_text();
-                        let dir = if lparam.0 != 0 { -1 } else { 1 };
+                        let dir = if (lparam.0 & 1) != 0 { -1 } else { 1 };
                         app.run_find(dir);
                     }
                     EditMode::Purpose => {
@@ -7293,6 +7398,37 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 LRESULT(0)
             }
+            WM_COPYDATA => {
+                let cds = &*(lparam.0 as *const COPYDATASTRUCT);
+                if cds.dwData == COPYDATA_OPEN_URLS {
+                    if IsIconic(hwnd).as_bool() {
+                        let _ = ShowWindow(hwnd, SW_RESTORE);
+                    }
+                    let _ = SetForegroundWindow(hwnd);
+                    if !cds.lpData.is_null() && cds.cbData > 0 {
+                        let slice = std::slice::from_raw_parts(
+                            cds.lpData as *const u8,
+                            cds.cbData as usize,
+                        );
+                        if let Ok(text) = std::str::from_utf8(slice) {
+                            let urls: Vec<&str> = text
+                                .lines()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .collect();
+                            if !urls.is_empty() {
+                                app.settings_open = false;
+                                app.firstrun_open = false;
+                                for u in urls {
+                                    app.new_tab(u, Origin::Tautan, 0);
+                                }
+                            }
+                        }
+                    }
+                    return LRESULT(1);
+                }
+                LRESULT(0)
+            }
             WM_CLOSE => {
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)
@@ -7379,7 +7515,46 @@ pub fn run() -> Result<(), String> {
         };
         RegisterClassW(&host_class);
 
-        let is_private = std::env::args().any(|a| a == "--private");
+        let raw_args: Vec<String> = std::env::args().collect();
+        let is_private = raw_args.iter().any(|a| a == "--private");
+        let startup_urls = parse_startup_urls(&raw_args);
+        let mut instance_mutex: Option<HANDLE> = None;
+        if !is_private {
+            if let Ok(mtx) = CreateMutexW(None, false, w!("Local\\LaunaraSingleInstance")) {
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    if let Ok(existing) =
+                        FindWindowW(w!("LaunaraMainWindow"), PCWSTR::null())
+                    {
+                        if !existing.is_invalid() {
+                            let payload = startup_urls.join("\n");
+                            let bytes = payload.as_bytes();
+                            let cds = COPYDATASTRUCT {
+                                dwData: COPYDATA_OPEN_URLS,
+                                cbData: bytes.len() as u32,
+                                lpData: if bytes.is_empty() {
+                                    std::ptr::null_mut()
+                                } else {
+                                    bytes.as_ptr() as *mut core::ffi::c_void
+                                },
+                            };
+                            SendMessageW(
+                                existing,
+                                WM_COPYDATA,
+                                None,
+                                Some(LPARAM(&cds as *const COPYDATASTRUCT as isize)),
+                            );
+                            if IsIconic(existing).as_bool() {
+                                let _ = ShowWindow(existing, SW_RESTORE);
+                            }
+                            let _ = SetForegroundWindow(existing);
+                        }
+                    }
+                    let _ = CloseHandle(mtx);
+                    return Ok(());
+                }
+                instance_mutex = Some(mtx);
+            }
+        }
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("LaunaraMainWindow"),
@@ -7626,6 +7801,7 @@ pub fn run() -> Result<(), String> {
             next_pantau_check: Instant::now() + Duration::from_secs(10),
             ruang_menu_open: false,
             confirm_delete_ruang: None,
+            pending_clear_ruangs: std::collections::HashSet::new(),
             edit_mode: EditMode::Address,
             dirty: false,
             theme: theme_index,
@@ -7746,14 +7922,21 @@ pub fn run() -> Result<(), String> {
             });
         }
         let visible = app.visible_tabs();
-        if visible.is_empty() {
+        if visible.is_empty() && startup_urls.is_empty() {
             let home = app.home_url();
             app.new_tab(&home, Origin::Manual, 0);
-        } else {
+        } else if !visible.is_empty() {
             app.active = visible[0];
             let (ruang, id) = (app.tabs[app.active].ruang, app.tabs[app.active].id);
             app.last_tab_per_ruang.insert(ruang, id);
             app.sync_active();
+        }
+        if !startup_urls.is_empty() {
+            app.settings_open = false;
+            app.firstrun_open = false;
+            for url in &startup_urls {
+                app.new_tab(url, Origin::Tautan, 0);
+            }
         }
         // Meter RAM langsung terisi, lalu timer memperbaruinya.
         app.ram_bytes = hemat::measure::total_working_set();
@@ -7784,6 +7967,9 @@ pub fn run() -> Result<(), String> {
         }
 
         drop(Box::from_raw(app_ptr));
+        if let Some(mtx) = instance_mutex {
+            let _ = CloseHandle(mtx);
+        }
         Ok(())
     }
 }
@@ -7872,10 +8058,89 @@ fn handle_accelerator(app: &mut App, vk: usize, mods: isize) {
 fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
     unsafe {
         match (ctrl, alt, vk) {
+            (false, false, 0x74) => {
+                // F5: muat ulang tab aktif.
+                if let Some(v) = app.active_view() {
+                    v.reload();
+                }
+                true
+            }
             (false, false, 0x7A) => {
                 // F11: toggle fullscreen browser.
                 app.browser_fullscreen = !app.browser_fullscreen;
                 app.apply_fullscreen_window();
+                true
+            }
+            (true, false, 0x09) => {
+                // Ctrl+Tab / Ctrl+Shift+Tab: putar tab di Ruang aktif.
+                let vis = app.visible_tabs();
+                if vis.len() > 1 {
+                    let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
+                    let next = if shift {
+                        (pos + vis.len() - 1) % vis.len()
+                    } else {
+                        (pos + 1) % vis.len()
+                    };
+                    app.switch_tab(vis[next]);
+                }
+                true
+            }
+            (true, false, 0x21) => {
+                // Ctrl+PgUp: tab sebelumnya.
+                let vis = app.visible_tabs();
+                if vis.len() > 1 {
+                    let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
+                    let next = (pos + vis.len() - 1) % vis.len();
+                    app.switch_tab(vis[next]);
+                }
+                true
+            }
+            (true, false, 0x22) => {
+                // Ctrl+PgDn: tab berikutnya.
+                let vis = app.visible_tabs();
+                if vis.len() > 1 {
+                    let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
+                    let next = (pos + 1) % vis.len();
+                    app.switch_tab(vis[next]);
+                }
+                true
+            }
+            (true, false, 0x31..=0x39) => {
+                // Ctrl+1..8 lompat ke tab ke-N; Ctrl+9 lompat ke tab terakhir.
+                let vis = app.visible_tabs();
+                if !vis.is_empty() {
+                    let idx = if vk == 0x39 {
+                        vis.len() - 1
+                    } else {
+                        ((vk - 0x31) as usize).min(vis.len() - 1)
+                    };
+                    app.switch_tab(vis[idx]);
+                }
+                true
+            }
+            (true, false, 0x50) => {
+                // Ctrl+P: dialog cetak bawaan browser.
+                if let Some(v) = app.active_view() {
+                    v.show_print_ui();
+                }
+                true
+            }
+            (true, false, 0x4B) if !shift => {
+                // Ctrl+K: fokus address bar.
+                if app.zen_mode {
+                    app.set_zen_mode(false);
+                }
+                let _ = SetFocus(Some(app.edit));
+                SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                true
+            }
+            (false, true, 0x44) => {
+                // Alt+D: fokus address bar.
+                if app.zen_mode {
+                    app.set_zen_mode(false);
+                }
+                let _ = SetFocus(Some(app.edit));
+                SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                 true
             }
             (true, _, 0x54) if shift => {
@@ -8114,9 +8379,98 @@ pub fn address_suggestions(
     out
 }
 
+/// Urai argumen URL/berkas dari baris perintah (`%1` Default Browser) sambil
+/// mengabaikan flag `--*` seperti `--private`.
+pub fn parse_startup_urls(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in args.iter().skip(1) {
+        let s = raw.trim().trim_matches('"');
+        if s.is_empty() || s.starts_with("--") {
+            continue;
+        }
+        let low = s.to_ascii_lowercase();
+        if low.starts_with("http://")
+            || low.starts_with("https://")
+            || low.starts_with("file://")
+            || low.starts_with("about:")
+        {
+            out.push(s.to_string());
+            continue;
+        }
+        let p = std::path::Path::new(s);
+        if p.exists() {
+            let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            let mut text = abs.to_string_lossy().replace('\\', "/");
+            if let Some(stripped) = text.strip_prefix("//?/") {
+                text = stripped.to_string();
+            }
+            out.push(format!("file:///{text}"));
+        } else if s.contains('.') && !s.contains(' ') {
+            out.push(format!("https://{s}"));
+        }
+    }
+    out
+}
+
+/// Bungkus kata tunggal (tanpa skema, spasi, atau titik) menjadi `https://www.<kata>.com`
+/// untuk pintasan `Ctrl+Enter` di address bar.
+pub fn expand_ctrl_enter_url(input: &str) -> Option<String> {
+    let s = input.trim();
+    if s.is_empty()
+        || s.contains(char::is_whitespace)
+        || s.contains("://")
+        || s.contains('.')
+        || s.contains('/')
+        || s.contains(':')
+    {
+        return None;
+    }
+    Some(format!("https://www.{s}.com"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_url_parsing_handles_flags_and_urls() {
+        let args: Vec<String> = vec![
+            "launara.exe".into(),
+            "--private".into(),
+            "https://example.com/a".into(),
+            "example.org".into(),
+            "   ".into(),
+        ];
+        assert_eq!(
+            parse_startup_urls(&args),
+            vec!["https://example.com/a", "https://example.org"]
+        );
+    }
+
+    #[test]
+    fn ctrl_enter_wraps_single_host() {
+        assert_eq!(
+            expand_ctrl_enter_url("wikipedia"),
+            Some("https://www.wikipedia.com".into())
+        );
+        assert_eq!(expand_ctrl_enter_url("example.org"), None);
+        assert_eq!(expand_ctrl_enter_url("https://a.com"), None);
+        assert_eq!(expand_ctrl_enter_url("cari sesuatu"), None);
+    }
+
+    #[test]
+    fn fase1_browser_accelerators_active() {
+        assert!(webview::is_browser_accelerator(false, false, false, 0x74)); // F5
+        assert!(webview::is_browser_accelerator(true, false, false, 0x09)); // Ctrl+Tab
+        assert!(webview::is_browser_accelerator(true, true, false, 0x09)); // Ctrl+Shift+Tab
+        assert!(webview::is_browser_accelerator(true, false, false, 0x21)); // Ctrl+PgUp
+        assert!(webview::is_browser_accelerator(true, false, false, 0x22)); // Ctrl+PgDn
+        assert!(webview::is_browser_accelerator(true, false, false, 0x31)); // Ctrl+1
+        assert!(webview::is_browser_accelerator(true, false, false, 0x39)); // Ctrl+9
+        assert!(webview::is_browser_accelerator(true, false, false, 0x4B)); // Ctrl+K
+        assert!(webview::is_browser_accelerator(false, false, true, 0x44)); // Alt+D
+        assert!(webview::is_browser_accelerator(true, false, false, 0x50)); // Ctrl+P
+    }
 
     #[test]
     fn autocomplete_prioritizes_bookmarks_and_dedupes() {
