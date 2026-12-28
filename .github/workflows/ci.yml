@@ -5,12 +5,14 @@ on:
     branches: [main]
     paths-ignore:
       - "**.md"
+      - "docs/**"
       - "LICENSE"
       - ".github/FUNDING.yml"
   pull_request:
     branches: [main]
     paths-ignore:
       - "**.md"
+      - "docs/**"
       - "LICENSE"
       - ".github/FUNDING.yml"
   workflow_dispatch:

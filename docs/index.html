@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Launara — Native Windows Browser Built in Rust</title>
+  <meta name="description" content="Launara is a fast, lightweight, local-first Windows desktop browser built from scratch in Rust, Win32, Direct2D, and WebView2. No Electron. Zero telemetry. MIT open source.">
+  <meta name="theme-color" content="#000000">
+  <link rel="canonical" href="https://lau-studio.github.io/Launara/">
+  <link rel="icon" href="./favicon.ico" sizes="any">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon-180.png">
+  <link rel="manifest" href="./site.webmanifest">
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="id_ID">
+  <meta property="og:title" content="Launara — Native Windows Browser Built in Rust">
+  <meta property="og:description" content="No Electron. Zero telemetry. Only 2 Cargo dependencies. Split View, Command Palette, real-time RAM monitor, auto tab sleep, ad blocker, and Chrome extensions.">
+  <meta property="og:url" content="https://lau-studio.github.io/Launara/">
+  <meta property="og:image" content="https://lau-studio.github.io/Launara/assets/screenshots/launara-preview.png">
+  <meta property="og:image:width" content="1920">
+  <meta property="og:image:height" content="1040">
+  <meta property="og:image:alt" content="Launara native Windows desktop browser interface preview">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Launara — Native Windows Browser Built in Rust">
+  <meta name="twitter:description" content="Explore the world, remember the way back. Fast, local-first native Windows browser in Rust with zero telemetry.">
+  <meta name="twitter:image" content="https://lau-studio.github.io/Launara/assets/screenshots/launara-preview.png">
+
+  <!-- Structured Data -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Launara",
+    "applicationCategory": "BrowserApplication",
+    "operatingSystem": "Windows 10, Windows 11 (x64)",
+    "softwareVersion": "2.1.0",
+    "license": "https://opensource.org/licenses/MIT",
+    "url": "https://lau-studio.github.io/Launara/",
+    "downloadUrl": "https://github.com/Lau-Studio/Launara/releases/latest/download/launara-setup.exe",
+    "codeRepository": "https://github.com/Lau-Studio/Launara",
+    "author": {
+      "@type": "Organization",
+      "name": "Lau Studio",
+      "url": "https://github.com/Lau-Studio"
+    },
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+
+  <!-- Prevent theme/motion FOUC before first paint -->
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("launara-theme");
+        if (t === "light" || t === "dark") {
+          document.documentElement.setAttribute("data-theme", t);
+        }
+        var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (!reduced) {
+          document.documentElement.classList.add("js-motion");
+        }
+      } catch (_) {}
+    })();
+  </script>
+
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to content</a>
+
+  <header class="site-header" id="site-header">
+    <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Launara home">
+        <img
+          id="brand-logo"
+          class="brand-logo"
+          src="./assets/brand/launara-lockup-horizontal-white.svg"
+          alt="Launara"
+          width="132"
+          height="38"
+        >
+      </a>
+
+      <nav class="nav-links" id="primary-nav" aria-label="Primary">
+        <a href="#features" data-section="features" data-i18n="nav.features">Features</a>
+        <a href="#shortcuts" data-section="shortcuts" data-i18n="nav.shortcuts">Shortcuts</a>
+        <a href="#install" data-section="install" data-i18n="nav.install">Install</a>
+        <a href="#architecture" data-section="architecture" data-i18n="nav.architecture">Architecture</a>
+        <a href="#faq" data-section="faq" data-i18n="nav.faq">FAQ</a>
+        <a href="https://github.com/Lau-Studio/Launara" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+
+      <div class="header-actions">
+        <button id="palette-trigger" class="icon-btn palette-trigger mono" type="button" aria-label="Open Command Palette" title="Command Palette (Ctrl+Shift+P)">
+          <span>Ctrl+Shift+P</span>
+        </button>
+        <button id="lang-toggle" class="icon-btn mono" type="button" aria-label="Switch language to Bahasa Indonesia" title="Switch language (EN / ID)">EN</button>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Switch to light theme" title="Toggle light / dark theme">
+          <span id="theme-icon" aria-hidden="true">&#9680;</span>
+        </button>
+        <a class="btn btn-primary btn-sm nav-download" href="https://github.com/Lau-Studio/Launara/releases/latest/download/launara-setup.exe" data-i18n="nav.download">Download</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-drawer" aria-label="Open navigation menu">
+          <span aria-hidden="true">&#9776;</span>
+        </button>
+      </div>
+    </div>
+
+    <nav id="mobile-drawer" class="mobile-drawer" aria-label="Mobile navigation" hidden>
+      <div class="container mobile-drawer-inner">
+        <a href="#features" data-i18n="nav.features">Features</a>
+        <a href="#shortcuts" data-i18n="nav.shortcuts">Shortcuts</a>
+        <a href="#install" data-i18n="nav.install">Install</a>
+        <a href="#architecture" data-i18n="nav.architecture">Architecture</a>
+        <a href="#faq" data-i18n="nav.faq">FAQ</a>
+        <a href="https://github.com/Lau-Studio/Launara" target="_blank" rel="noopener noreferrer">GitHub &nearr;</a>
+        <button id="mobile-palette-btn" class="btn btn-secondary btn-sm mono" type="button" data-i18n="palette.openBtn">Open Command Palette</button>
+        <a class="btn btn-primary btn-sm" href="https://github.com/Lau-Studio/Launara/releases/latest/download/launara-setup.exe" data-i18n="hero.ctaDownload">Download for Windows</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <!-- Hero -->
+    <section id="top" class="hero">
+      <div class="container">
+        <div class="hero-meta mono hero-enter" style="--d:0ms">
+          <a class="pill pill-link" id="version-pill" href="https://github.com/Lau-Studio/Launara/releases/latest" target="_blank" rel="noopener noreferrer">v2.1.0</a>
+          <span class="meta-sep">&middot;</span>
+          <span data-i18n="hero.meta">Windows 10/11 (x64) &middot; Native Rust &middot; MIT License</span>
+        </div>
+
+        <h1 class="hero-title hero-enter" style="--d:70ms" data-i18n="hero.title">
+          A native Windows browser<br>written in Rust.
+        </h1>
+
+        <p class="hero-sub hero-enter" style="--d:140ms" data-i18n="hero.sub">
+          Built on Win32, Direct2D, DirectWrite, and WebView2 with only two Cargo dependencies. No Electron, no telemetry, with built-in ad blocking, Split View, per-process RAM control, and local research tools.
+        </p>
+
+        <div class="hero-cta hero-enter" style="--d:210ms">
+          <a id="download-primary" class="btn btn-primary" href="https://github.com/Lau-Studio/Launara/releases/latest/download/launara-setup.exe">
+            <span data-i18n="hero.ctaDownload">Download for Windows</span>
+            <span class="btn-sub mono">launara-setup.exe</span>
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/Lau-Studio/Launara" target="_blank" rel="noopener noreferrer" data-i18n="hero.ctaGithub">
+            View Source on GitHub
+          </a>
+          <a class="btn btn-ghost" href="#install" data-i18n="hero.ctaPortable">
+            Portable Mode &rarr;
+          </a>
+        </div>
+
+        <ul class="trust-strip mono hero-enter" style="--d:270ms" aria-label="Highlights">
+          <li data-i18n="trust.cleanRoom">100% Clean-Room Rust</li>
+          <li data-i18n="trust.sha256">SHA-256 Verified Releases</li>
+          <li data-i18n="trust.zeroTelemetry">Zero Telemetry &amp; Zero Cloud Lock-in</li>
+          <li data-i18n="trust.bilingual">English &amp; Bahasa Indonesia UI</li>
+        </ul>
+
+        <figure class="preview-frame hero-enter" style="--d:330ms">
+          <video
+            id="hero-video"
+            class="preview-video"
+            autoplay
+            loop
+            muted
+            playsinline
+            disablepictureinpicture
+            disableremoteplayback
+            preload="metadata"
+            poster="./assets/screenshots/launara-preview.png"
+            aria-label="Launara desktop browser intro video"
+          >
+            <source src="./assets/demo/launara-browser-intro-16x9.mp4" type="video/mp4">
+          </video>
+          <figcaption class="preview-caption mono" data-i18n="hero.caption">
+            &ldquo;Explore the world, remember the way back.&rdquo; &mdash; Lau Studio
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Proof Numbers -->
+    <section class="stats-band" aria-label="Key technical numbers">
+      <div class="container stats-grid">
+        <div class="stat-card reveal" style="--d:0ms">
+          <div class="stat-value mono" data-count="2">2</div>
+          <div class="stat-label" data-i18n="stats.depsLabel">Cargo Dependencies</div>
+          <div class="stat-note mono">windows + webview2-com</div>
+        </div>
+        <div class="stat-card reveal" style="--d:70ms">
+          <div class="stat-value mono" data-count="0">0</div>
+          <div class="stat-label" data-i18n="stats.telemetryLabel">Telemetry &amp; Forced Accounts</div>
+          <div class="stat-note mono" data-i18n="stats.telemetryNote">Strictly local on your device</div>
+        </div>
+        <div class="stat-card reveal" style="--d:140ms">
+          <div class="stat-value mono">512MB&ndash;2GB</div>
+          <div class="stat-label" data-i18n="stats.ramLabel">Auto Tab-Sleep RAM Cap</div>
+          <div class="stat-note mono" data-i18n="stats.ramNote">Plus 30s&ndash;30m idle suspend</div>
+        </div>
+        <div class="stat-card reveal" style="--d:210ms">
+          <div class="stat-value mono" data-count="13">13</div>
+          <div class="stat-label" data-i18n="stats.importLabel">Browsers Supported for Import</div>
+          <div class="stat-note mono">Chrome, Edge, Brave, Zen, Arc, Firefox&hellip;</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Grid -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow mono" data-i18n="features.eyebrow">FEATURES</p>
+          <h2 class="section-title" data-i18n="features.title">What&rsquo;s inside</h2>
+        </div>
+
+        <div class="bento-grid">
+          <article class="card">
+            <div class="card-tag mono" data-i18n="f1.tag">Performance</div>
+            <h3 data-i18n="f1.title">Native Rust + Transparent RAM Control</h3>
+            <p data-i18n="f1.body">The Win32/Direct2D window opens immediately while the engine initializes asynchronously. Inspect live per-process RAM (Main, Pages, GPU, Utility), auto-sleep idle tabs on a timer or hard RAM cap, and opt into RAM-only cache or Disable GPU modes.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-tag mono" data-i18n="f2.tag">Workflow</div>
+            <h3 data-i18n="f2.title">Split View, Command Palette &amp; Peek FullScreen</h3>
+            <p data-i18n="f2.body">View two tabs side-by-side with Ctrl+Shift+S and a draggable divider. Jump anywhere with Ctrl+Shift+P. Go distraction-free in FullScreen with a frosted translucent peek sidebar, Force Dark Mode, and anti-white-flash loading.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-tag mono" data-i18n="f3.tag">Privacy</div>
+            <h3 data-i18n="f3.title">Network-Layer Ad &amp; Tracker Blocker</h3>
+            <p data-i18n="f3.body">Blocks ad and tracker domains directly at the request layer with 1-click per-site whitelisting, DNS over HTTPS (DoH), URL tracking-parameter stripping, anti-autoplay, Private Windows (--private), and native OAuth popups.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-tag mono" data-i18n="f4.tag">Research</div>
+            <h3 data-i18n="f4.title">Workspaces, Evidence Clipper &amp; BYOK AI</h3>
+            <p data-i18n="f4.body">Separate work, research, and personal cookies in Isolated Workspaces. Clip text into Evidence Capsules &amp; Claims (Markdown export), monitor page changes, track Tab Trail, store versioned prompts, and use BYOK AI secured in Windows Credential Manager.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-tag mono" data-i18n="f5.tag">Extensions</div>
+            <h3 data-i18n="f5.title">Chrome Extensions, Tab Groups &amp; Downloads</h3>
+            <p data-i18n="f5.body">Install MV2/MV3 extensions straight from the Chrome Web Store (by URL or 32-char ID) or unpacked folders. Organize with Colored Tab Groups, ephemeral Burn Tabs, Reader Mode, Picture-in-Picture, and a full Download Manager.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-tag mono" data-i18n="f6.tag">Migration</div>
+            <h3 data-i18n="f6.title">13-Browser Import &amp; Portable Mode</h3>
+            <p data-i18n="f6.body">Migrate bookmarks, history, and CSV passwords from Chrome, Edge, Brave, Vivaldi, Opera, Arc, Firefox, LibreWolf, Zen, Floorp, and more. Place portable.txt next to launara.exe to keep everything self-contained on any folder or USB drive.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Shortcuts -->
+    <section id="shortcuts" class="section section-alt">
+      <div class="container split-layout">
+        <div>
+          <p class="eyebrow mono" data-i18n="shortcuts.eyebrow">KEYBOARD SHORTCUTS</p>
+          <h2 class="section-title" data-i18n="shortcuts.title">Keyboard shortcuts</h2>
+          <p class="section-lead" data-i18n="shortcuts.lead">All major actions (Tab Groups, Burn Tabs, Split View, Reader Mode, Picture-in-Picture, and Settings) work from the keyboard and from the Quick Menu (&hellip;) at the top of the sidebar.</p>
+          <div class="inline-cta">
+            <button id="try-palette-btn" class="btn btn-secondary btn-sm mono" type="button" data-i18n="shortcuts.tryPalette">
+              Try Live Command Palette (Ctrl+Shift+P)
+            </button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="shortcuts-table">
+            <thead>
+              <tr>
+                <th data-i18n="shortcuts.colKey">Shortcut</th>
+                <th data-i18n="shortcuts.colAction">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><kbd>Ctrl+Shift+P</kbd></td><td data-i18n="sc.palette">Open Command Palette</td></tr>
+              <tr><td><kbd>Ctrl+Shift+S</kbd></td><td data-i18n="sc.split">Toggle Split View (side-by-side tabs)</td></tr>
+              <tr><td><kbd>Ctrl+B</kbd></td><td data-i18n="sc.sidebar">Toggle compact vertical sidebar</td></tr>
+              <tr><td><kbd>Ctrl+Shift+B</kbd></td><td data-i18n="sc.fullscreen">Toggle FullScreen with translucent peek</td></tr>
+              <tr><td><kbd>Alt+R</kbd></td><td data-i18n="sc.reader">Toggle Reader Mode</td></tr>
+              <tr><td><kbd>Alt+P</kbd></td><td data-i18n="sc.pip">Toggle Picture-in-Picture</td></tr>
+              <tr><td><kbd>Ctrl+Shift+E</kbd></td><td data-i18n="sc.ext">Toggle Extensions panel</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install -->
+    <section id="install" class="section">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow mono" data-i18n="install.eyebrow">INSTALL</p>
+          <h2 class="section-title" data-i18n="install.title">Get Launara for Windows</h2>
+          <p class="section-lead" data-i18n="install.lead">Requires Windows 10 or Windows 11 (64-bit) with Microsoft Edge WebView2 Runtime (pre-installed on most Windows machines).</p>
+        </div>
+
+        <div class="install-grid">
+          <article class="card install-card">
+            <div class="card-tag mono" data-i18n="install.opt1Tag">Recommended</div>
+            <h3 data-i18n="install.opt1Title">Standalone Installer</h3>
+            <p data-i18n="install.opt1Body">Single native Direct2D executable with atomic updates, clean uninstaller, and SHA-256 verification. Opt-in update checks are off by default.</p>
+            <div class="card-actions">
+              <a class="btn btn-primary btn-sm" href="https://github.com/Lau-Studio/Launara/releases/latest/download/launara-setup.exe" data-i18n="install.opt1Btn">Download launara-setup.exe</a>
+              <a class="btn btn-ghost btn-sm mono" href="https://github.com/Lau-Studio/Launara/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
+            </div>
+            <div class="code-box">
+              <code>.\launara-setup.exe --silent</code>
+              <button class="copy-btn mono" type="button" data-copy=".\launara-setup.exe --silent" data-i18n="common.copy">Copy</button>
+            </div>
+          </article>
+
+          <article class="card install-card">
+            <div class="card-tag mono" data-i18n="install.opt2Tag">Portable</div>
+            <h3 data-i18n="install.opt2Title">Portable Mode</h3>
+            <p data-i18n="install.opt2Body">Keep <code>launara.exe</code> and <code>WebView2Loader.dll</code> together in any folder or USB drive, then add an empty <code>portable.txt</code> (or <code>data/</code> folder). Everything stays local without touching <code>%APPDATA%</code>.</p>
+            <div class="code-box">
+              <code>New-Item portable.txt; .\launara.exe</code>
+              <button class="copy-btn mono" type="button" data-copy="New-Item portable.txt; .\launara.exe" data-i18n="common.copy">Copy</button>
+            </div>
+          </article>
+
+          <article class="card install-card">
+            <div class="card-tag mono" data-i18n="install.opt3Tag">From Source</div>
+            <h3 data-i18n="install.opt3Title">Build from Source</h3>
+            <p data-i18n="install.opt3Body">Compile locally with <code>stable-x86_64-pc-windows-gnu</code>. Build <code>launara</code> first, then <code>launara-setup</code>.</p>
+            <div class="code-box">
+              <code>cargo build --release --bin launara</code>
+              <button class="copy-btn mono" type="button" data-copy="cargo build --release --bin launara" data-i18n="common.copy">Copy</button>
+            </div>
+          </article>
+        </div>
+
+        <!-- SmartScreen & SHA-256 Trust Callout -->
+        <div class="verify-callout reveal">
+          <div class="verify-text">
+            <div class="card-tag mono" data-i18n="verify.tag">SMARTSCREEN &amp; SHA-256</div>
+            <p data-i18n="verify.body">Because Launara is an independent open-source release without a paid EV code-signing certificate, Windows SmartScreen may show &ldquo;Windows protected your PC.&rdquo; Click <strong>More info &rarr; Run anyway</strong>, or verify the binary hash against GitHub Actions&rsquo; published <code>SHA256SUMS.txt</code> first:</p>
+          </div>
+          <div class="code-box verify-code">
+            <code>Get-FileHash .\launara-setup.exe -Algorithm SHA256</code>
+            <button class="copy-btn mono" type="button" data-copy="Get-FileHash .\launara-setup.exe -Algorithm SHA256" data-i18n="common.copy">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture -->
+    <section id="architecture" class="section section-alt">
+      <div class="container split-layout">
+        <div>
+          <p class="eyebrow mono" data-i18n="arch.eyebrow">ARCHITECTURE</p>
+          <h2 class="section-title" data-i18n="arch.title">Two crates, no framework</h2>
+          <p class="section-lead" data-i18n="arch.lead">Launara talks directly to Windows APIs and the system WebView2 runtime. It does not bundle Electron, a custom Chromium build, or a third-party UI framework.</p>
+        </div>
+
+        <div class="arch-list mono">
+          <div class="arch-row"><span data-i18n="arch.r1k">Renderer</span><span>Direct2D + DirectWrite + DirectComposition</span></div>
+          <div class="arch-row"><span data-i18n="arch.r2k">Engine</span><span>Microsoft Edge WebView2 (System Runtime)</span></div>
+          <div class="arch-row"><span data-i18n="arch.r3k">Cargo Crates</span><span>windows (0.62) + webview2-com (0.39.1)</span></div>
+          <div class="arch-row"><span data-i18n="arch.r4k">Credentials</span><span>Windows Credential Manager (Win32)</span></div>
+          <div class="arch-row"><span data-i18n="arch.r5k">Updates</span><span data-i18n="arch.r5v">GitHub Releases + SHA-256 (Opt-in only)</span></div>
+          <div class="arch-row"><span data-i18n="arch.r6k">License</span><span data-i18n="arch.r6v">MIT &middot; 100% Open Source</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section">
+      <div class="container split-layout">
+        <div>
+          <p class="eyebrow mono" data-i18n="faq.eyebrow">FAQ</p>
+          <h2 class="section-title" data-i18n="faq.title">Common questions</h2>
+          <p class="section-lead" data-i18n="faq.lead">Short technical answers about the engine, platform support, local credentials, and updates.</p>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary data-i18n="faq.q1">Why WebView2 instead of Electron or a custom Chromium fork?</summary>
+            <p data-i18n="faq.a1">WebView2 reuses the web engine already maintained by Windows, so Launara avoids shipping a 200+ MB duplicate browser binary or Electron runtime. The window chrome, Direct2D renderer, network-layer ad blocker, RAM controller, local storage, and IPC are written directly in Rust with zero telemetry.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary data-i18n="faq.q2">Is Launara available for macOS or Linux?</summary>
+            <p data-i18n="faq.a2">Not currently. Launara is built specifically around native Windows APIs (Win32, Direct2D, DirectComposition, Windows Credential Manager, and WebView2) for Windows 10 and 11 (64-bit).</p>
+          </details>
+
+          <details class="faq-item">
+            <summary data-i18n="faq.q3">How are my BYOK AI keys and saved passwords protected?</summary>
+            <p data-i18n="faq.a3">They stay local on your machine. BYOK AI keys and imported passwords are stored in Windows Credential Manager and are never sent to any Lau Studio server. Notes, prompts, and workspaces stay in local atomic storage.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary data-i18n="faq.q4">How do updates and uninstalling work?</summary>
+            <p data-i18n="faq.a4">Startup auto-update checks are off by default for Zero Telemetry (opt-in under Settings &rarr; Data &amp; About). Manual updates verify SHA-256 hashes from GitHub Releases. Uninstalling via Windows Settings cleanly removes the app while preserving your profile data in %APPDATA%\Launara.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Final CTA -->
+    <section class="section section-alt cta-section">
+      <div class="container cta-box">
+        <img
+          id="cta-symbol"
+          class="cta-symbol"
+          src="./assets/brand/launara-symbol-white.svg"
+          alt="Launara Orbit Wheel symbol"
+          width="48"
+          height="48"
+        >
+        <h2 class="section-title" data-i18n="cta.title">Try Launara on Windows</h2>
+        <p class="section-lead" data-i18n="cta.lead">Free and MIT open source. Fresh installs start empty, with no preloaded bookmarks, accounts, or sync prompts.</p>
+        <div class="hero-cta cta-center">
+          <a class="btn btn-primary" href="https://github.com/Lau-Studio/Launara/releases/latest/download/launara-setup.exe" data-i18n="cta.download">Download Launara for Windows</a>
+          <a class="btn btn-secondary" href="https://github.com/Lau-Studio/Launara" target="_blank" rel="noopener noreferrer" data-i18n="cta.star">Star on GitHub</a>
+          <a class="btn btn-ghost" href="https://ko-fi.com/laustudio_" target="_blank" rel="noopener noreferrer" data-i18n="cta.kofi">Support on Ko-fi &rarr;</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img
+          id="footer-logo"
+          class="brand-logo"
+          src="./assets/brand/launara-lockup-horizontal-white.svg"
+          alt="Launara"
+          width="112"
+          height="32"
+        >
+        <p class="footer-tagline" data-i18n="footer.tagline">&ldquo;Explore the world, remember the way back.&rdquo;</p>
+      </div>
+
+      <div class="footer-links mono">
+        <a href="https://github.com/Lau-Studio/Launara/releases" target="_blank" rel="noopener noreferrer" data-i18n="footer.releases">Releases</a>
+        <a href="https://github.com/Lau-Studio/Launara/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+        <a href="https://github.com/Lau-Studio/Launara/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" data-i18n="footer.license">MIT License</a>
+        <a href="https://github.com/Lau-Studio/Launara/issues" target="_blank" rel="noopener noreferrer" data-i18n="footer.issues">Issues</a>
+        <a href="https://ko-fi.com/laustudio_" target="_blank" rel="noopener noreferrer">Ko-fi</a>
+      </div>
+
+      <div class="footer-copy mono">&copy; Lau Studio</div>
+    </div>
+  </footer>
+
+  <!-- Live Command Palette Modal (Ctrl+Shift+P) -->
+  <div id="palette-backdrop" class="palette-backdrop" hidden>
+    <div class="palette-modal" role="dialog" aria-modal="true" aria-labelledby="palette-title">
+      <div class="palette-header">
+        <span id="palette-title" class="sr-only">Command Palette</span>
+        <input
+          id="palette-input"
+          class="palette-input mono"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Type a command or jump to a section..."
+          data-i18n-placeholder="palette.placeholder"
+        >
+        <kbd class="palette-esc">ESC</kbd>
+      </div>
+      <ul id="palette-list" class="palette-list" role="listbox"></ul>
+      <div class="palette-footer mono">
+        <span data-i18n="palette.hint">&uarr;&darr; navigate &middot; Enter run &middot; Esc close</span>
+        <span>Launara &middot; Ctrl+Shift+P</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
