@@ -11,7 +11,7 @@ All notable changes to **Launara** are documented in this file.
 - **Cleaner Settings UI:** Reorganized **Data & About** (Updates & About moved to the top), **Privacy & Permissions**, and **Memory Saver & RAM** into focused, easy-to-scan cards, with updated keyboard shortcuts.
 - **3×2 Speed Dial Grid:** Polished `launara://home` into a balanced 3×2 grid aligned with the search bar (responsive 2-column layout in narrow Split View panes).
 - **GitHub Actions CI/CD:** Added automated `ci.yml` (`fmt`, `clippy -D warnings`, unit tests, release build check) and `release.yml` (automated `launara-setup.exe` + `SHA256SUMS.txt` publishing, zero ZIP archives).
-- **Modular Architecture Refactor:** Split large `src/app.rs` and `src/ui.rs` into focused submodules (`src/app/{palette,shortcuts,panel_bridge,panel_entries,io_ops,ext_ops}.rs` and `src/ui/{settings_view,popup_view}.rs`) while maintaining 100% backward compatibility with existing user data.
+- **Under-the-Hood Improvements:** Modularized internal architecture for faster builds and smoother maintenance, with 100% backward compatibility for existing user profiles and Portable Mode.
 
 ### Verification
 - `cargo fmt --all -- --check`: PASS
