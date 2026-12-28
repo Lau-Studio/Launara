@@ -229,7 +229,7 @@ pub fn normalize_custom_url(input: &str) -> Option<String> {
 pub const DISCARD_CHOICES: [u32; 3] = [0, 60, 120];
 
 /// Pilihan persentase zoom halaman bawaan di Pengaturan > Tampilan.
-pub const ZOOM_CHOICES: [u32; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
+pub const ZOOM_CHOICES: [u32; 10] = [60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
 
 /// Pilihan batas RAM otomatis (MB) untuk menidurkan tab terlama; 0 = mati.
 pub const MEM_LIMIT_CHOICES: [u32; 6] = [0, 512, 768, 1024, 1536, 2048];

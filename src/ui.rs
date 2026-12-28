@@ -1063,6 +1063,20 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             hits.push((Hit::ForceDarkToggle, rect(in_l, y, in_r, y + row_h)));
             y += row_h + s(8);
             headers.push((
+                tr(app, "Bahasa / Language", "Language / Bahasa").to_string(),
+                rect(in_l, y, in_r, y + s(24)),
+            ));
+            y += s(30);
+            y = chips(
+                &mut hits,
+                y,
+                &[
+                    (Hit::LanguageChoice(true), 110),
+                    (Hit::LanguageChoice(false), 156),
+                ],
+            );
+            y += s(8);
+            headers.push((
                 tr(app, "Perbesar Halaman Bawaan (%)", "Default Page Zoom (%)").to_string(),
                 rect(in_l, y, in_r, y + s(24)),
             ));
@@ -1071,14 +1085,16 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
                 &mut hits,
                 y,
                 &[
-                    (Hit::ZoomChoice(0), 62),
-                    (Hit::ZoomChoice(1), 62),
-                    (Hit::ZoomChoice(2), 68),
-                    (Hit::ZoomChoice(3), 68),
-                    (Hit::ZoomChoice(4), 68),
-                    (Hit::ZoomChoice(5), 68),
-                    (Hit::ZoomChoice(6), 68),
-                    (Hit::ZoomChoice(7), 68),
+                    (Hit::ZoomChoice(0), 60),
+                    (Hit::ZoomChoice(1), 60),
+                    (Hit::ZoomChoice(2), 60),
+                    (Hit::ZoomChoice(3), 60),
+                    (Hit::ZoomChoice(4), 66),
+                    (Hit::ZoomChoice(5), 66),
+                    (Hit::ZoomChoice(6), 66),
+                    (Hit::ZoomChoice(7), 66),
+                    (Hit::ZoomChoice(8), 66),
+                    (Hit::ZoomChoice(9), 66),
                 ],
             );
             y += s(6);
@@ -1704,6 +1720,11 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
             _ => return None,
         },
         Hit::SleepOthers => tr(app, "Tidurkan tab lain (Mode Hemat)", "Sleep other tabs"),
+        Hit::RuangButton => tr(
+            app,
+            "Menu cepat (Burn Tab, Grup Warna, Mode Baca, PiP)",
+            "Quick menu (Burn Tab, Tab Groups, Reader, PiP)",
+        ),
         Hit::ThemeButton => tr(app, "Tema tampilan", "Appearance theme"),
         Hit::SettingsButton => tr(app, "Pengaturan (Ctrl+,)", "Settings (Ctrl+,)"),
         Hit::Back => tr(app, "Mundur (Alt+←)", "Back (Alt+←)"),
@@ -3361,6 +3382,15 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                     c,
                 );
             }
+            Hit::LanguageChoice(en) => chip(
+                p,
+                app,
+                r,
+                if en { "English" } else { "Bahasa Indonesia" },
+                app.language.is_en() == en,
+                hover,
+                c,
+            ),
             Hit::ShortcutRow(i) => {
                 let (label, key) = match i {
                     0 => (tr(app, "Buka / tutup sidebar kiri", "Toggle left sidebar"), "Ctrl+B"),

@@ -4814,22 +4814,32 @@ return window.__lnrFindIdx+"/"+count;
         const CMD_SLEEP: usize = 4;
         const CMD_CLOSE_OTHERS: usize = 5;
         const CMD_CLOSE: usize = 6;
+        const CMD_NEW_BURN: usize = 7;
+        const CMD_GROUP_BASE: usize = 20; // 20..=25 (0=None, 1..=5 warna)
         const CMD_MOVE_BASE: usize = 100;
+        let cur_group = self.tabs[index].group_color;
 
         let cmd = unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
             };
-            let add_item = |id: usize, label: &str, grayed: bool| {
+            let add_item = |target_menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
+                            id: usize,
+                            label: &str,
+                            grayed: bool,
+                            checked: bool| {
                 let w: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-                let flags = if grayed {
-                    MF_STRING | MF_GRAYED
-                } else {
-                    MF_STRING
-                };
-                let _ = AppendMenuW(menu, flags, id, PCWSTR(w.as_ptr()));
+                let mut flags = MF_STRING;
+                if grayed {
+                    flags |= MF_GRAYED;
+                }
+                if checked {
+                    flags |= windows::Win32::UI::WindowsAndMessaging::MF_CHECKED;
+                }
+                let _ = AppendMenuW(target_menu, flags, id, PCWSTR(w.as_ptr()));
             };
             add_item(
+                menu,
                 CMD_PIN,
                 match (pinned, en) {
                     (true, false) => "Lepas pin tab",
@@ -4838,13 +4848,17 @@ return window.__lnrFindIdx+"/"+count;
                     (false, true) => "Pin tab",
                 },
                 false,
-            );
-            add_item(
-                CMD_DUP,
-                if en { "Duplicate tab" } else { "Duplikat tab" },
                 false,
             );
             add_item(
+                menu,
+                CMD_DUP,
+                if en { "Duplicate tab" } else { "Duplikat tab" },
+                false,
+                false,
+            );
+            add_item(
+                menu,
                 CMD_MUTE,
                 match (muted, en) {
                     (true, false) => "Bunyikan tab",
@@ -4853,11 +4867,46 @@ return window.__lnrFindIdx+"/"+count;
                     (false, true) => "Mute tab",
                 },
                 false,
+                false,
             );
             add_item(
+                menu,
                 CMD_SLEEP,
                 if en { "Sleep tab" } else { "Tidurkan tab" },
                 is_active,
+                false,
+            );
+            // Submenu warna Tab Group (tanpa perlu pintasan keyboard).
+            if let Ok(sub) = CreatePopupMenu() {
+                let colors_lbl = if en {
+                    ["None", "Indigo", "Emerald", "Amber", "Rose", "Cyan"]
+                } else {
+                    ["Tanpa warna", "Indigo", "Hijau", "Kuning", "Merah muda", "Biru muda"]
+                };
+                for (ci, lbl) in colors_lbl.iter().enumerate() {
+                    add_item(sub, CMD_GROUP_BASE + ci, lbl, false, cur_group as usize == ci);
+                }
+                let sub_title: Vec<u16> = (if en { "Tab Group Color" } else { "Warna Grup Tab" })
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let _ = AppendMenuW(
+                    menu,
+                    windows::Win32::UI::WindowsAndMessaging::MF_POPUP,
+                    sub.0 as usize,
+                    PCWSTR(sub_title.as_ptr()),
+                );
+            }
+            add_item(
+                menu,
+                CMD_NEW_BURN,
+                if en {
+                    "New Burn Tab (temporary)"
+                } else {
+                    "Buka Burn Tab (sementara)"
+                },
+                false,
+                false,
             );
             if !other_ruangs.is_empty() {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -4867,11 +4916,12 @@ return window.__lnrFindIdx+"/"+count;
                     } else {
                         format!("Pindah ke Ruang {name}")
                     };
-                    add_item(CMD_MOVE_BASE + k, &lbl, false);
+                    add_item(menu, CMD_MOVE_BASE + k, &lbl, false, false);
                 }
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_item(
+                menu,
                 CMD_CLOSE_OTHERS,
                 if en {
                     "Close other tabs"
@@ -4879,10 +4929,13 @@ return window.__lnrFindIdx+"/"+count;
                     "Tutup tab lain"
                 },
                 false,
+                false,
             );
             add_item(
+                menu,
                 CMD_CLOSE,
                 if en { "Close tab" } else { "Tutup tab" },
+                false,
                 false,
             );
 
@@ -4909,11 +4962,189 @@ return window.__lnrFindIdx+"/"+count;
             CMD_DUP => self.duplicate_tab(index),
             CMD_MUTE => self.toggle_mute_tab(index),
             CMD_SLEEP => self.sleep_single_tab(index),
+            CMD_NEW_BURN => self.new_burn_tab(),
             CMD_CLOSE_OTHERS => self.close_other_tabs(index),
             CMD_CLOSE => self.close_tab(index),
+            c if c >= CMD_GROUP_BASE && c < CMD_GROUP_BASE + 6 => {
+                if let Some(t) = self.tabs.get_mut(index) {
+                    t.group_color = (c - CMD_GROUP_BASE) as u8;
+                    self.dirty = true;
+                    self.invalidate_chrome();
+                }
+            }
             c if c >= CMD_MOVE_BASE && c < CMD_MOVE_BASE + other_ruangs.len() => {
                 let target = other_ruangs[c - CMD_MOVE_BASE].0;
                 self.move_tab_to_ruang(index, target);
+            }
+            _ => {}
+        }
+    }
+
+    /// Menu cepat dari tombol titik tiga (`...`) di header sidebar:
+    /// akses 1-klik untuk Burn Tab, Jendela Privat, Warna Grup Tab,
+    /// Reader Mode, Picture-in-Picture, FullScreen, Cetak, dan Pengaturan.
+    fn show_quick_menu(&mut self) {
+        let en = self.language.is_en();
+        let cur_group = self.tabs.get(self.active).map(|t| t.group_color).unwrap_or(0);
+        const CMD_BURN: usize = 1;
+        const CMD_PRIVATE: usize = 2;
+        const CMD_READER: usize = 3;
+        const CMD_PIP: usize = 4;
+        const CMD_FULLSCREEN: usize = 5;
+        const CMD_PRINT: usize = 6;
+        const CMD_SETTINGS: usize = 7;
+        const CMD_GROUP_BASE: usize = 20;
+
+        let lay = ui::layout(self);
+        let anchor = lay.ruang_button;
+        let cmd = unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return;
+            };
+            let add_item = |target_menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
+                            id: usize,
+                            label: &str,
+                            checked: bool| {
+                let w: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
+                let flags = if checked {
+                    MF_STRING | windows::Win32::UI::WindowsAndMessaging::MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                let _ = AppendMenuW(target_menu, flags, id, PCWSTR(w.as_ptr()));
+            };
+            add_item(
+                menu,
+                CMD_BURN,
+                if en {
+                    "New Burn Tab (temporary)"
+                } else {
+                    "Buka Burn Tab (sementara)"
+                },
+                false,
+            );
+            add_item(
+                menu,
+                CMD_PRIVATE,
+                if en {
+                    "New Private Window"
+                } else {
+                    "Jendela Privat Baru"
+                },
+                false,
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            if let Ok(sub) = CreatePopupMenu() {
+                let colors_lbl = if en {
+                    ["None", "Indigo", "Emerald", "Amber", "Rose", "Cyan"]
+                } else {
+                    ["Tanpa warna", "Indigo", "Hijau", "Kuning", "Merah muda", "Biru muda"]
+                };
+                for (ci, lbl) in colors_lbl.iter().enumerate() {
+                    add_item(sub, CMD_GROUP_BASE + ci, lbl, cur_group as usize == ci);
+                }
+                let sub_title: Vec<u16> = (if en {
+                    "Active Tab Group Color"
+                } else {
+                    "Warna Grup Tab Aktif"
+                })
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+                let _ = AppendMenuW(
+                    menu,
+                    windows::Win32::UI::WindowsAndMessaging::MF_POPUP,
+                    sub.0 as usize,
+                    PCWSTR(sub_title.as_ptr()),
+                );
+            }
+            add_item(
+                menu,
+                CMD_READER,
+                if en { "Reader Mode" } else { "Mode Baca (Reader)" },
+                false,
+            );
+            add_item(
+                menu,
+                CMD_PIP,
+                if en {
+                    "Picture-in-Picture (Video)"
+                } else {
+                    "Video Mengambang (PiP)"
+                },
+                false,
+            );
+            add_item(
+                menu,
+                CMD_FULLSCREEN,
+                if en { "FullScreen Mode" } else { "Mode FullScreen" },
+                self.zen_mode,
+            );
+            add_item(
+                menu,
+                CMD_PRINT,
+                if en { "Print Page..." } else { "Cetak Halaman..." },
+                false,
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            add_item(
+                menu,
+                CMD_SETTINGS,
+                if en { "Settings" } else { "Pengaturan" },
+                self.settings_open,
+            );
+
+            let mut pt = POINT {
+                x: anchor.left,
+                y: anchor.bottom + 4,
+            };
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+            let chosen = TrackPopupMenu(
+                menu,
+                TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
+                pt.x,
+                pt.y,
+                Some(0),
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            chosen.0 as usize
+        };
+
+        match cmd {
+            CMD_BURN => self.new_burn_tab(),
+            CMD_PRIVATE => self.launch_private_window(),
+            CMD_READER => {
+                if let Some(v) = self.active_view() {
+                    v.run_script_fire_and_forget(webview::READER_MODE_JS);
+                }
+            }
+            CMD_PIP => {
+                if let Some(v) = self.active_view() {
+                    v.run_script_fire_and_forget(webview::PIP_TOGGLE_JS);
+                }
+            }
+            CMD_FULLSCREEN => {
+                let next = !self.zen_mode;
+                self.set_zen_mode(next);
+            }
+            CMD_PRINT => {
+                if let Some(v) = self.active_view() {
+                    v.show_print_ui();
+                }
+            }
+            CMD_SETTINGS => {
+                self.settings_open = !self.settings_open;
+                self.layout_children();
+                self.invalidate();
+            }
+            c if c >= CMD_GROUP_BASE && c < CMD_GROUP_BASE + 6 => {
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.group_color = (c - CMD_GROUP_BASE) as u8;
+                    self.dirty = true;
+                    self.invalidate_chrome();
+                }
             }
             _ => {}
         }
@@ -4925,13 +5156,16 @@ return window.__lnrFindIdx+"/"+count;
         }
         let was_active = index == self.active;
         let mut tab = self.tabs.remove(index);
-        // Jejak anak tidak putus: catatan tab tertutup masuk arsip.
+        let is_burn = tab.burn;
+        // Jejak anak tidak putus: catatan tab tertutup masuk arsip (kecuali Burn Tab).
         let mut rec = tab.record();
         if let Some(view) = tab.view.take() {
             view.close();
         }
-        rec.history.clear();
-        self.arsip.push(rec);
+        if !is_burn {
+            rec.history.clear();
+            self.arsip.push(rec);
+        }
         if self.arsip.len() > store::ARSIP_MAKS {
             let excess = self.arsip.len() - store::ARSIP_MAKS;
             self.arsip.drain(..excess);
@@ -6192,26 +6426,8 @@ return window.__lnrFindIdx+"/"+count;
             }
             Hit::Firstrun => {}
             Hit::RuangButton => {
-                // Klik yang baru saja menutup popover lewat klik
-                // luar tidak langsung membukanya lagi.
-                if !self.ruang_menu_open
-                    && self
-                        .last_popup_deactivate
-                        .map(|at| at.elapsed() < Duration::from_millis(300))
-                        .unwrap_or(false)
-                {
-                    self.last_popup_deactivate = None;
-                    return;
-                }
-                self.ruang_menu_open = !self.ruang_menu_open;
-                self.settings_open = false;
-                self.confirm_delete_ruang = None;
-                if !self.ruang_menu_open && self.edit_mode == EditMode::NewRuang {
-                    self.end_edit();
-                    return;
-                }
-                self.layout_children();
-                self.invalidate();
+                self.ruang_menu_open = false;
+                self.show_quick_menu();
             }
             Hit::RuangItem(id) => self.switch_ruang(id),
             Hit::RuangNew => {
