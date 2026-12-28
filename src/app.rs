@@ -131,6 +131,7 @@ const WM_EDIT_CANCEL: u32 = WM_APP + 3;
 const WM_ADDR_NAV: u32 = WM_APP + 12;
 /// Pesan kustom: balasan HTTP BYOK AI dari background thread siap diambil.
 const WM_BYOK_DONE: u32 = WM_APP + 13;
+const WM_LAZY_INIT: u32 = WM_APP + 14;
 const EN_CHANGE: u32 = 0x0300;
 const VK_UP_CODE: usize = 0x26;
 const VK_DOWN_CODE: usize = 0x28;
@@ -564,6 +565,8 @@ pub struct App {
     /// Total working set terukur terakhir (proses sendiri + anak
     /// WebView2); None sebelum pengukuran pertama berhasil.
     pub ram_bytes: Option<u64>,
+    /// Rincian RAM per kategori proses (Induk / Halaman / GPU / Utilitas).
+    pub ram_breakdown: Option<hemat::measure::RamBreakdown>,
     /// Teks laporan hemat sesaat di meter, beserta waktu hilangnya.
     pub savings: Option<(String, Instant)>,
     /// Pengukuran sebelum menidurkan tab + waktu ukur ulang, untuk
@@ -571,6 +574,12 @@ pub struct App {
     pending_savings: Option<(u64, Instant)>,
     // --- Pengaturan (panel Pengaturan + first-run) ---
     pub discard_minutes: u32,
+    pub mem_limit_mb: u32,
+    pub ram_cache: bool,
+    pub no_gpu: bool,
+    pub force_dark: bool,
+    env_failed: bool,
+    pending_startup_urls: Vec<String>,
     pub search: SearchEngine,
     pub startup_restore: bool,
     pub show_bookmarks: bool,
@@ -2698,11 +2707,77 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
+    fn ensure_env(&mut self) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment> {
+        if let Some(env) = &self.env {
+            return Some(env.clone());
+        }
+        if self.env_failed {
+            return None;
+        }
+        let wv_dir = webview_data_dir();
+        if let Some(dir) = wv_dir.as_deref() {
+            settings::sync_doh_local_state(dir, self.doh_enabled);
+        }
+        match webview::create_environment(wv_dir.as_deref(), self.ram_cache, self.no_gpu) {
+            Ok(env) => {
+                self.env = Some(env.clone());
+                Some(env)
+            }
+            Err(e) => {
+                self.env_failed = true;
+                eprintln!("WebView2 environment gagal: {e}");
+                unsafe {
+                    let _ = MessageBoxW(
+                        Some(self.hwnd),
+                        w!("WebView2 Runtime tidak ditemukan. Pasang Microsoft Edge WebView2 Runtime, lalu jalankan Launara lagi."),
+                        w!("Launara"),
+                        MB_OK | MB_ICONERROR,
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    fn theme_is_dark(&self) -> bool {
+        let c = theme::colors(self.theme);
+        let lum = (0.2126 * ((c.bar >> 16) & 0xff) as f32
+            + 0.7152 * ((c.bar >> 8) & 0xff) as f32
+            + 0.0722 * (c.bar & 0xff) as f32)
+            / 255.0;
+        lum < 0.5
+    }
+
+    fn sync_webview_themes(&self) {
+        let c = theme::colors(self.theme);
+        let dark = self.theme_is_dark();
+        for tab in &self.tabs {
+            if let Some(view) = &tab.view {
+                view.apply_theme_bg(c.bar, dark);
+                view.set_force_dark(self.force_dark);
+            }
+        }
+        if let Some(view) = &self.ai_view {
+            view.apply_theme_bg(c.bar, dark);
+        }
+    }
+
+    fn measure_ram(&mut self) -> Option<u64> {
+        let procs = self
+            .env
+            .as_ref()
+            .map(webview::process_infos)
+            .unwrap_or_default();
+        let bd = hemat::measure::measure_breakdown(&procs)?;
+        self.ram_breakdown = Some(bd);
+        Some(bd.total)
+    }
+
     fn ensure_panel_view(&mut self) {
         if self.panel_view.is_some() || self.creating {
             return;
         }
-        let Some(env) = self.env.clone() else {
+        let Some(env) = self.ensure_env() else {
             return;
         };
         self.creating = true;
@@ -3138,7 +3213,7 @@ return window.__lnrFindIdx+"/"+count;
         let Some(url) = self.ai_service.resolve_url(&self.ai_custom_url) else {
             return;
         };
-        let Some(env) = self.env.clone() else {
+        let Some(env) = self.ensure_env() else {
             return;
         };
         self.creating = true;
@@ -4103,7 +4178,7 @@ return window.__lnrFindIdx+"/"+count;
             self.tabs[index].ruang,
             self.tabs[index].url.clone(),
         );
-        if let Some(env) = self.env.clone() {
+        if let Some(env) = self.ensure_env() {
             self.creating = true;
             let prof = webview::profile_name_for_ruang(ruang, self.is_private);
             let result = webview::create_tab_view(
@@ -4117,6 +4192,11 @@ return window.__lnrFindIdx+"/"+count;
             self.creating = false;
             match result {
                 Ok(view) => {
+                    let c = theme::colors(self.theme);
+                    view.apply_theme_bg(c.bar, self.theme_is_dark());
+                    if self.force_dark {
+                        view.set_force_dark(true);
+                    }
                     if self.pending_clear_ruangs.remove(&ruang) {
                         let _ = view.clear_browsing_data_all();
                     }
@@ -4930,10 +5010,28 @@ return window.__lnrFindIdx+"/"+count;
     /// bila Mode Hemat aktif, dan selesaikan laporan hemat tertunda.
     fn on_timer(&mut self) {
         let mut changed = false;
-        if let Some(total) = hemat::measure::total_working_set() {
+        if let Some(total) = self.measure_ram() {
             if self.ram_bytes != Some(total) {
                 self.ram_bytes = Some(total);
                 changed = true;
+            }
+            // Batas RAM otomatis: tidurkan 1 tab bangun terlama saat RAM melewati ambang.
+            if hemat::exceeds_mem_limit(self.hemat_enabled, self.mem_limit_mb, total) {
+                let oldest = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, t)| {
+                        i != self.active
+                            && t.state == TabState::Awake
+                            && !settings::is_whitelisted(&self.awake, &t.url)
+                    })
+                    .min_by_key(|&(_, t)| t.last_active)
+                    .map(|(i, _)| i);
+                if let Some(idx) = oldest {
+                    self.sleep_tab(idx);
+                    changed = true;
+                }
             }
         }
         let now = Instant::now();
@@ -5138,6 +5236,10 @@ return window.__lnrFindIdx+"/"+count;
             hemat: self.hemat_enabled,
             idle_minutes: self.idle_minutes,
             discard_minutes: self.discard_minutes,
+            mem_limit_mb: self.mem_limit_mb,
+            ram_cache: self.ram_cache,
+            no_gpu: self.no_gpu,
+            force_dark: self.force_dark,
             search: self.search,
             startup_restore: self.startup_restore,
             show_bookmarks: self.show_bookmarks,
@@ -5399,6 +5501,7 @@ return window.__lnrFindIdx+"/"+count;
             let _ = DeleteObject(self.edit_brush.into());
             self.edit_brush = brush;
         }
+        self.sync_webview_themes();
         self.refresh_panel_ui();
         self.invalidate();
     }
@@ -5667,6 +5770,12 @@ return window.__lnrFindIdx+"/"+count;
                 }
                 self.set_zen_mode(next);
             }
+            Hit::ForceDarkToggle => {
+                self.force_dark = !self.force_dark;
+                self.sync_webview_themes();
+                self.save_config();
+                self.invalidate();
+            }
             Hit::ZoomChoice(i) => {
                 let pct = settings::ZOOM_CHOICES[i.min(settings::ZOOM_CHOICES.len() - 1)];
                 self.default_zoom = pct;
@@ -5700,6 +5809,35 @@ return window.__lnrFindIdx+"/"+count;
             Hit::DiscardChoice(i) => {
                 self.discard_minutes = settings::DISCARD_CHOICES[i];
                 self.save_config();
+                self.invalidate();
+            }
+            Hit::MemLimitChoice(i) => {
+                self.mem_limit_mb = settings::MEM_LIMIT_CHOICES[i];
+                self.save_config();
+                self.invalidate();
+            }
+            Hit::RamCacheToggle => {
+                self.ram_cache = !self.ram_cache;
+                self.save_config();
+                self.toast(
+                    self.tr(
+                        "Berlaku setelah Launara dibuka ulang",
+                        "Takes effect after restarting Launara",
+                    )
+                    .to_string(),
+                );
+                self.invalidate();
+            }
+            Hit::NoGpuToggle => {
+                self.no_gpu = !self.no_gpu;
+                self.save_config();
+                self.toast(
+                    self.tr(
+                        "Berlaku setelah Launara dibuka ulang",
+                        "Takes effect after restarting Launara",
+                    )
+                    .to_string(),
+                );
                 self.invalidate();
             }
             Hit::AwakeAdd => {
@@ -5816,7 +5954,12 @@ return window.__lnrFindIdx+"/"+count;
                 self.firstrun_open = false;
                 self.save_config();
                 self.layout_children();
-                self.sync_active();
+                if self.visible_tabs().is_empty() {
+                    let home = self.home_url();
+                    self.new_tab(&home, Origin::Manual, 0);
+                } else {
+                    self.sync_active();
+                }
             }
             Hit::Firstrun => {}
             Hit::RuangButton => {
@@ -6289,6 +6432,21 @@ return window.__lnrFindIdx+"/"+count;
                 }
             }
         }
+        if kind == webview::EVENT_NAV_ERROR {
+            let errs = webview::take_nav_errors();
+            let c = theme::colors(self.theme);
+            let en = self.language.is_en();
+            for (from, status) in errs {
+                if let Some(ti) = self.tabs.iter().position(|t| t.id == from) {
+                    let failed_url = self.tabs[ti].url.clone();
+                    if let Some(view) = &self.tabs[ti].view {
+                        let html = webview::render_error_page(status, &failed_url, &c, en);
+                        view.navigate_to_string(&html);
+                    }
+                }
+            }
+            return;
+        }
         if kind == webview::EVENT_NAV_DONE {
             let url_now = self.tabs[index].url.clone();
             let host = favicon_host_key(&url_now);
@@ -6297,6 +6455,9 @@ return window.__lnrFindIdx+"/"+count;
                 if !host.is_empty() && !self.favicons.contains_key(&host) {
                     view.fetch_favicon(self.hwnd, tab_id);
                 }
+                if self.force_dark {
+                    view.set_force_dark(true);
+                }
                 if !whitelisted && url_now.starts_with("http") {
                     if self.block_trackers {
                         view.run_script_fire_and_forget(webview::COSMETIC_AD_HIDE_JS);
@@ -6304,6 +6465,9 @@ return window.__lnrFindIdx+"/"+count;
                     if self.block_autoplay {
                         view.run_script_fire_and_forget(webview::AUTOPLAY_BLOCK_JS);
                     }
+                }
+                if self.hemat_enabled {
+                    view.collect_garbage();
                 }
             }
         }
@@ -7590,6 +7754,31 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 LRESULT(0)
             }
+            WM_LAZY_INIT => {
+                let urls = std::mem::take(&mut app.pending_startup_urls);
+                if !app.firstrun_open || !urls.is_empty() {
+                    let visible = app.visible_tabs();
+                    if visible.is_empty() && urls.is_empty() {
+                        let home = app.home_url();
+                        app.new_tab(&home, Origin::Manual, 0);
+                    } else if !visible.is_empty() {
+                        app.active = visible[0];
+                        let (ruang, id) = (app.tabs[app.active].ruang, app.tabs[app.active].id);
+                        app.last_tab_per_ruang.insert(ruang, id);
+                        app.sync_active();
+                    }
+                    if !urls.is_empty() {
+                        app.settings_open = false;
+                        app.firstrun_open = false;
+                        for url in &urls {
+                            app.new_tab(url, Origin::Tautan, 0);
+                        }
+                    }
+                    app.ram_bytes = app.measure_ram();
+                    app.invalidate();
+                }
+                LRESULT(0)
+            }
             WM_TIMER => {
                 if wparam.0 == TOOLTIP_TIMER_ID {
                     let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
@@ -8054,6 +8243,7 @@ pub fn run() -> Result<(), String> {
             hemat_enabled: cfg.hemat,
             idle_minutes: cfg.idle_minutes,
             ram_bytes: None,
+            ram_breakdown: None,
             savings: None,
             pending_savings: None,
             pressed: Hit::None,
@@ -8063,6 +8253,12 @@ pub fn run() -> Result<(), String> {
             panel_tabs_scroll: 0,
             scroll_drag: None,
             discard_minutes: cfg.discard_minutes,
+            mem_limit_mb: cfg.mem_limit_mb,
+            ram_cache: cfg.ram_cache,
+            no_gpu: cfg.no_gpu,
+            force_dark: cfg.force_dark,
+            env_failed: false,
+            pending_startup_urls: startup_urls,
             search: cfg.search,
             startup_restore: cfg.startup_restore,
             show_bookmarks: cfg.show_bookmarks,
@@ -8124,34 +8320,13 @@ pub fn run() -> Result<(), String> {
         app.client_w = client2.right - client2.left;
         app.client_h = client2.bottom - client2.top;
 
-        // Environment WebView2 di %APPDATA%\Launara\WebView2; gagal di sini
-        // hampir selalu berarti WebView2 Runtime belum terpasang.
-        let wv_dir = webview_data_dir();
-        if let Some(dir) = wv_dir.as_deref() {
-            settings::sync_doh_local_state(dir, cfg.doh_enabled);
-        }
-        match webview::create_environment(wv_dir.as_deref()) {
-            Ok(env) => app.env = Some(env),
-            Err(e) => {
-                eprintln!("WebView2 environment gagal: {e}");
-                let _ = MessageBoxW(
-                    Some(hwnd),
-                    w!("WebView2 Runtime tidak ditemukan. Pasang Microsoft Edge WebView2 Runtime, lalu jalankan Launara lagi."),
-                    w!("Launara"),
-                    MB_OK | MB_ICONERROR,
-                );
-                let _ = DestroyWindow(hwnd);
-                drop(Box::from_raw(app_ptr));
-                return Err(webview::runtime_missing_message().to_string());
-            }
-        }
-
         app.refresh_edit_font();
         app.sync_permission_decisions();
         app.sync_tracker_blocker();
         app.sync_privacy_settings();
         // Pulihkan tab sesi lalu sebagai tab tidur tanpa controller;
-        // hanya tab aktif ruang aktif yang benar-benar dimuat.
+        // WebView2 environment & tab aktif dimuat lazy setelah jendela tampil
+        // agar startup terasa instan tanpa white flash.
         for rec in &data.tabs {
             app.tabs.push(Tab {
                 id: rec.id,
@@ -8175,31 +8350,15 @@ pub fn run() -> Result<(), String> {
                 pinned: rec.pinned,
             });
         }
-        let visible = app.visible_tabs();
-        if visible.is_empty() && startup_urls.is_empty() {
-            let home = app.home_url();
-            app.new_tab(&home, Origin::Manual, 0);
-        } else if !visible.is_empty() {
-            app.active = visible[0];
-            let (ruang, id) = (app.tabs[app.active].ruang, app.tabs[app.active].id);
-            app.last_tab_per_ruang.insert(ruang, id);
-            app.sync_active();
-        }
-        if !startup_urls.is_empty() {
-            app.settings_open = false;
-            app.firstrun_open = false;
-            for url in &startup_urls {
-                app.new_tab(url, Origin::Tautan, 0);
-            }
-        }
-        // Meter RAM langsung terisi, lalu timer memperbaruinya.
-        app.ram_bytes = hemat::measure::total_working_set();
+        // Meter RAM awal (proses utama) langsung terisi, lalu timer memperbaruinya.
+        app.ram_bytes = hemat::measure::own_private_bytes();
         let _ = SetTimer(Some(hwnd), TIMER_ID, 2000, None);
-        // Buka jendela langsung maximized (layar penuh + taskbar).
+        // Buka jendela langsung maximized & gambar frame pertama SEBELUM WebView2 mulai.
         app.is_maximized = true;
         let _ = ShowWindow(hwnd, SW_MAXIMIZE);
         app.layout_children();
         app.invalidate();
+        let _ = PostMessageW(Some(hwnd), WM_LAZY_INIT, WPARAM(0), LPARAM(0));
 
         // Message loop + pintasan keyboard tingkat chrome.
         // Catatan: tombol yang ditekan saat fokus di dalam halaman web

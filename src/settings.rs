@@ -231,6 +231,9 @@ pub const DISCARD_CHOICES: [u32; 3] = [0, 60, 120];
 /// Pilihan persentase zoom halaman bawaan di Pengaturan > Tampilan.
 pub const ZOOM_CHOICES: [u32; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
 
+/// Pilihan batas RAM otomatis (MB) untuk menidurkan tab terlama; 0 = mati.
+pub const MEM_LIMIT_CHOICES: [u32; 6] = [0, 512, 768, 1024, 1536, 2048];
+
 /// Seluruh pengaturan yang tersimpan di config.txt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -244,6 +247,14 @@ pub struct Config {
     /// Menit setelah tab tidur sebelum controller-nya ditutup penuh
     /// (discard); 0 = mati.
     pub discard_minutes: u32,
+    /// Batas RAM otomatis (MB) sebelum tab terlama ditidurkan otomatis; 0 = mati.
+    pub mem_limit_mb: u32,
+    /// Mode cache RAM-only (`--disk-cache-size=1`); berlaku setelah restart.
+    pub ram_cache: bool,
+    /// Nonaktifkan akselerasi GPU Chromium (`--disable-gpu`); berlaku setelah restart.
+    pub no_gpu: bool,
+    /// Paksa mode gelap ke halaman web (`Emulation.setAutoDarkModeOverride`).
+    pub force_dark: bool,
     pub search: SearchEngine,
     /// true = pulihkan Ruang & tab terakhir; false = mulai dari
     /// halaman awal baru di ruang Pribadi (data lama tidak dihapus).
@@ -279,6 +290,10 @@ impl Default for Config {
             hemat: true,
             idle_minutes: 15,
             discard_minutes: 0,
+            mem_limit_mb: 0,
+            ram_cache: false,
+            no_gpu: false,
+            force_dark: false,
             search: SearchEngine::DuckDuckGo,
             startup_restore: true,
             show_bookmarks: true,
@@ -341,6 +356,14 @@ pub fn parse_config(content: &str) -> Config {
                     cfg.discard_minutes = n.min(24 * 60);
                 }
             }
+            "batas_ram_mb" => {
+                if let Ok(n) = value.parse::<u32>() {
+                    cfg.mem_limit_mb = n.min(32768);
+                }
+            }
+            "cache_ram" => cfg.ram_cache = parse_bool(value, cfg.ram_cache),
+            "tanpa_gpu" => cfg.no_gpu = parse_bool(value, cfg.no_gpu),
+            "paksa_gelap" => cfg.force_dark = parse_bool(value, cfg.force_dark),
             "mesin_cari" => cfg.search = SearchEngine::from_code(value),
             "awal_pulihkan" => cfg.startup_restore = parse_bool(value, cfg.startup_restore),
             "tampil_bookmark" => cfg.show_bookmarks = parse_bool(value, cfg.show_bookmarks),
@@ -371,12 +394,16 @@ pub fn render_config(cfg: &Config) -> String {
         format!("idle_menit={}", cfg.idle_minutes)
     };
     format!(
-        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
+        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nbatas_ram_mb={}\ncache_ram={}\ntanpa_gpu={}\npaksa_gelap={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
         cfg.theme,
         cfg.default_zoom,
         b(cfg.hemat),
         idle_line,
         cfg.discard_minutes,
+        cfg.mem_limit_mb,
+        b(cfg.ram_cache),
+        b(cfg.no_gpu),
+        b(cfg.force_dark),
         cfg.search.code(),
         b(cfg.startup_restore),
         b(cfg.show_bookmarks),
@@ -824,6 +851,10 @@ mod tests {
             hemat: false,
             idle_minutes: 30,
             discard_minutes: 120,
+            mem_limit_mb: 1024,
+            ram_cache: true,
+            no_gpu: true,
+            force_dark: true,
             search: SearchEngine::Brave,
             startup_restore: false,
             show_bookmarks: false,

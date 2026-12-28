@@ -97,9 +97,13 @@ pub enum Hit {
     SettingsScrollbar,
     ToggleBookmarks,
     ToggleMeter,
+    ForceDarkToggle,
     SearchEngine(usize),
     StartupRestore(bool),
     DiscardChoice(usize),
+    MemLimitChoice(usize),
+    RamCacheToggle,
+    NoGpuToggle,
     AwakeAdd,
     AwakeDelete(usize),
     ForceHttpsToggle,
@@ -1051,6 +1055,8 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             hits.push((Hit::ToggleMeter, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::ToggleFullScreen, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::ForceDarkToggle, rect(in_l, y, in_r, y + row_h)));
             y += row_h + s(8);
             headers.push((
                 tr(app, "Perbesar Halaman Bawaan (%)", "Default Page Zoom (%)").to_string(),
@@ -1144,7 +1150,29 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
                     (Hit::DiscardChoice(2), 146),
                 ],
             );
-            y += s(8);
+            y += s(6);
+            headers.push((
+                tr(app, "Batas RAM Otomatis (tidurkan tab terlama)", "Automatic RAM Limit (sleep oldest tab)").to_string(),
+                rect(in_l, y, in_r, y + s(24)),
+            ));
+            y += s(28);
+            y = chips(
+                &mut hits,
+                y,
+                &[
+                    (Hit::MemLimitChoice(0), 76),
+                    (Hit::MemLimitChoice(1), 82),
+                    (Hit::MemLimitChoice(2), 82),
+                    (Hit::MemLimitChoice(3), 86),
+                    (Hit::MemLimitChoice(4), 86),
+                    (Hit::MemLimitChoice(5), 86),
+                ],
+            );
+            y += s(6);
+            hits.push((Hit::RamCacheToggle, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::NoGpuToggle, rect(in_l, y, in_r, y + row_h)));
+            y += row_h + s(6);
             cards.push(rect(left, card_top, right, y));
             y += s(16);
 
@@ -3266,6 +3294,19 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 hover,
                 c,
             ),
+            Hit::ForceDarkToggle => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Paksa Mode Gelap di Halaman Web (Force Dark)",
+                    "Force Dark Mode on Web Pages",
+                ),
+                app.force_dark,
+                hover,
+                c,
+            ),
             Hit::ZoomChoice(i) => {
                 let pct = settings::ZOOM_CHOICES[i];
                 chip(
@@ -3349,6 +3390,43 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 };
                 chip(p, app, r, &label, app.discard_minutes == menit, hover, c);
             }
+            Hit::MemLimitChoice(i) => {
+                let mb = settings::MEM_LIMIT_CHOICES[i];
+                let label = if mb == 0 {
+                    tr(app, "Mati", "Off").to_string()
+                } else if mb >= 1024 {
+                    format!("{:.1} GB", mb as f32 / 1024.0)
+                } else {
+                    format!("{mb} MB")
+                };
+                chip(p, app, r, &label, app.mem_limit_mb == mb, hover, c);
+            }
+            Hit::RamCacheToggle => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Cache RAM saja (hemat disk, butuh restart)",
+                    "RAM-only cache (minimal disk cache, restart required)",
+                ),
+                app.ram_cache,
+                hover,
+                c,
+            ),
+            Hit::NoGpuToggle => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Nonaktifkan GPU Chromium (hemat RAM, butuh restart)",
+                    "Disable Chromium GPU (lower RAM, restart required)",
+                ),
+                app.no_gpu,
+                hover,
+                c,
+            ),
             Hit::AwakeDelete(_) => {
                 let domain = app.awake.get(awake_seen).cloned().unwrap_or_default();
                 awake_seen += 1;

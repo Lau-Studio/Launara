@@ -80,6 +80,12 @@ pub fn should_sleep(
         && idle_secs >= idle_threshold_secs(idle_minutes)
 }
 
+/// True bila batas RAM otomatis (`mem_limit_mb`) aktif dan total RAM
+/// melewati ambang tersebut.
+pub fn exceeds_mem_limit(hemat_enabled: bool, mem_limit_mb: u32, total_bytes: u64) -> bool {
+    hemat_enabled && mem_limit_mb > 0 && total_bytes > (mem_limit_mb as u64) * 1024 * 1024
+}
+
 /// Format byte jadi teks RAM ringkas Bahasa Indonesia:
 /// `456 MB`, `1,2 GB`, `0 MB`.
 pub fn format_ram(bytes: u64) -> String {
@@ -121,8 +127,19 @@ pub mod measure {
     };
     use windows::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION,
-        PROCESS_VM_READ,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
     };
+
+    /// Rincian pemakaian RAM per kategori proses (Launara + WebView2).
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct RamBreakdown {
+        pub total: u64,
+        pub main: u64,
+        pub pages: u64,
+        pub gpu: u64,
+        pub utility: u64,
+        pub proc_count: usize,
+    }
 
     /// Baca `PrivateWorkingSetSize` (cocok dengan kolom "Memory" di Windows Task Manager).
     /// Jatuh ke `PrivateUsage` bila OS lebih lama tidak mendukung `PROCESS_MEMORY_COUNTERS_EX2`.
@@ -158,13 +175,61 @@ pub mod measure {
         }
     }
 
-    /// Private Working Set satu proses menurut PID — cocok dengan angka
-    /// kolom "Memory" di Task Manager dan tidak menghitung dobel DLL bersama.
+    /// Private Working Set satu proses menurut PID — memakai
+    /// `PROCESS_QUERY_LIMITED_INFORMATION` agar proses sandbox WebView2
+    /// tetap terbaca akurat tanpa ACCESS_DENIED.
     unsafe fn private_bytes(pid: u32) -> Option<u64> {
-        let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid).ok()?;
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .or_else(|_| OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid))
+            .ok()?;
         let val = query_private_ws(handle);
         let _ = CloseHandle(handle);
         val
+    }
+
+    /// Ukur rincian RAM memakai daftar `(pid, process_kind)` dari
+    /// `ICoreWebView2Environment8::GetProcessInfos()`, jatuh ke
+    /// `total_working_set()` bila daftar kosong.
+    pub fn measure_breakdown(wv_procs: &[(u32, i32)]) -> Option<RamBreakdown> {
+        let own = own_private_bytes()?;
+        if wv_procs.is_empty() {
+            let total = total_working_set().unwrap_or(own);
+            return Some(RamBreakdown {
+                total,
+                main: own,
+                pages: total.saturating_sub(own),
+                gpu: 0,
+                utility: 0,
+                proc_count: 1,
+            });
+        }
+        let own_pid = unsafe { GetCurrentProcessId() };
+        let mut out = RamBreakdown {
+            total: own,
+            main: own,
+            pages: 0,
+            gpu: 0,
+            utility: 0,
+            proc_count: 1,
+        };
+        let mut seen: Vec<u32> = vec![own_pid];
+        for &(pid, kind) in wv_procs {
+            if pid == 0 || seen.contains(&pid) {
+                continue;
+            }
+            seen.push(pid);
+            if let Some(ws) = unsafe { private_bytes(pid) } {
+                out.total += ws;
+                out.proc_count += 1;
+                // COREWEBVIEW2_PROCESS_KIND: 1 = Renderer, 4 = GPU, sisanya Browser/Utility/Sandbox/Plugin.
+                match kind {
+                    1 => out.pages += ws,
+                    4 => out.gpu += ws,
+                    _ => out.utility += ws,
+                }
+            }
+        }
+        Some(out)
     }
 
     /// Private Working Set proses shell Launara sendiri (tanpa WebView2).
@@ -323,5 +388,14 @@ mod tests {
             savings_text(500 * mb, 800 * mb),
             "Tab tidur; RAM belum turun terukur"
         );
+    }
+
+    #[test]
+    fn batas_ram_otomatis() {
+        let mb = 1024 * 1024;
+        assert!(!exceeds_mem_limit(true, 0, 2048 * mb));
+        assert!(!exceeds_mem_limit(false, 512, 2048 * mb));
+        assert!(!exceeds_mem_limit(true, 1024, 1024 * mb));
+        assert!(exceeds_mem_limit(true, 1024, 1025 * mb));
     }
 }

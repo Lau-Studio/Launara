@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_ALPHA_MODE_UNKNOWN, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
@@ -33,19 +33,36 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_F,
     D2D_SIZE_U,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN,
+    DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1GeometrySink, ID2D1HwndRenderTarget,
-    ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory,
+    ID2D1Factory1, ID2D1GeometrySink, ID2D1HwndRenderTarget, ID2D1PathGeometry, ID2D1RenderTarget,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
+    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
@@ -171,6 +188,140 @@ struct Target {
     h: u32,
 }
 
+/// Target DirectComposition + DXGI swap-chain alpha premultiplied untuk
+/// overlay peek FullScreen agar DWM Acrylic blur 40% tembus di balik background
+/// sementara teks & ikon Direct2D tetap 100% tajam.
+struct PeekDCompTarget {
+    _d3d: ID3D11Device,
+    dcomp: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
+    swap_chain: IDXGISwapChain1,
+    _d2d_device: ID2D1Device,
+    dc: ID2D1DeviceContext,
+    w: u32,
+    h: u32,
+}
+
+impl PeekDCompTarget {
+    fn bind_backbuffer(swap_chain: &IDXGISwapChain1, dc: &ID2D1DeviceContext) -> bool {
+        unsafe {
+            let Ok(surface) = swap_chain.GetBuffer::<IDXGISurface>(0) else {
+                return false;
+            };
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let Ok(bmp): windows::core::Result<ID2D1Bitmap1> =
+                dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))
+            else {
+                return false;
+            };
+            dc.SetTarget(&bmp);
+            true
+        }
+    }
+
+    fn create(factory: &ID2D1Factory, hwnd: HWND, w: u32, h: u32) -> Option<Self> {
+        unsafe {
+            let factory1: ID2D1Factory1 = factory.cast().ok()?;
+            let mut d3d_opt: Option<ID3D11Device> = None;
+            for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+                let res = D3D11CreateDevice(
+                    None,
+                    driver,
+                    Default::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d_opt),
+                    None,
+                    None,
+                );
+                if res.is_ok() && d3d_opt.is_some() {
+                    break;
+                }
+            }
+            let d3d = d3d_opt?;
+            let dxgi_device: IDXGIDevice = d3d.cast().ok()?;
+            let d2d_device = factory1.CreateDevice(&dxgi_device).ok()?;
+            let dc = d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)
+                .ok()?;
+            let adapter = dxgi_device.GetAdapter().ok()?;
+            let dxgi_factory: IDXGIFactory2 = adapter.GetParent().ok()?;
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: w,
+                Height: h,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Stereo: false.into(),
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                Flags: 0,
+            };
+            let swap_chain = dxgi_factory
+                .CreateSwapChainForComposition(&dxgi_device, &desc, None)
+                .ok()?;
+            if !Self::bind_backbuffer(&swap_chain, &dc) {
+                return None;
+            }
+            let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi_device).ok()?;
+            let target = dcomp.CreateTargetForHwnd(hwnd, true).ok()?;
+            let visual = dcomp.CreateVisual().ok()?;
+            visual.SetContent(&swap_chain).ok()?;
+            target.SetRoot(&visual).ok()?;
+            dcomp.Commit().ok()?;
+            Some(PeekDCompTarget {
+                _d3d: d3d,
+                dcomp,
+                _target: target,
+                _visual: visual,
+                swap_chain,
+                _d2d_device: d2d_device,
+                dc,
+                w,
+                h,
+            })
+        }
+    }
+
+    fn resize(&mut self, w: u32, h: u32) -> bool {
+        if self.w == w && self.h == h {
+            return true;
+        }
+        unsafe {
+            self.dc.SetTarget(None);
+            if self
+                .swap_chain
+                .ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))
+                .is_err()
+            {
+                return false;
+            }
+            if !Self::bind_backbuffer(&self.swap_chain, &self.dc) {
+                return false;
+            }
+        }
+        self.w = w;
+        self.h = h;
+        true
+    }
+}
+
 pub struct Renderer {
     factory: ID2D1Factory,
     dwrite: IDWriteFactory,
@@ -196,6 +347,7 @@ pub struct Renderer {
     main: Option<Target>,
     popup: Option<Target>,
     peek: Option<Target>,
+    peek_dcomp: Option<PeekDCompTarget>,
     /// True bila target terakhir dibuat dengan jalur software.
     pub software: bool,
 }
@@ -238,6 +390,7 @@ impl Renderer {
                 main: None,
                 popup: None,
                 peek: None,
+                peek_dcomp: None,
                 software: false,
             })
         }
@@ -276,6 +429,38 @@ impl Renderer {
     ) -> Option<Painter<'_>> {
         let w = w.max(1) as u32;
         let h = h.max(1) as u32;
+        // Slot 2 (peek overlay FullScreen): pakai DirectComposition + DXGI swap-chain
+        // premultiplied alpha supaya DWM Acrylic blur 40% benar-benar tembus di balik sidebar.
+        if slot_id == 2 {
+            if self.peek_dcomp.is_none() && self.peek.is_none() {
+                if let Some(dc_target) = PeekDCompTarget::create(&self.factory, hwnd, w, h) {
+                    self.brushes.retain(|(p, _, _), _| *p != 2);
+                    self.favicons.retain(|(p, _), _| *p != 2);
+                    self.peek_dcomp = Some(dc_target);
+                }
+            }
+            if let Some(dcomp) = self.peek_dcomp.as_mut() {
+                if !dcomp.resize(w, h) {
+                    self.peek_dcomp = None;
+                    self.brushes.retain(|(p, _, _), _| *p != 2);
+                    self.favicons.retain(|(p, _), _| *p != 2);
+                    return None;
+                }
+                let rt: ID2D1RenderTarget = dcomp.dc.clone().into();
+                unsafe {
+                    rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    // Grayscale AA menghindari halo warna ClearType pada latar alpha=0.
+                    rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                    rt.BeginDraw();
+                }
+                return Some(Painter {
+                    r: self,
+                    rt,
+                    popup: 2,
+                    scale,
+                });
+            }
+        }
         let need = match slot_id {
             1 => self.popup.is_none(),
             2 => self.peek.is_none(),
@@ -313,7 +498,7 @@ impl Renderer {
             target.w = w;
             target.h = h;
         }
-        let rt = target.rt.clone();
+        let rt: ID2D1RenderTarget = target.rt.clone().into();
         unsafe {
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
@@ -332,6 +517,28 @@ impl Renderer {
     }
 
     pub fn end_slot(&mut self, slot_id: u8) -> bool {
+        if slot_id == 2 {
+            if let Some(dcomp) = self.peek_dcomp.as_ref() {
+                let result = unsafe { dcomp.dc.EndDraw(None, None) };
+                match result {
+                    Ok(()) => {
+                        unsafe {
+                            let _ = dcomp.swap_chain.Present(1, DXGI_PRESENT(0));
+                            let _ = dcomp.dcomp.Commit();
+                        }
+                        return false;
+                    }
+                    Err(e) => {
+                        if e.code().0 == D2DERR_RECREATE_TARGET {
+                            self.peek_dcomp = None;
+                            self.brushes.retain(|(p, _, _), _| *p != 2);
+                            self.favicons.retain(|(p, _), _| *p != 2);
+                        }
+                        return true;
+                    }
+                }
+            }
+        }
         let slot = match slot_id {
             1 => &mut self.popup,
             2 => &mut self.peek,
@@ -399,7 +606,7 @@ impl Renderer {
 
     fn brush(
         &mut self,
-        rt: &ID2D1HwndRenderTarget,
+        rt: &ID2D1RenderTarget,
         popup: u8,
         c: u32,
         alpha: f32,
@@ -507,7 +714,7 @@ fn pick_family(dwrite: &IDWriteFactory) -> String {
 /// stroke, dan ukuran font dalam piksel logis (diskalakan DPI).
 pub struct Painter<'a> {
     r: &'a mut Renderer,
-    rt: ID2D1HwndRenderTarget,
+    rt: ID2D1RenderTarget,
     popup: u8,
     scale: f32,
 }

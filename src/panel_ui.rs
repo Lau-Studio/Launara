@@ -834,17 +834,41 @@ fn render_hemat(app: &App, en: bool) -> String {
             title = esc(&t.title),
         ));
     }
-    let own_str = hemat::measure::own_private_bytes()
-        .map(hemat::format_ram)
-        .unwrap_or_else(|| "…".into());
-    rows.push_str(&format!(
-        r#"<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--border);color:var(--dim)">
+    if let Some(bd) = app.ram_breakdown {
+        let total_f = bd.total.max(1) as f64;
+        let parts = [
+            (if en { "Main (Launara UI)" } else { "Induk (UI Launara)" }, bd.main),
+            (if en { "Pages (Renderers)" } else { "Halaman (Renderer)" }, bd.pages),
+            ("GPU", bd.gpu),
+            (if en { "Utility & Network" } else { "Utilitas & Jaringan" }, bd.utility),
+        ];
+        for (lbl, bytes) in parts {
+            if bytes == 0 {
+                continue;
+            }
+            let pct = ((bytes as f64 / total_f) * 100.0).round().clamp(3.0, 100.0) as u32;
+            let val_s = hemat::format_ram(bytes);
+            rows.push_str(&format!(
+                r#"<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border);color:var(--dim)">
+  <span style="flex:1;font-size:12px">{lbl}</span>
+  <span style="width:62px;height:4px;border-radius:99px;background:var(--bar);overflow:hidden;flex:none"><i style="display:block;width:{pct}%;height:100%;background:linear-gradient(90deg,var(--grad-a),var(--grad-b))"></i></span>
+  <span style="width:58px;text-align:right;font-size:11.5px;flex:none">{val_s}</span>
+</div>"#
+            ));
+        }
+    } else {
+        let own_str = hemat::measure::own_private_bytes()
+            .map(hemat::format_ram)
+            .unwrap_or_else(|| "…".into());
+        rows.push_str(&format!(
+            r#"<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--border);color:var(--dim)">
   <span style="flex:1;font-size:12px">{}</span>
   <span style="width:62px;height:4px;border-radius:99px;background:var(--bar);overflow:hidden;flex:none"><i style="display:block;width:14%;height:100%;background:linear-gradient(90deg,var(--grad-a),var(--grad-b))"></i></span>
   <span style="width:52px;text-align:right;font-size:11.5px;flex:none">{own_str}</span>
 </div>"#,
-        if en { "Launara (toolbar & panel)" } else { "Launara (toolbar dan panel)" },
-    ));
+            if en { "Launara (toolbar & panel)" } else { "Launara (toolbar dan panel)" },
+        ));
+    }
 
     let sleep_label = if can_sleep > 0 {
         if en {

@@ -13,29 +13,32 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2Environment, CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2,
-    ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
-    ICoreWebView2Environment, ICoreWebView2Environment10,
+    ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Deferral,
+    ICoreWebView2DownloadOperation, ICoreWebView2Environment, ICoreWebView2Environment10,
+    ICoreWebView2Environment8, ICoreWebView2EnvironmentOptions,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
-    ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Settings4, ICoreWebView2_13,
-    ICoreWebView2_15, ICoreWebView2_16, ICoreWebView2_19, ICoreWebView2_2, ICoreWebView2_3,
-    ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_DOWNLOAD_STATE,
-    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
-    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER,
+    ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Settings2, ICoreWebView2Settings4,
+    ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_16, ICoreWebView2_19, ICoreWebView2_2,
+    ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_COLOR,
+    COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+    COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, COREWEBVIEW2_PROCESS_KIND,
     COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
-    ClearBrowsingDataCompletedHandler, CoTaskMemPWSTR,
-    ContainsFullScreenElementChangedEventHandler, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, DocumentTitleChangedEventHandler,
-    DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
-    GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, CoTaskMemPWSTR,
+    ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions,
+    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
+    FaviconChangedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
@@ -124,6 +127,171 @@ pub const EVENT_WINDOW_CLOSE: isize = 15;
 pub const EVENT_ZOOM_CHANGED: isize = 16;
 /// Riwayat Back/Forward berubah (termasuk SPA `pushState`).
 pub const EVENT_HISTORY_CHANGED: isize = 17;
+/// Navigasi gagal (jaringan/DNS/SSL) — tampilkan halaman error kustom Launara.
+pub const EVENT_NAV_ERROR: isize = 18;
+
+static NAV_ERRORS: std::sync::Mutex<Vec<(usize, i32)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn take_nav_errors() -> Vec<(usize, i32)> {
+    match NAV_ERRORS.lock() {
+        Ok(mut q) => std::mem::take(&mut *q),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Susun flag startup Chromium WebView2 untuk menghemat RAM, memangkas
+/// proses latar belakang, membatasi buffer video/audio MSE, dan mengaktifkan
+/// Fluent Overlay Scrollbar. `ram_cache` dan `no_gpu` bersifat opt-in.
+pub fn build_chromium_args(ram_cache: bool, no_gpu: bool) -> String {
+    let mut args = String::from(
+        "--process-per-site \
+         --disable-background-networking \
+         --disable-component-update \
+         --disable-sync \
+         --mse-video-buffer-size-limit-mb=60 \
+         --mse-audio-buffer-size-limit-mb=6 \
+         --enable-features=BackForwardCache:max_size/1/time_to_live_in_seconds/60,msWebOOUI,FluentOverlayScrollbar",
+    );
+    if ram_cache {
+        args.push_str(" --disk-cache-size=1");
+    } else {
+        args.push_str(" --disk-cache-size=104857600");
+    }
+    if no_gpu {
+        args.push_str(" --disable-gpu");
+    }
+    args
+}
+
+/// Hapus token `Edg/<versi>` dari User-Agent bawaan WebView2 agar situs
+/// melihat UA Chromium bersih tanpa identitas Edge.
+pub fn clean_user_agent(ua: &str) -> String {
+    ua.split_whitespace()
+        .filter(|tok| !tok.starts_with("Edg/"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Baca daftar `(pid, process_kind)` proses anak WebView2 melalui
+/// `ICoreWebView2Environment8::GetProcessInfos()`.
+pub fn process_infos(env: &ICoreWebView2Environment) -> Vec<(u32, i32)> {
+    use windows::core::Interface;
+    let Ok(env8) = env.cast::<ICoreWebView2Environment8>() else {
+        return Vec::new();
+    };
+    let Ok(col) = (unsafe { env8.GetProcessInfos() }) else {
+        return Vec::new();
+    };
+    let mut count = 0u32;
+    if unsafe { col.Count(&mut count) }.is_err() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        if let Ok(info) = unsafe { col.GetValueAtIndex(i) } {
+            let mut pid = 0i32;
+            let mut kind = COREWEBVIEW2_PROCESS_KIND(0);
+            if unsafe { info.ProcessId(&mut pid) }.is_ok() && pid > 0 {
+                let _ = unsafe { info.Kind(&mut kind) };
+                out.push((pid as u32, kind.0));
+            }
+        }
+    }
+    out
+}
+
+/// Halaman error ramah sinkron tema Launara & bahasa EN/ID saat navigasi gagal.
+pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: bool) -> String {
+    let hex = |v: u32| format!("#{:06x}", v & 0xffffff);
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let (title, detail) = match status {
+        1 | 2 | 3 | 4 | 5 => (
+            if en { "Connection is not private" } else { "Koneksi tidak aman (SSL)" },
+            if en {
+                "The site's security certificate could not be verified."
+            } else {
+                "Sertifikat keamanan situs ini tidak dapat diverifikasi."
+            },
+        ),
+        6 => (
+            if en { "Could not connect to server" } else { "Gagal terhubung ke server" },
+            if en {
+                "The server refused or reset the connection."
+            } else {
+                "Server menolak atau memutus sambungan."
+            },
+        ),
+        7 => (
+            if en { "Connection timed out" } else { "Waktu koneksi habis" },
+            if en {
+                "The site took too long to respond."
+            } else {
+                "Situs terlalu lama merespons."
+            },
+        ),
+        11 => (
+            if en { "Site cannot be reached" } else { "Situs tidak ditemukan" },
+            if en {
+                "Check the address spelling or your internet connection."
+            } else {
+                "Periksa ejaan alamat atau koneksi internet Anda."
+            },
+        ),
+        14 => (
+            if en { "No internet connection" } else { "Tidak ada koneksi internet" },
+            if en {
+                "You appear to be offline. Reconnect and try again."
+            } else {
+                "Perangkat sedang offline. Sambungkan ulang lalu coba lagi."
+            },
+        ),
+        _ => (
+            if en { "Page failed to load" } else { "Halaman gagal dimuat" },
+            if en {
+                "An error occurred while loading this page."
+            } else {
+                "Terjadi kesalahan saat memuat halaman ini."
+            },
+        ),
+    };
+    let retry_lbl = if en { "Try again" } else { "Coba lagi" };
+    let back_lbl = if en { "Go back" } else { "Kembali" };
+    let safe_url = esc(url);
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>{title}</title><style>
+*{{box-sizing:border-box}}
+body{{margin:0;min-height:100vh;display:grid;place-items:center;background:{bg};color:{text};font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;padding:24px}}
+.card{{max-width:460px;width:100%;background:{bar};border:1px solid {hover};border-radius:14px;padding:28px}}
+h1{{margin:0 0 8px;font-size:20px;font-weight:700}}
+p{{margin:0 0 14px;color:{dim};font-size:13.5px;line-height:1.55}}
+.url{{font-family:Consolas,monospace;font-size:12px;color:{dim};background:{field};padding:8px 10px;border-radius:8px;word-break:break-all;margin-bottom:18px}}
+.row{{display:flex;gap:10px}}
+button{{border:0;border-radius:8px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer}}
+.pri{{background:{accent};color:#fff}}
+.sec{{background:{field};color:{text};border:1px solid {hover}}}
+</style></head><body><div class="card">
+<h1>{title}</h1>
+<p>{detail}</p>
+<div class="url">{safe_url} (ERR_{status})</div>
+<div class="row">
+  <button class="pri" onclick="location.reload()">{retry_lbl}</button>
+  <button class="sec" onclick="history.back()">{back_lbl}</button>
+</div>
+</div></body></html>"#,
+        bg = hex(c.bar),
+        bar = hex(c.field),
+        field = hex(c.bar),
+        hover = hex(c.hover),
+        text = hex(c.text),
+        dim = hex(c.dim),
+        accent = hex(c.accent),
+    )
+}
 
 /// Antrean favicon PNG: (id tab, byte PNG).
 static FAVICONS: std::sync::Mutex<Vec<(usize, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
@@ -667,31 +835,42 @@ pub struct TabView {
     token_nav_starting: i64,
 }
 
-/// Buat environment WebView2 bersama untuk semua tab.
-/// Bila `user_data_folder` diberikan (mis. `%APPDATA%\Launara\WebView2`),
-/// profil WebView2 disimpan di sana alih-alih di samping `launara.exe`.
-/// Gagal bila WebView2 Runtime tidak terpasang di mesin pengguna.
+/// Buat environment WebView2 bersama untuk semua tab dengan flag
+/// tuning Chromium hemat RAM.
 pub fn create_environment(
     user_data_folder: Option<&std::path::Path>,
+    ram_cache: bool,
+    no_gpu: bool,
 ) -> Result<ICoreWebView2Environment, String> {
     let udf = user_data_folder.and_then(|dir| {
         let _ = std::fs::create_dir_all(dir);
         dir.to_str().map(|s| s.to_string())
     });
+    let extra_args = build_chromium_args(ram_cache, no_gpu);
     let (tx, rx) = std::sync::mpsc::channel();
     CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
         Box::new(move |handler| unsafe {
+            let options = CoreWebView2EnvironmentOptions::default();
+            options.set_additional_browser_arguments(extra_args);
+            let opts: ICoreWebView2EnvironmentOptions = options.into();
             if let Some(dir) = udf.as_deref() {
                 let wide = CoTaskMemPWSTR::from(dir);
                 CreateCoreWebView2EnvironmentWithOptions(
                     PCWSTR::null(),
                     *wide.as_ref().as_pcwstr(),
-                    None,
+                    &opts,
                     &handler,
                 )
                 .map_err(webview2_com::Error::WindowsError)
             } else {
-                CreateCoreWebView2Environment(&handler).map_err(webview2_com::Error::WindowsError)
+                CreateCoreWebView2EnvironmentWithOptions(
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    &opts,
+                    &handler,
+                )
+                .or_else(|_| CreateCoreWebView2Environment(&handler))
+                .map_err(webview2_com::Error::WindowsError)
             }
         }),
         Box::new(move |error_code, environment| {
@@ -799,7 +978,21 @@ pub fn create_tab_view(
         let p = post;
         webview
             .add_NavigationCompleted(
-                &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        let mut ok = windows::core::BOOL(1);
+                        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
+                        let _ = args.IsSuccess(&mut ok);
+                        let _ = args.WebErrorStatus(&mut status);
+                        // Abaikan pembatalan navigasi (9 = CONNECTION_ABORTED, 13 = OPERATION_CANCELED).
+                        if !ok.as_bool() && !matches!(status.0, 0 | 9 | 13) {
+                            if let Ok(mut q) = NAV_ERRORS.lock() {
+                                q.push((tab_id, status.0));
+                            }
+                            p(EVENT_NAV_ERROR);
+                            return Ok(());
+                        }
+                    }
                     p(EVENT_NAV_DONE);
                     Ok(())
                 })),
@@ -1265,11 +1458,96 @@ pub fn create_tab_view(
         BLOCKER_ENABLED.load(std::sync::atomic::Ordering::Relaxed),
         PRIVACY_PASSWORD_AUTOSAVE.load(std::sync::atomic::Ordering::Relaxed),
     );
+    view.configure_defaults();
     view.navigate(url);
     Ok(view)
 }
 
 impl TabView {
+    /// Nonaktifkan halaman error bawaan Edge dan hapus token `Edg/` dari User-Agent.
+    fn configure_defaults(&self) {
+        use windows::core::Interface;
+        unsafe {
+            if let Ok(settings) = self.webview.Settings() {
+                let _ = settings.SetIsBuiltInErrorPageEnabled(false);
+                if let Ok(s2) = settings.cast::<ICoreWebView2Settings2>() {
+                    let mut pwstr = PWSTR::null();
+                    if s2.UserAgent(&mut pwstr).is_ok() {
+                        let ua = CoTaskMemPWSTR::from(pwstr).to_string();
+                        let clean = clean_user_agent(&ua);
+                        if clean != ua && !clean.is_empty() {
+                            let wide = CoTaskMemPWSTR::from(clean.as_str());
+                            let _ = s2.SetUserAgent(*wide.as_ref().as_pcwstr());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sinkronkan warna latar bawaan WebView2 (anti white flash) serta
+    /// `prefers-color-scheme` halaman web & tema DevTools dengan tema aktif.
+    pub fn apply_theme_bg(&self, bg_rgb: u32, dark: bool) {
+        use windows::core::Interface;
+        unsafe {
+            if let Ok(c2) = self.controller.cast::<ICoreWebView2Controller2>() {
+                let color = COREWEBVIEW2_COLOR {
+                    A: 255,
+                    R: ((bg_rgb >> 16) & 0xff) as u8,
+                    G: ((bg_rgb >> 8) & 0xff) as u8,
+                    B: (bg_rgb & 0xff) as u8,
+                };
+                let _ = c2.SetDefaultBackgroundColor(color);
+            }
+            if let Ok(wv13) = self.webview.cast::<ICoreWebView2_13>() {
+                if let Ok(profile) = wv13.Profile() {
+                    let scheme = if dark {
+                        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK
+                    } else {
+                        COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT
+                    };
+                    let _ = profile.SetPreferredColorScheme(scheme);
+                }
+            }
+        }
+    }
+
+    /// Aktifkan/matikan Force Dark Mode lewat CDP `Emulation.setAutoDarkModeOverride`.
+    pub fn set_force_dark(&self, enabled: bool) {
+        let param = if enabled {
+            w!("{\"enabled\":true}")
+        } else {
+            w!("{\"enabled\":false}")
+        };
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = self.webview.CallDevToolsProtocolMethod(
+                w!("Emulation.setAutoDarkModeOverride"),
+                param,
+                &handler,
+            );
+        }
+    }
+
+    /// Minta V8/Blink melepas memori sampah setelah halaman selesai dimuat.
+    pub fn collect_garbage(&self) {
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = self.webview.CallDevToolsProtocolMethod(
+                w!("HeapProfiler.collectGarbage"),
+                w!("{}"),
+                &handler,
+            );
+        }
+    }
+
+    /// Tampilkan HTML langsung (dipakai halaman error kustom sinkron tema).
+    pub fn navigate_to_string(&self, html: &str) {
+        let wide = CoTaskMemPWSTR::from(html);
+        unsafe {
+            let _ = self.webview.NavigateToString(*wide.as_ref().as_pcwstr());
+        }
+    }
     pub fn navigate(&self, url: &str) {
         let wide = CoTaskMemPWSTR::from(url);
         unsafe {
@@ -1783,5 +2061,22 @@ mod tests {
             false
         ));
         assert!(!is_oauth_or_popup("https://rust-lang.org/learn", false, false));
+    }
+
+    #[test]
+    fn chromium_args_dan_clean_ua() {
+        let def = super::build_chromium_args(false, false);
+        assert!(def.contains("--process-per-site"));
+        assert!(def.contains("--disk-cache-size=104857600"));
+        assert!(!def.contains("--disable-gpu"));
+
+        let opt = super::build_chromium_args(true, true);
+        assert!(opt.contains("--disk-cache-size=1"));
+        assert!(opt.contains("--disable-gpu"));
+
+        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.51";
+        let cleaned = super::clean_user_agent(ua);
+        assert!(!cleaned.contains("Edg/"));
+        assert!(cleaned.contains("Chrome/131.0.0.0"));
     }
 }
