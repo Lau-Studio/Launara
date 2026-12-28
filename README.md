@@ -8,10 +8,6 @@
 
 ![Launara Desktop Browser](assets/demo/launara-intro-preview.webp)
 
-<p align="center">
-  <a href="assets/demo/launara-intro-16x9.mp4"><strong>▶ Watch Full 1080p Launch Video (with Audio)</strong></a>
-</p>
-
 ---
 
 ## Why Launara?
