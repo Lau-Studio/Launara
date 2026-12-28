@@ -6,6 +6,8 @@
 
 `v2.0.0` · Windows Native · Rust · Zero Telemetry · MIT License
 
+![Launara Desktop Browser](assets/screenshots/launara-preview.png)
+
 ---
 
 ## Why Launara?
