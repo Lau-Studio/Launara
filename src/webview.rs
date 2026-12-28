@@ -1016,6 +1016,92 @@ pub fn attach_popup_window(
     })
 }
 
+/// Pasang WebView2 baru ke jendela popup kecil untuk halaman popup ekstensi
+/// (`chrome-extension://<wv_id>/<popup>`), berbagi profil Ruang yang sama.
+pub fn attach_url_popup_window(
+    env: &ICoreWebView2Environment,
+    popup_hwnd: HWND,
+    url: &str,
+    profile_name: Option<&str>,
+    is_private: bool,
+) -> Result<PopupView, String> {
+    let env = env.clone();
+    let profile_owned = profile_name.map(|s| s.to_string());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let create_res = CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            use windows::core::Interface;
+            if let Ok(env10) = env.cast::<ICoreWebView2Environment10>() {
+                if let Ok(opts) = env10.CreateCoreWebView2ControllerOptions() {
+                    if let Some(ref pname) = profile_owned {
+                        let wide = CoTaskMemPWSTR::from(pname.as_str());
+                        let _ = opts.SetProfileName(*wide.as_ref().as_pcwstr());
+                    }
+                    let _ = opts.SetIsInPrivateModeEnabled(is_private);
+                    return env10
+                        .CreateCoreWebView2ControllerWithOptions(popup_hwnd, &opts, &handler)
+                        .map_err(webview2_com::Error::WindowsError);
+                }
+            }
+            env.CreateCoreWebView2Controller(popup_hwnd, &handler)
+                .map_err(webview2_com::Error::WindowsError)
+        }),
+        Box::new(move |error_code, controller| {
+            error_code?;
+            let controller = controller.ok_or_else(|| WinError::from(E_POINTER))?;
+            tx.send(controller).expect("kirim ext popup controller");
+            Ok(())
+        }),
+    );
+    let controller = create_res
+        .and_then(|_| rx.recv().map_err(|_| webview2_com::Error::TaskCanceled))
+        .map_err(|e| format!("{e:?}"))?;
+    let webview = unsafe { controller.CoreWebView2() }.map_err(|e| format!("{e:?}"))?;
+    let mut token_close = 0i64;
+    let mut token_title = 0i64;
+    unsafe {
+        let _ = webview.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                let _ = PostMessageW(
+                    Some(popup_hwnd),
+                    windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+                Ok(())
+            })),
+            &mut token_close,
+        );
+        let _ = webview.add_DocumentTitleChanged(
+            &DocumentTitleChangedEventHandler::create(Box::new(move |sender, _| {
+                if let Some(wv) = sender {
+                    let mut pwstr = PWSTR::null();
+                    if wv.DocumentTitle(&mut pwstr).is_ok() {
+                        let title = CoTaskMemPWSTR::from(pwstr).to_string();
+                        if !title.is_empty() {
+                            let wide: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+                            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(
+                                popup_hwnd,
+                                PCWSTR(wide.as_ptr()),
+                            );
+                        }
+                    }
+                }
+                Ok(())
+            })),
+            &mut token_title,
+        );
+        let wide_url = CoTaskMemPWSTR::from(url);
+        let _ = webview.Navigate(*wide_url.as_ref().as_pcwstr());
+    }
+    Ok(PopupView {
+        controller,
+        webview,
+        token_close,
+        token_title,
+    })
+}
+
 impl PopupView {
     pub fn set_bounds(&self, bounds: RECT) {
         unsafe {

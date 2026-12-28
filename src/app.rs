@@ -610,6 +610,7 @@ pub struct App {
     pub ext_busy: bool,
     pub ext_status: Option<String>,
     ext_synced_profiles: std::collections::HashSet<String>,
+    ext_popup_hwnd: Option<HWND>,
     pub search: SearchEngine,
     pub startup_restore: bool,
     pub show_bookmarks: bool,
@@ -1896,9 +1897,10 @@ return window.__lnrFindIdx+"/"+count;
         self.refresh_panel_ui();
     }
 
-    /// Buka halaman popup atau opsi ekstensi (`chrome-extension://<wv_id>/...`).
+    /// Buka halaman popup (jendela kecil mengambang ~380x540 di dekat ikon Ekstensi)
+    /// atau halaman opsi (tab penuh) milik ekstensi (`chrome-extension://<wv_id>/...`).
     fn open_extension_page(&mut self, id: &str, options: bool) {
-        let Some(ext) = self.extensions.iter().find(|e| e.id == id) else {
+        let Some(ext) = self.extensions.iter().find(|e| e.id == id).cloned() else {
             return;
         };
         let url = if options {
@@ -1906,9 +1908,7 @@ return window.__lnrFindIdx+"/"+count;
         } else {
             ext.popup_url()
         };
-        if let Some(u) = url {
-            self.new_tab(&u, Origin::Manual, 0);
-        } else {
+        let Some(u) = url else {
             self.toast(
                 self.tr(
                     "Halaman ekstensi belum siap (buka tab web dulu)",
@@ -1916,6 +1916,96 @@ return window.__lnrFindIdx+"/"+count;
                 )
                 .to_string(),
             );
+            return;
+        };
+        if options {
+            self.new_tab(&u, Origin::Manual, 0);
+            return;
+        }
+        // Tutup popup ekstensi sebelumnya bila masih terbuka agar tidak menumpuk.
+        if let Some(old) = self.ext_popup_hwnd.take() {
+            unsafe {
+                let _ = DestroyWindow(old);
+            }
+        }
+        let Some(env) = self.ensure_env() else {
+            self.new_tab(&u, Origin::Manual, 0);
+            return;
+        };
+        let pw = self.scale(380);
+        let ph = self.scale(540);
+        let lay = ui::layout(self);
+        let mut pt = if lay.ext_button.right > lay.ext_button.left {
+            POINT {
+                x: (lay.ext_button.right - pw).max(lay.ext_button.left),
+                y: lay.ext_button.bottom + self.scale(6),
+            }
+        } else {
+            POINT {
+                x: self.client_w - pw - self.scale(16),
+                y: self.scale(44),
+            }
+        };
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let px = pt.x.clamp(wr.left + 8, (wr.right - pw - 8).max(wr.left + 8));
+        let py = pt.y.clamp(wr.top + 8, (wr.bottom - ph - 8).max(wr.top + 8));
+        let title_w: Vec<u16> = ext.name.encode_utf16().chain(std::iter::once(0)).collect();
+        let prof = webview::profile_name_for_ruang(self.active_ruang, self.is_private);
+        unsafe {
+            let instance = GetModuleHandleW(None)
+                .map(|h| HINSTANCE(h.0))
+                .unwrap_or_default();
+            let style = windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPED
+                | windows::Win32::UI::WindowsAndMessaging::WS_CAPTION
+                | windows::Win32::UI::WindowsAndMessaging::WS_SYSMENU
+                | windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME
+                | WS_CLIPCHILDREN
+                | WS_VISIBLE;
+            let Ok(popup_hwnd) = CreateWindowExW(
+                windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW,
+                w!("LaunaraOAuthPopup"),
+                PCWSTR(title_w.as_ptr()),
+                style,
+                px,
+                py,
+                pw,
+                ph,
+                Some(self.hwnd),
+                None,
+                Some(instance),
+                None,
+            ) else {
+                self.new_tab(&u, Origin::Manual, 0);
+                return;
+            };
+            let dark: i32 = if self.theme_is_dark() { 1 } else { 0 };
+            let _ = DwmSetWindowAttribute(
+                popup_hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let mut rc = RECT::default();
+            let _ = GetClientRect(popup_hwnd, &mut rc);
+            if let Ok(view) = webview::attach_url_popup_window(
+                &env,
+                popup_hwnd,
+                &u,
+                Some(&prof),
+                self.is_private,
+            ) {
+                view.set_bounds(rc);
+                let boxed = Box::into_raw(Box::new(view));
+                SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, boxed as isize);
+                self.ext_popup_hwnd = Some(popup_hwnd);
+            } else {
+                let _ = DestroyWindow(popup_hwnd);
+                self.new_tab(&u, Origin::Manual, 0);
+            }
         }
     }
 
@@ -9406,6 +9496,7 @@ pub fn run() -> Result<(), String> {
             ext_busy: false,
             ext_status: None,
             ext_synced_profiles: std::collections::HashSet::new(),
+            ext_popup_hwnd: None,
             search: cfg.search,
             startup_restore: cfg.startup_restore,
             show_bookmarks: cfg.show_bookmarks,
