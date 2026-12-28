@@ -12,6 +12,7 @@
 [![License](https://img.shields.io/github/license/Lau-Studio/Launara?style=flat&label=license&labelColor=111111&color=e5e5e5)](LICENSE)
 [![CI](https://github.com/Lau-Studio/Launara/actions/workflows/ci.yml/badge.svg)](https://github.com/Lau-Studio/Launara/actions/workflows/ci.yml)
 [![Release Build](https://github.com/Lau-Studio/Launara/actions/workflows/release.yml/badge.svg)](https://github.com/Lau-Studio/Launara/releases/latest)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-111111?style=flat&logo=kofi&logoColor=ffffff&labelColor=111111&color=e5e5e5)](https://ko-fi.com/laustudio_)
 
 Windows Native · Rust · Zero Telemetry · 100% Clean-Room
 
@@ -165,4 +166,5 @@ Launara keeps dependencies strictly minimal—relying only on `windows` and `web
 - **Visual Identity:** Official name **Launara** with the pure monochrome **Orbit Wheel** mark (`#000000` and `#FFFFFF`). See [`assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md`](assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md) for guidelines.
 - **100% Clean-Room:** Written independently from scratch.
 - **Local & Transparent:** Zero telemetry, zero built-in subscriptions.
+- **Support Lau Studio:** Launara is free and open-source. If it helps your workflow, you can support ongoing development on [Ko-fi](https://ko-fi.com/laustudio_).
 - **License:** [MIT](LICENSE).
