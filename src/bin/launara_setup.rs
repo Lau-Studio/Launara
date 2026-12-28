@@ -70,6 +70,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const EMBEDDED_EXE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded_launara.exe"));
+const EMBEDDED_WV2_DLL: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/embedded_webview2loader.dll"));
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_INSTALL_DONE: u32 = WM_APP + 1;
@@ -551,6 +553,16 @@ fn do_install(dir: &Path, make_desktop: bool) -> Result<PathBuf, String> {
         }
     }
 
+    let dll_dst = dir.join("WebView2Loader.dll");
+    if EMBEDDED_WV2_DLL.len() > 2 && &EMBEDDED_WV2_DLL[..2] == b"MZ" {
+        atomic_replace_bytes(&dll_dst, EMBEDDED_WV2_DLL)?;
+    } else if let Ok(cur) = std::env::current_exe() {
+        let sibling_dll = cur.with_file_name("WebView2Loader.dll");
+        if sibling_dll.exists() {
+            let _ = atomic_copy_exe(&sibling_dll, &dll_dst);
+        }
+    }
+
     let uninst_dst = dir.join("launara-uninstall.exe");
     if let Ok(cur) = std::env::current_exe() {
         if cur != uninst_dst {
@@ -611,6 +623,8 @@ fn do_uninstall(custom_dir: Option<&Path>) {
     if let Some(dir) = target {
         let _ = std::fs::remove_file(dir.join("launara.exe"));
         let _ = std::fs::remove_file(dir.join("launara.exe.new"));
+        let _ = std::fs::remove_file(dir.join("WebView2Loader.dll"));
+        let _ = std::fs::remove_file(dir.join("WebView2Loader.dll.new"));
         let _ = std::fs::remove_file(dir.join("LICENSE"));
         let _ = std::fs::remove_file(dir.join("README.md"));
         let uninst = dir.join("launara-uninstall.exe");

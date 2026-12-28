@@ -2123,11 +2123,20 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         if !peek {
             p.fill(&lay.rail_rect, c.bar);
         }
-        // Garis pemisah rel kiri: saat top strip aktif (chrome_h > 0), mulai dari
-        // chrome_h - 1 supaya sudut kiri atas menyatu mulus membentuk bingkai L tanpa sambungan.
-        // Saat sidebar terbuka, pakai garis tipis halus (alpha 0.18) agar rel + sidebar senada.
+        // Garis pemisah rel kiri: saat top strip aktif (chrome_h > 0), mulai setelah
+        // radius lengkung sudut 10px supaya menyambung mulus ke busur sudut anti-aliased.
+        let corner_rad = if !peek
+            && !app.zen_mode
+            && lay.find_bar.is_none()
+            && !app.settings_open
+            && !app.firstrun_open
+        {
+            s(10)
+        } else {
+            0
+        };
         let line_y0 = if lay.chrome_h > 0 && lay.sidebar_rect.is_none() {
-            lay.chrome_h - 1
+            lay.chrome_h + corner_rad
         } else {
             0
         };
@@ -2284,8 +2293,18 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         if !peek {
             p.fill(&sb, c.bar);
         }
+        let sb_line_y0 = if !peek
+            && !app.zen_mode
+            && lay.find_bar.is_none()
+            && !app.settings_open
+            && !app.firstrun_open
+        {
+            s(10)
+        } else {
+            0
+        };
         p.line_alpha(
-            (sb.right - 1, 0),
+            (sb.right - 1, sb_line_y0),
             (sb.right - 1, app.client_h),
             c.hover,
             1.0,
@@ -2691,8 +2710,18 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     // yaitu saat sidebar ditutup atau halaman Pengaturan terbuka) ---
     if lay.chrome_h > 0 {
         p.fill(&rect(lay.left_w, 0, app.client_w, lay.chrome_h), c.bar);
+        let top_line_x0 = if !app.zen_mode
+            && lay.find_bar.is_none()
+            && !app.settings_open
+            && !app.firstrun_open
+            && lay.left_w > 0
+        {
+            lay.left_w + s(10)
+        } else {
+            (lay.left_w - 1).max(0)
+        };
         p.line_alpha(
-            ((lay.left_w - 1).max(0), lay.chrome_h - 1),
+            (top_line_x0, lay.chrome_h - 1),
             (app.client_w, lay.chrome_h - 1),
             c.hover,
             1.0,

@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, GlobalFree, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM,
-    LRESULT, POINT, RECT, WPARAM,
+    LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
@@ -37,10 +37,12 @@ use windows::Win32::Graphics::Dwm::{
     DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateRoundRectRgn, CreateSolidBrush, DeleteObject, EndPaint,
-    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, SetBkColor, SetBkMode,
-    SetTextColor, SetWindowRgn, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
-    FONT_QUALITY, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, OPAQUE, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC,
+    DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, FONT_CHARSET, FONT_CLIP_PRECISION,
+    FONT_OUTPUT_PRECISION, FONT_QUALITY, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, OPAQUE,
+    PAINTSTRUCT,
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -63,18 +65,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsZoomed, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW,
     PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow, SetParent,
     SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenu,
-    TranslateMessage, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS, GWLP_USERDATA,
-    HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND, MB_ICONERROR, MB_OK, MF_GRAYED,
-    MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER,
-    SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_COPYDATA, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-    WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS,
+    GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND, MB_ICONERROR, MB_OK,
+    MF_GRAYED, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SM_CXFRAME,
+    SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR,
+    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 /// Tag `COPYDATASTRUCT.dwData` untuk meneruskan URL `%1` antar-proses Launara.
@@ -441,9 +444,11 @@ pub struct App {
     peek_hwnd: HWND,
     peek_shown: bool,
     edit_in_peek: bool,
-    /// Kontainer anak untuk WebView2 tab agar sudut kiri atas konten bisa
-    /// dibulatkan halus (`SetWindowRgn` + `CreateRoundRectRgn`) menyatu ke chrome.
+    /// Kontainer anak untuk WebView2 tab.
     content_host: HWND,
+    /// Masker sudut kiri-atas mikro anti-aliased (10px, layered click-through)
+    /// agar lengkungan sudut benar-benar menembus DirectComposition WebView2.
+    corner_hwnd: HWND,
     /// EDIT baris tunggal sedang menjadi anak popover (menulis
     /// nama ruang baru di dalam menu Ruang).
     edit_in_popup: bool,
@@ -731,6 +736,128 @@ impl App {
                 let _ = DwmExtendFrameIntoClientArea(self.peek_hwnd, &sheet);
                 apply_acrylic_blur(self.peek_hwnd, self.peek_acrylic_abgr());
             }
+        }
+        self.sync_corner_mask();
+    }
+
+    /// Perbarui masker sudut kiri-atas 10px anti-aliased di atas WebView2 DirectComposition.
+    fn sync_corner_mask(&self) {
+        if self.corner_hwnd.is_invalid() {
+            return;
+        }
+        let lay = ui::layout(self);
+        let show = !self.firstrun_open
+            && !self.settings_open
+            && !self.zen_mode
+            && !self.is_fullscreen()
+            && lay.find_bar.is_none()
+            && lay.left_w > 0
+            && unsafe { !IsIconic(self.hwnd).as_bool() };
+        if !show {
+            unsafe {
+                let _ = ShowWindow(self.corner_hwnd, SW_HIDE);
+            }
+            return;
+        }
+        let rad = self.scale(10).max(8);
+        let size = rad + 1;
+        let content_top = lay.chrome_h;
+        let local_x = (lay.left_w - 1).max(0);
+        let local_y = if content_top > 0 { content_top - 1 } else { 0 };
+        let mut pt = POINT {
+            x: local_x,
+            y: local_y,
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+            let c = theme::colors(self.theme);
+            let br = ((c.bar >> 16) & 0xff) as f32;
+            let bg = ((c.bar >> 8) & 0xff) as f32;
+            let bb = (c.bar & 0xff) as f32;
+            let hr = ((c.hover >> 16) & 0xff) as f32;
+            let hg = ((c.hover >> 8) & 0xff) as f32;
+            let hb = (c.hover & 0xff) as f32;
+
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: size,
+                    biHeight: -size,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let hdc_mem = CreateCompatibleDC(None);
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let hbm = CreateDIBSection(Some(hdc_mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
+            if let Ok(hbm) = hbm {
+                if !bits.is_null() {
+                    let pixels = std::slice::from_raw_parts_mut(
+                        bits as *mut u32,
+                        (size * size) as usize,
+                    );
+                    let r_inner = (rad as f32) - 0.5;
+                    for py in 0..size {
+                        for px in 0..size {
+                            let dx = (rad - px) as f32;
+                            let dy = (rad - py) as f32;
+                            let d = (dx * dx + dy * dy).sqrt();
+                            let fill_a = (d - (r_inner - 0.5)).clamp(0.0, 1.0);
+                            let stroke_a = (1.0 - (d - r_inner).abs()).clamp(0.0, 1.0) * 0.45;
+                            let out_a = (fill_a + stroke_a * (1.0 - fill_a)).clamp(0.0, 1.0);
+                            if out_a <= 0.002 {
+                                pixels[(py * size + px) as usize] = 0;
+                            } else {
+                                let r_col = (hr * stroke_a + br * fill_a * (1.0 - stroke_a))
+                                    .clamp(0.0, 255.0)
+                                    .round() as u32;
+                                let g_col = (hg * stroke_a + bg * fill_a * (1.0 - stroke_a))
+                                    .clamp(0.0, 255.0)
+                                    .round() as u32;
+                                let b_col = (hb * stroke_a + bb * fill_a * (1.0 - stroke_a))
+                                    .clamp(0.0, 255.0)
+                                    .round() as u32;
+                                let a_u8 = (out_a * 255.0).round().clamp(0.0, 255.0) as u32;
+                                pixels[(py * size + px) as usize] =
+                                    (a_u8 << 24) | (r_col << 16) | (g_col << 8) | b_col;
+                            }
+                        }
+                    }
+                    let old = SelectObject(hdc_mem, hbm.into());
+                    let sz = SIZE {
+                        cx: size,
+                        cy: size,
+                    };
+                    let src_pt = POINT { x: 0, y: 0 };
+                    let blend = BLENDFUNCTION {
+                        BlendOp: AC_SRC_OVER as u8,
+                        BlendFlags: 0,
+                        SourceConstantAlpha: 255,
+                        AlphaFormat: AC_SRC_ALPHA as u8,
+                    };
+                    let _ = UpdateLayeredWindow(
+                        self.corner_hwnd,
+                        None,
+                        Some(&pt),
+                        Some(&sz),
+                        Some(hdc_mem),
+                        Some(&src_pt),
+                        windows::Win32::Foundation::COLORREF(0),
+                        Some(&blend),
+                        ULW_ALPHA,
+                    );
+                    SelectObject(hdc_mem, old);
+                }
+                let _ = DeleteObject(hbm.into());
+            }
+            let _ = DeleteDC(hdc_mem);
+            let _ = ShowWindow(
+                self.corner_hwnd,
+                windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(4),
+            );
         }
     }
 
@@ -3778,9 +3905,9 @@ return window.__lnrFindIdx+"/"+count;
             };
             unsafe {
                 let _ = MoveWindow(self.content_host, 0, 0, full.right, full.bottom, true);
-                let _ = SetWindowRgn(self.content_host, None, true);
                 let _ = ShowWindow(self.content_host, SW_SHOW);
             }
+            self.sync_corner_mask();
             for (i, tab) in self.tabs.iter().enumerate() {
                 if let Some(view) = &tab.view {
                     view.set_bounds(full);
@@ -3899,20 +4026,12 @@ return window.__lnrFindIdx+"/"+count;
         let show_web = !self.firstrun_open && !self.settings_open;
         unsafe {
             let _ = MoveWindow(self.content_host, lay.left_w, content_top, cw, ch, true);
-            // Bulatkan sudut kiri atas area web (radius ~10px) agar menyatu halus ke chrome,
-            // kecuali di mode FullScreen/Zen atau saat bilah Find-in-Page terbuka.
-            if show_web && !self.zen_mode && lay.find_bar.is_none() && lay.left_w > 0 {
-                let rad = self.scale(20);
-                let rgn = CreateRoundRectRgn(0, 0, cw + rad, ch + rad, rad, rad);
-                let _ = SetWindowRgn(self.content_host, Some(rgn), true);
-            } else {
-                let _ = SetWindowRgn(self.content_host, None, true);
-            }
             let _ = ShowWindow(
                 self.content_host,
                 if show_web { SW_SHOW } else { SW_HIDE },
             );
         }
+        self.sync_corner_mask();
         let local_bounds = RECT {
             left: 0,
             top: 0,
@@ -7017,6 +7136,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            WM_MOVE => {
+                app.sync_corner_mask();
+                LRESULT(0)
+            }
             WM_SIZE => {
                 app.client_w = (lparam.0 & 0xffff) as i32;
                 app.client_h = ((lparam.0 >> 16) & 0xffff) as i32;
@@ -7605,6 +7728,21 @@ pub fn run() -> Result<(), String> {
             ..Default::default()
         };
         RegisterClassW(&host_class);
+        extern "system" fn corner_mask_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        let corner_class = WNDCLASSW {
+            lpfnWndProc: Some(corner_mask_proc),
+            hInstance: instance,
+            lpszClassName: w!("LaunaraCornerMask"),
+            ..Default::default()
+        };
+        RegisterClassW(&corner_class);
 
         let raw_args: Vec<String> = std::env::args().collect();
         let is_private = raw_args.iter().any(|a| a == "--private");
@@ -7709,6 +7847,22 @@ pub fn run() -> Result<(), String> {
             0,
             800,
             600,
+            Some(hwnd),
+            None,
+            Some(instance),
+            None,
+        )
+        .map_err(|e| format!("{e:?}"))?;
+
+        let corner_hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            w!("LaunaraCornerMask"),
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            12,
+            12,
             Some(hwnd),
             None,
             Some(instance),
@@ -7826,6 +7980,7 @@ pub fn run() -> Result<(), String> {
             peek_shown: false,
             edit_in_peek: false,
             content_host,
+            corner_hwnd,
             edit_in_popup: false,
             last_popup_deactivate: None,
             renderer: Renderer::new(),

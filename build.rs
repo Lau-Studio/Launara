@@ -35,4 +35,17 @@ fn main() {
     } else {
         let _ = std::fs::write(&embedded, b"");
     }
+
+    // Tanam juga WebView2Loader.dll agar launara-setup.exe 100% mandiri di PC baru.
+    let release_dll = manifest_dir
+        .join("target")
+        .join("release")
+        .join("WebView2Loader.dll");
+    println!("cargo:rerun-if-changed={}", release_dll.display());
+    let embedded_dll = out_dir.join("embedded_webview2loader.dll");
+    if release_dll.exists() {
+        let _ = std::fs::copy(&release_dll, &embedded_dll);
+    } else {
+        let _ = std::fs::write(&embedded_dll, b"");
+    }
 }
