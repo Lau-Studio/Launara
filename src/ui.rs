@@ -77,6 +77,7 @@ pub enum Hit {
     RuangMenu,
     PanelButton,
     ExtButton,
+    PinnedExt(usize),
     PantauButton,
     #[allow(dead_code)]
     PanelEntry(usize),
@@ -198,6 +199,7 @@ pub struct Layout {
     pub sleep_button: RECT,
     pub panel_button: RECT,
     pub ext_button: RECT,
+    pub pinned_exts: Vec<(String, String, RECT)>,
     pub bookmarks: Vec<RECT>,
     pub panel: Option<RECT>,
     pub panel_web_rect: Option<RECT>,
@@ -404,6 +406,7 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         meter,
         panel_button,
         ext_button,
+        pinned_exts,
         minimize,
         maximize,
         close_window,
@@ -442,10 +445,25 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             panel_button.left - s(4),
             nav_y + nb,
         );
-        // Saat sidebar terbuka, ikon Ekstensi ditaruh rapi di rel kiri tepat di bawah Unduhan.
+        // Saat sidebar terbuka, ikon Ekstensi ditaruh rapi di rel kiri tepat di bawah Unduhan,
+        // diikuti ikon ekstensi yang di-pin (maks 4, berhenti sebelum tombol tidur).
+        let mut pinned_exts = Vec::new();
         let ext_button = if !zen_hidden {
             let ry = s(124) + 5 * s(38);
-            rect(rx0, ry, rx0 + rbtn, ry + rbtn)
+            let eb = rect(rx0, ry, rx0 + rbtn, ry + rbtn);
+            let mut py = ry + s(38);
+            for ext in app.extensions.iter().filter(|e| e.enabled && e.pinned).take(4) {
+                if py + rbtn >= sleep_button.top - s(8) {
+                    break;
+                }
+                pinned_exts.push((
+                    ext.id.clone(),
+                    ext.name.clone(),
+                    rect(rx0, py, rx0 + rbtn, py + rbtn),
+                ));
+                py += s(36);
+            }
+            eb
         } else {
             rect(0, 0, 0, 0)
         };
@@ -542,6 +560,7 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             meter,
             panel_button,
             ext_button,
+            pinned_exts,
             minimize,
             maximize,
             close_window,
@@ -588,11 +607,22 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             kapsul_button.left - s(4),
             by + btn,
         );
+        // Ekstensi yang di-pin tampil langsung di sebelah kiri ikon puzzle toolbar atas (maks 6).
+        let mut pinned_exts = Vec::new();
+        let mut left_edge = ext_button.left;
+        for ext in app.extensions.iter().filter(|e| e.enabled && e.pinned).take(6) {
+            let r = rect(left_edge - s(4) - btn, by, left_edge - s(4), by + btn);
+            if r.left < home.right + s(130) {
+                break;
+            }
+            left_edge = r.left;
+            pinned_exts.push((ext.id.clone(), ext.name.clone(), r));
+        }
         let meter = rect(0, 0, 0, 0);
         let address = rect(
             home.right + s(8),
             s(4),
-            (ext_button.left - s(8)).max(home.right + s(110)),
+            (left_edge - s(8)).max(home.right + s(110)),
             s(30),
         );
         let bookmark_star = rect(
@@ -616,6 +646,7 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             meter,
             panel_button,
             ext_button,
+            pinned_exts,
             minimize,
             maximize,
             close_window,
@@ -922,6 +953,7 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         sleep_button,
         panel_button,
         ext_button,
+        pinned_exts,
         bookmarks,
         panel,
         panel_web_rect,
@@ -1624,6 +1656,11 @@ fn hit_test_inner(app: &App, x: i32, y: i32, force_peek: bool) -> Hit {
     if lay.ext_button.right > lay.ext_button.left && contains(&lay.ext_button, x, y) {
         return Hit::ExtButton;
     }
+    for (i, (_, _, r)) in lay.pinned_exts.iter().enumerate() {
+        if contains(r, x, y) {
+            return Hit::PinnedExt(i);
+        }
+    }
     if contains(&lay.bookmark_star, x, y) {
         return Hit::BookmarkStar;
     }
@@ -1705,6 +1742,7 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
         Hit::SleepOthers => Some(lay.sleep_button),
         Hit::PanelButton => Some(lay.panel_button),
         Hit::ExtButton => Some(lay.ext_button),
+        Hit::PinnedExt(i) => lay.pinned_exts.get(i).map(|(_, _, r)| *r),
         Hit::BookmarkStar => Some(lay.bookmark_star),
         Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => {
             lay.tabs.iter().find(|(idx, _)| *idx == i).map(|(_, r)| *r)
@@ -1768,6 +1806,12 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
         }
         Hit::PanelButton => tr(app, "Buka/tutup panel samping (Ctrl+J)", "Toggle side panel (Ctrl+J)"),
         Hit::ExtButton => tr(app, "Ekstensi aktif & nonaktif (Ctrl+Shift+E)", "Extensions (Ctrl+Shift+E)"),
+        Hit::PinnedExt(i) => {
+            return layout(app)
+                .pinned_exts
+                .get(i)
+                .map(|(_, name, _)| name.clone());
+        }
         Hit::BookmarkStar => {
             if app.active_bookmarked() {
                 tr(app, "Sudah di-bookmark (Ctrl+D)", "Bookmarked (Ctrl+D)")
@@ -3068,6 +3112,21 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         if app.extensions.iter().any(|e| e.enabled) {
             p.ellipse_fill(r.right - s(7), r.top + s(6), 3.0, 3.0, 0x22c55e);
         }
+    }
+
+    // Ikon ekstensi yang di-pin (toolbar atas saat lipat, atau rel kiri saat sidebar terbuka)
+    for (i, (_, name, r)) in lay.pinned_exts.iter().enumerate() {
+        let hovered = app.hover == Hit::PinnedExt(i);
+        p.round_fill_alpha(r, 8.0, c.hover, if hovered { 0.9 } else { 0.45 });
+        let mono = crate::panel_ui::ext_monogram(name);
+        p.text(
+            &mono,
+            r,
+            if hovered { c.accent } else { c.text },
+            10.5,
+            Weight::Bold,
+            Align::Center,
+        );
     }
 
     // Tombol jendela gambar sendiri (— □ ×)

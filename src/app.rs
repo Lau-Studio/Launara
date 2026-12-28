@@ -611,6 +611,8 @@ pub struct App {
     pub ext_status: Option<String>,
     ext_synced_profiles: std::collections::HashSet<String>,
     ext_popup_hwnd: Option<HWND>,
+    ext_popover_hwnd: Option<HWND>,
+    ext_popover_view: Option<webview::PanelView>,
     pub search: SearchEngine,
     pub startup_restore: bool,
     pub show_bookmarks: bool,
@@ -1866,7 +1868,9 @@ return window.__lnrFindIdx+"/"+count;
         };
         self.ext_status = Some(msg.clone());
         self.toast(msg);
+        self.invalidate_chrome();
         self.refresh_panel_ui();
+        self.refresh_ext_popover();
     }
 
     /// Aktifkan/matikan ekstensi yang terpasang.
@@ -1895,9 +1899,22 @@ return window.__lnrFindIdx+"/"+count;
             crate::extensions::save_registry(&dir, &self.extensions);
         }
         self.refresh_panel_ui();
+        self.refresh_ext_popover();
     }
 
-    /// Buka halaman popup (jendela kecil mengambang ~380x540 di dekat ikon Ekstensi)
+    /// Sematkan / lepas sematan ekstensi ke toolbar atas & rel ikon kiri.
+    fn toggle_pin_extension(&mut self, id: &str) {
+        let Some(ext) = self.extensions.iter_mut().find(|e| e.id == id) else {
+            return;
+        };
+        ext.pinned = !ext.pinned;
+        if let Some(dir) = launara_data_dir() {
+            crate::extensions::save_registry(&dir, &self.extensions);
+        }
+        self.invalidate_chrome();
+        self.refresh_panel_ui();
+        self.refresh_ext_popover();
+    }
     /// atau halaman opsi (tab penuh) milik ekstensi (`chrome-extension://<wv_id>/...`).
     fn open_extension_page(&mut self, id: &str, options: bool) {
         let Some(ext) = self.extensions.iter().find(|e| e.id == id).cloned() else {
@@ -2033,7 +2050,9 @@ return window.__lnrFindIdx+"/"+count;
         );
         self.ext_status = Some(msg.clone());
         self.toast(msg);
+        self.invalidate_chrome();
         self.refresh_panel_ui();
+        self.refresh_ext_popover();
     }
 
     /// Kirim pesan ke API BYOK di background thread menggunakan kunci dari Credential Manager.
@@ -3599,7 +3618,21 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if msg == "ext:open_cws" {
+            self.hide_extensions_popover();
             self.new_tab("https://chromewebstore.google.com/", Origin::Manual, 0);
+            return;
+        }
+        if msg == "ext:manage" {
+            self.hide_extensions_popover();
+            self.show_panel(PanelTab::Ekstensi);
+            return;
+        }
+        if msg == "ext:close_popover" {
+            self.hide_extensions_popover();
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("ext:pin:") {
+            self.toggle_pin_extension(id);
             return;
         }
         if let Some(input) = msg.strip_prefix("ext:install_cws:") {
@@ -3615,10 +3648,12 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if let Some(id) = msg.strip_prefix("ext:popup:") {
+            self.hide_extensions_popover();
             self.open_extension_page(id, false);
             return;
         }
         if let Some(id) = msg.strip_prefix("ext:options:") {
+            self.hide_extensions_popover();
             self.open_extension_page(id, true);
             return;
         }
@@ -5570,195 +5605,145 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
-    /// Popup cepat Ekstensi dari tombol puzzle di toolbar atas / rel kiri:
-    /// menampilkan daftar ekstensi aktif & nonaktif beserta aksi Popup, Opsi,
-    /// Toggle aktif/nonaktif, Hapus, Kelola Ekstensi, dan Buka Chrome Web Store.
+    /// Popover kartu Ekstensi modern sinkron tema Launara (menggantikan menu Win32 putih).
+    /// Otomatis menyembunyikan diri saat klik di luar (`WM_ACTIVATE == WA_INACTIVE`).
     fn show_extensions_menu(&mut self) {
-        let en = self.language.is_en();
+        if let Some(h) = self.ext_popover_hwnd {
+            if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool() } {
+                self.hide_extensions_popover();
+                return;
+            }
+        }
         let lay = ui::layout(self);
         let anchor = lay.ext_button;
         if anchor.right <= anchor.left {
             self.show_panel(PanelTab::Ekstensi);
             return;
         }
-        const CMD_MANAGE: usize = 1;
-        const CMD_OPEN_CWS: usize = 2;
-        const CMD_EXT_BASE: usize = 100; // per ekstensi: +0 toggle, +1 popup, +2 options, +3 remove
+        let Some(env) = self.ensure_env() else {
+            self.show_panel(PanelTab::Ekstensi);
+            return;
+        };
+        let pop_w = self.scale(320);
+        let item_count = self.extensions.len().clamp(1, 7) as i32;
+        let pop_h = self.scale(164 + item_count * 48).min(self.scale(480));
 
-        let exts = self.extensions.clone();
-        let active_count = exts.iter().filter(|e| e.enabled).count();
-        let inactive_count = exts.len().saturating_sub(active_count);
-
-        let cmd = unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return;
-            };
-            let add_item = |target: windows::Win32::UI::WindowsAndMessaging::HMENU,
-                            id: usize,
-                            label: &str,
-                            flags: windows::Win32::UI::WindowsAndMessaging::MENU_ITEM_FLAGS| {
-                let w: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-                let _ = AppendMenuW(target, flags, id, PCWSTR(w.as_ptr()));
-            };
-            let gray = MF_STRING | windows::Win32::UI::WindowsAndMessaging::MF_GRAYED;
-
-            if exts.is_empty() {
-                add_item(
-                    menu,
-                    0,
-                    if en {
-                        "No extensions installed"
-                    } else {
-                        "Belum ada ekstensi terpasang"
-                    },
-                    gray,
-                );
-            } else {
-                if active_count > 0 {
-                    let hdr = if en {
-                        format!("Active ({active_count})")
-                    } else {
-                        format!("Aktif ({active_count})")
-                    };
-                    add_item(menu, 0, &hdr, gray);
-                    for (idx, ext) in exts.iter().enumerate().filter(|(_, e)| e.enabled) {
-                        let base = CMD_EXT_BASE + idx * 4;
-                        if let Ok(sub) = CreatePopupMenu() {
-                            if ext.popup_url().is_some() {
-                                add_item(
-                                    sub,
-                                    base + 1,
-                                    if en { "Open Popup" } else { "Buka Popup" },
-                                    MF_STRING,
-                                );
-                            }
-                            if ext.options_url().is_some() {
-                                add_item(
-                                    sub,
-                                    base + 2,
-                                    if en { "Open Options" } else { "Buka Opsi" },
-                                    MF_STRING,
-                                );
-                            }
-                            add_item(
-                                sub,
-                                base,
-                                if en { "Disable" } else { "Nonaktifkan" },
-                                MF_STRING,
-                            );
-                            add_item(
-                                sub,
-                                base + 3,
-                                if en { "Remove" } else { "Hapus" },
-                                MF_STRING,
-                            );
-                            let lbl = format!("● {}  (v{})", ext.name, ext.version);
-                            let w: Vec<u16> = lbl.encode_utf16().chain(std::iter::once(0)).collect();
-                            let _ = AppendMenuW(
-                                menu,
-                                windows::Win32::UI::WindowsAndMessaging::MF_POPUP,
-                                sub.0 as usize,
-                                PCWSTR(w.as_ptr()),
-                            );
-                        }
-                    }
-                }
-                if inactive_count > 0 {
-                    if active_count > 0 {
-                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                    }
-                    let hdr = if en {
-                        format!("Disabled ({inactive_count})")
-                    } else {
-                        format!("Nonaktif ({inactive_count})")
-                    };
-                    add_item(menu, 0, &hdr, gray);
-                    for (idx, ext) in exts.iter().enumerate().filter(|(_, e)| !e.enabled) {
-                        let base = CMD_EXT_BASE + idx * 4;
-                        if let Ok(sub) = CreatePopupMenu() {
-                            add_item(
-                                sub,
-                                base,
-                                if en { "Enable" } else { "Aktifkan" },
-                                MF_STRING,
-                            );
-                            add_item(
-                                sub,
-                                base + 3,
-                                if en { "Remove" } else { "Hapus" },
-                                MF_STRING,
-                            );
-                            let lbl = format!("○ {}  (v{})", ext.name, ext.version);
-                            let w: Vec<u16> = lbl.encode_utf16().chain(std::iter::once(0)).collect();
-                            let _ = AppendMenuW(
-                                menu,
-                                windows::Win32::UI::WindowsAndMessaging::MF_POPUP,
-                                sub.0 as usize,
-                                PCWSTR(w.as_ptr()),
-                            );
-                        }
-                    }
-                }
+        let mut pt = if self.sidebar_open {
+            POINT {
+                x: anchor.right + self.scale(6),
+                y: anchor.top,
             }
-
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add_item(
-                menu,
-                CMD_MANAGE,
-                if en {
-                    "Manage Extensions..."
-                } else {
-                    "Kelola Ekstensi..."
-                },
-                MF_STRING,
-            );
-            add_item(
-                menu,
-                CMD_OPEN_CWS,
-                if en {
-                    "Open Chrome Web Store"
-                } else {
-                    "Buka Chrome Web Store"
-                },
-                MF_STRING,
-            );
-
-            let mut pt = POINT {
-                x: anchor.left,
-                y: anchor.bottom + 4,
-            };
+        } else {
+            POINT {
+                x: anchor.right - pop_w,
+                y: anchor.bottom + self.scale(6),
+            }
+        };
+        let mut wr = RECT::default();
+        unsafe {
             let _ = ClientToScreen(self.hwnd, &mut pt);
-            let chosen = TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
-                pt.x,
-                pt.y,
-                Some(0),
-                self.hwnd,
-                None,
-            );
-            let _ = DestroyMenu(menu);
-            chosen.0 as usize
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+        }
+        let px = pt.x.clamp(wr.left + 8, (wr.right - pop_w - 8).max(wr.left + 8));
+        let py = pt.y.clamp(wr.top + 8, (wr.bottom - pop_h - 8).max(wr.top + 8));
+
+        let pop_hwnd = match self.ext_popover_hwnd {
+            Some(h) => h,
+            None => {
+                let instance = unsafe {
+                    GetModuleHandleW(None)
+                        .map(|h| HINSTANCE(h.0))
+                        .unwrap_or_default()
+                };
+                let Ok(h) = (unsafe {
+                    CreateWindowExW(
+                        windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW
+                            | windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST,
+                        w!("LaunaraExtPopover"),
+                        w!(""),
+                        windows::Win32::UI::WindowsAndMessaging::WS_POPUP | WS_CLIPCHILDREN,
+                        px,
+                        py,
+                        pop_w,
+                        pop_h,
+                        Some(self.hwnd),
+                        None,
+                        Some(instance),
+                        None,
+                    )
+                }) else {
+                    self.show_panel(PanelTab::Ekstensi);
+                    return;
+                };
+                unsafe {
+                    let corner: u32 = 2; // DWMWCP_ROUND
+                    let _ = DwmSetWindowAttribute(
+                        h,
+                        windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &corner as *const u32 as *const core::ffi::c_void,
+                        std::mem::size_of::<u32>() as u32,
+                    );
+                }
+                self.ext_popover_hwnd = Some(h);
+                h
+            }
         };
 
-        match cmd {
-            CMD_MANAGE => self.show_panel(PanelTab::Ekstensi),
-            CMD_OPEN_CWS => self.new_tab("https://chromewebstore.google.com/", Origin::Manual, 0),
-            c if c >= CMD_EXT_BASE => {
-                let offset = c - CMD_EXT_BASE;
-                let idx = offset / 4;
-                let op = offset % 4;
-                if let Some(ext) = exts.get(idx) {
-                    match op {
-                        0 => self.toggle_extension(&ext.id),
-                        1 => self.open_extension_page(&ext.id, false),
-                        2 => self.open_extension_page(&ext.id, true),
-                        3 => self.remove_extension(&ext.id),
-                        _ => {}
-                    }
-                }
+        if self.ext_popover_view.is_none() {
+            if let Ok(pv) = webview::create_panel_view_with_target(&env, pop_hwnd, self.hwnd) {
+                self.ext_popover_view = Some(pv);
+            } else {
+                self.show_panel(PanelTab::Ekstensi);
+                return;
             }
-            _ => {}
+        }
+
+        let c = theme::colors(self.theme);
+        let html = crate::panel_ui::render_ext_popover_html(self);
+        if let Some(ref pv) = self.ext_popover_view {
+            pv.set_default_bg(c.bar);
+            pv.set_html(&html);
+            pv.set_bounds(RECT {
+                left: 0,
+                top: 0,
+                right: pop_w,
+                bottom: pop_h,
+            });
+            pv.set_visible(true);
+        }
+        unsafe {
+            let _ = SetWindowPos(
+                pop_hwnd,
+                Some(windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST),
+                px,
+                py,
+                pop_w,
+                pop_h,
+                windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW,
+            );
+            let _ = SetForegroundWindow(pop_hwnd);
+        }
+    }
+
+    fn hide_extensions_popover(&mut self) {
+        if let Some(h) = self.ext_popover_hwnd {
+            unsafe {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+
+    fn refresh_ext_popover(&self) {
+        let Some(h) = self.ext_popover_hwnd else {
+            return;
+        };
+        if !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool() } {
+            return;
+        }
+        if let Some(ref pv) = self.ext_popover_view {
+            let c = theme::colors(self.theme);
+            pv.set_default_bg(c.bar);
+            pv.set_html(&crate::panel_ui::render_ext_popover_html(self));
         }
     }
 
@@ -7073,6 +7058,11 @@ return window.__lnrFindIdx+"/"+count;
             Hit::RuangMenu => {}
             Hit::PanelButton => self.toggle_panel(),
             Hit::ExtButton => self.show_extensions_menu(),
+            Hit::PinnedExt(i) => {
+                if let Some((ext_id, _, _)) = ui::layout(self).pinned_exts.get(i).cloned() {
+                    self.open_extension_page(&ext_id, false);
+                }
+            }
             Hit::PanelEntry(i) => {
                 let entries = self.panel_entries();
                 if let Some(entry) = entries.get(i) {
@@ -8036,6 +8026,26 @@ extern "system" fn content_host_proc(
             if let Ok(parent) = GetParent(hwnd) {
                 let _ = PostMessageW(Some(parent), msg, wparam, lparam);
             }
+            return LRESULT(0);
+        }
+        if msg == WM_ERASEBKGND {
+            return LRESULT(1);
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+/// Wndproc jendela popover Ekstensi modern (borderless, sinkron tema,
+/// otomatis bersembunyi saat kehilangan fokus).
+extern "system" fn ext_popover_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        if msg == WM_ACTIVATE && (wparam.0 & 0xFFFF) == 0 {
+            let _ = ShowWindow(hwnd, SW_HIDE);
             return LRESULT(0);
         }
         if msg == WM_ERASEBKGND {
@@ -9104,6 +9114,15 @@ pub fn run() -> Result<(), String> {
             ..Default::default()
         };
         RegisterClassW(&oauth_class);
+        // Kelas jendela popover Ekstensi modern sinkron tema (tutup otomatis saat klik luar).
+        let ext_pop_class = WNDCLASSW {
+            lpfnWndProc: Some(ext_popover_proc),
+            hInstance: instance,
+            lpszClassName: w!("LaunaraExtPopover"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&ext_pop_class);
         // Kelas jendela overlay sidebar peek transparan + blur (mode FullScreen).
         let peek_class = WNDCLASSW {
             lpfnWndProc: Some(peek_proc),
@@ -9497,6 +9516,8 @@ pub fn run() -> Result<(), String> {
             ext_status: None,
             ext_synced_profiles: std::collections::HashSet::new(),
             ext_popup_hwnd: None,
+            ext_popover_hwnd: None,
+            ext_popover_view: None,
             search: cfg.search,
             startup_restore: cfg.startup_restore,
             show_bookmarks: cfg.show_bookmarks,

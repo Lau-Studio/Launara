@@ -1326,8 +1326,17 @@ fn render_ekstensi(app: &App, en: bool) -> String {
             "Aktifkan"
         };
         let mut actions = format!(
-            r#"<button class="chip-btn {cls}" onclick="send('ext:toggle:{id}')">{toggle_lbl}</button>"#,
+            r#"<button class="chip-btn {cls}" onclick="send('ext:toggle:{id}')">{toggle_lbl}</button>
+<button class="chip-btn {pcls}" onclick="send('ext:pin:{id}')">{pin_lbl}</button>"#,
             cls = if ext.enabled { "allow" } else { "" },
+            pcls = if ext.pinned { "allow" } else { "" },
+            pin_lbl = if ext.pinned {
+                if en { "Pinned" } else { "Tersemat" }
+            } else if en {
+                "Pin"
+            } else {
+                "Sematkan"
+            },
             id = esc(&ext.id),
         );
         if ext.enabled && !ext.popup.is_empty() && !ext.wv_id.is_empty() {
@@ -1369,4 +1378,193 @@ fn render_ekstensi(app: &App, en: bool) -> String {
         ));
     }
     out
+}
+
+/// Render HTML kartu popover Ekstensi modern sinkron tema Launara
+/// (menggantikan menu Win32 putih polos).
+pub fn render_ext_popover_html(app: &App) -> String {
+    let en = app.language.is_en();
+    let c = theme::colors(app.theme);
+    let bg = hex(c.bar);
+    let card = hex(c.field);
+    let hover = hex(c.hover);
+    let text = hex(c.text);
+    let muted = hex(c.dim);
+    let accent = hex(c.accent);
+    let is_dark = ((c.bar >> 16) & 0xFF) < 128;
+    let border = if is_dark {
+        "rgba(255,255,255,0.10)"
+    } else {
+        "rgba(0,0,0,0.10)"
+    };
+    let active_exts: Vec<&crate::extensions::ExtensionRecord> =
+        app.extensions.iter().filter(|e| e.enabled).collect();
+    let inactive_exts: Vec<&crate::extensions::ExtensionRecord> =
+        app.extensions.iter().filter(|e| !e.enabled).collect();
+
+    let mut rows = String::new();
+    if app.extensions.is_empty() {
+        rows.push_str(&format!(
+            r#"<div class="empty"><b>{}</b><div>{}</div></div>"#,
+            if en { "No extensions installed" } else { "Belum ada ekstensi" },
+            if en {
+                "Open Chrome Web Store or Manage Extensions to install MV2/MV3 extensions."
+            } else {
+                "Buka Chrome Web Store atau Kelola Ekstensi untuk memasang ekstensi MV2/MV3."
+            }
+        ));
+    } else {
+        if !active_exts.is_empty() {
+            rows.push_str(&format!(
+                r#"<div class="sec">{}</div><div class="sec-sub">{}</div>"#,
+                if en { "Active Extensions" } else { "Ekstensi Aktif" },
+                if en {
+                    "Click an extension to open its popup, or pin it to the toolbar."
+                } else {
+                    "Klik ekstensi untuk membuka popup, atau sematkan ke toolbar."
+                }
+            ));
+            for ext in &active_exts {
+                let mono = ext_monogram(&ext.name);
+                let pin_cls = if ext.pinned { "icon-btn pinned" } else { "icon-btn" };
+                let pin_tip = if ext.pinned {
+                    if en { "Unpin from toolbar" } else { "Lepas dari toolbar" }
+                } else if en {
+                    "Pin to toolbar"
+                } else {
+                    "Sematkan ke toolbar"
+                };
+                let open_cmd = if ext.popup_url().is_some() {
+                    format!("ext:popup:{}", esc(&ext.id))
+                } else if ext.options_url().is_some() {
+                    format!("ext:options:{}", esc(&ext.id))
+                } else {
+                    "ext:manage".to_string()
+                };
+                let opt_btn = if ext.options_url().is_some() {
+                    format!(
+                        r#"<button class="icon-btn" title="{}" onclick="event.stopPropagation();send('ext:options:{}')">⚙</button>"#,
+                        if en { "Options" } else { "Opsi" },
+                        esc(&ext.id)
+                    )
+                } else {
+                    String::new()
+                };
+                rows.push_str(&format!(
+                    r#"<div class="row" onclick="send('{open_cmd}')">
+  <div class="ava">{mono}</div>
+  <div class="info">
+    <div class="name">{}</div>
+    <div class="ver">v{}</div>
+  </div>
+  <div class="acts">
+    <button class="{pin_cls}" title="{pin_tip}" onclick="event.stopPropagation();send('ext:pin:{}')">
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor"><path d="M9.8 1.5l4.7 4.7-1.1 1.1-1.3-.4-2.5 2.5.4 2.4-1.1 1.1-2.6-2.6-3.4 3.4-.9-.9 3.4-3.4-2.6-2.6 1.1-1.1 2.4.4 2.5-2.5-.4-1.3 1.1-1.1z"/></svg>
+    </button>
+    {opt_btn}
+    <button class="icon-btn on" title="{}" onclick="event.stopPropagation();send('ext:toggle:{}')">●</button>
+  </div>
+</div>"#,
+                    esc(&ext.name),
+                    esc(&ext.version),
+                    esc(&ext.id),
+                    if en { "Disable" } else { "Matikan" },
+                    esc(&ext.id),
+                ));
+            }
+        }
+        if !inactive_exts.is_empty() {
+            rows.push_str(&format!(
+                r#"<div class="sec" style="margin-top:10px">{}</div>"#,
+                if en { "Disabled" } else { "Nonaktif" }
+            ));
+            for ext in &inactive_exts {
+                let mono = ext_monogram(&ext.name);
+                rows.push_str(&format!(
+                    r#"<div class="row off" onclick="send('ext:toggle:{}')">
+  <div class="ava off">{mono}</div>
+  <div class="info">
+    <div class="name">{}</div>
+    <div class="ver">v{} · {}</div>
+  </div>
+  <div class="acts">
+    <button class="icon-btn" title="{}" onclick="event.stopPropagation();send('ext:toggle:{}')">○</button>
+  </div>
+</div>"#,
+                    esc(&ext.id),
+                    esc(&ext.name),
+                    esc(&ext.version),
+                    if en { "Disabled" } else { "Nonaktif" },
+                    if en { "Enable" } else { "Aktifkan" },
+                    esc(&ext.id),
+                ));
+            }
+        }
+    }
+
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><style>
+*{{box-sizing:border-box;margin:0;padding:0;user-select:none}}
+html,body{{height:100%;background:{bg};color:{text};font:13px/1.4 'Segoe UI',system-ui,sans-serif;overflow:hidden}}
+.shell{{display:flex;flex-direction:column;height:100%;border:1px solid {border};border-radius:12px;overflow:hidden;background:{bg}}}
+.hdr{{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 10px;border-bottom:1px solid {border}}}
+.hdr h1{{font-size:14.5px;font-weight:600;letter-spacing:.1px}}
+.xbtn{{background:transparent;border:none;color:{muted};width:24px;height:24px;border-radius:6px;cursor:pointer;font-size:15px;display:flex;align-items:center;justify-content:center}}
+.xbtn:hover{{background:{hover};color:{text}}}
+.body{{flex:1;overflow-y:auto;padding:10px 10px 8px}}
+.sec{{font-size:12px;font-weight:600;color:{text};padding:2px 6px}}
+.sec-sub{{font-size:11px;color:{muted};padding:0 6px 8px}}
+.row{{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:8px;cursor:pointer;transition:background .12s}}
+.row:hover{{background:{hover}}}
+.row.off{{opacity:.62}}
+.ava{{width:28px;height:28px;border-radius:7px;background:{card};border:1px solid {border};color:{accent};font-weight:700;font-size:11.5px;display:flex;align-items:center;justify-content:center;flex:none}}
+.ava.off{{color:{muted}}}
+.info{{flex:1;min-width:0}}
+.name{{font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.ver{{font-size:10.5px;color:{muted}}}
+.acts{{display:flex;align-items:center;gap:3px;flex:none}}
+.icon-btn{{width:26px;height:26px;border-radius:6px;border:none;background:transparent;color:{muted};cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:12px}}
+.icon-btn:hover{{background:{card};color:{text}}}
+.icon-btn.pinned{{color:{accent};background:{card}}}
+.icon-btn.on{{color:#22c55e}}
+.empty{{padding:22px 14px;text-align:center;color:{muted};font-size:12px}}
+.empty b{{display:block;color:{text};margin-bottom:4px;font-size:13px}}
+.ftr{{display:flex;gap:6px;padding:10px 12px;border-top:1px solid {border};background:{card}}}
+.fbtn{{flex:1;padding:8px 10px;border-radius:8px;border:1px solid {border};background:{bg};color:{text};font:500 12px/1 'Segoe UI',system-ui,sans-serif;cursor:pointer;transition:background .12s}}
+.fbtn:hover{{background:{hover}}}
+</style></head><body>
+<div class="shell">
+  <div class="hdr">
+    <h1>{}</h1>
+    <button class="xbtn" onclick="send('ext:close_popover')">×</button>
+  </div>
+  <div class="body">{rows}</div>
+  <div class="ftr">
+    <button class="fbtn" onclick="send('ext:manage')">{}</button>
+    <button class="fbtn" onclick="send('ext:open_cws')">{}</button>
+  </div>
+</div>
+<script>function send(m){{if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage(m);}}</script>
+</body></html>"#,
+        if en { "Extensions" } else { "Ekstensi" },
+        if en { "Manage Extensions" } else { "Kelola Ekstensi" },
+        if en { "Web Store" } else { "Web Store" },
+    )
+}
+
+pub fn ext_monogram(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().filter(|w| !w.is_empty()).collect();
+    if words.len() >= 2 {
+        let a = words[0].chars().next().unwrap_or('E');
+        let b = words[1].chars().next().unwrap_or('X');
+        format!("{}{}", a.to_uppercase(), b.to_uppercase())
+    } else {
+        let mut chars = name.trim().chars();
+        let a = chars.next().unwrap_or('E');
+        let b = chars.next();
+        match b {
+            Some(c2) => format!("{}{}", a.to_uppercase(), c2.to_uppercase()),
+            None => a.to_uppercase().to_string(),
+        }
+    }
 }

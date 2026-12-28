@@ -72,6 +72,8 @@ pub struct ExtensionRecord {
     /// Path relatif halaman opsi (`options_ui.page` / `options_page`).
     pub options: String,
     pub source: ExtensionSource,
+    /// Jika true, ikon ekstensi ditampilkan di toolbar atas / rel kiri untuk 1-klik buka popup.
+    pub pinned: bool,
 }
 
 impl ExtensionRecord {
@@ -353,6 +355,7 @@ pub fn install_from_cws(data_dir: &Path, input: &str) -> Result<ExtensionRecord,
         popup: info.popup,
         options: info.options,
         source: ExtensionSource::Cws,
+        pinned: false,
     })
 }
 
@@ -383,6 +386,7 @@ pub fn load_unpacked_dir(folder: &Path) -> Result<ExtensionRecord, String> {
         popup: info.popup,
         options: info.options,
         source: ExtensionSource::Unpacked,
+        pinned: false,
     })
 }
 
@@ -559,7 +563,7 @@ pub fn encode_registry(list: &[ExtensionRecord]) -> String {
     let mut out = String::new();
     for r in list {
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             clean_field(&r.id),
             clean_field(&r.wv_id),
             clean_field(&r.name),
@@ -570,6 +574,7 @@ pub fn encode_registry(list: &[ExtensionRecord]) -> String {
             clean_field(&r.popup),
             clean_field(&r.options),
             r.source.as_str(),
+            if r.pinned { "1" } else { "0" },
         ));
     }
     out
@@ -597,6 +602,7 @@ pub fn decode_registry(raw: &str) -> Vec<ExtensionRecord> {
             popup: cols[7].to_string(),
             options: cols[8].to_string(),
             source: ExtensionSource::from_str(cols[9]),
+            pinned: cols.get(10).copied() == Some("1"),
         });
     }
     out
@@ -961,6 +967,7 @@ mod tests {
                 popup: "popup-fenix.html".to_string(),
                 options: "dashboard.html".to_string(),
                 source: ExtensionSource::Cws,
+                pinned: true,
             },
             ExtensionRecord {
                 id: "unpacked-0123456789abcdef".to_string(),
@@ -973,6 +980,7 @@ mod tests {
                 popup: String::new(),
                 options: String::new(),
                 source: ExtensionSource::Unpacked,
+                pinned: false,
             },
         ];
         let enc = encode_registry(&list);

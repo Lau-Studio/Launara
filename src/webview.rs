@@ -2537,11 +2537,19 @@ pub fn create_panel_view(
     env: &ICoreWebView2Environment,
     parent: HWND,
 ) -> Result<PanelView, String> {
+    create_panel_view_with_target(env, parent, parent)
+}
+
+pub fn create_panel_view_with_target(
+    env: &ICoreWebView2Environment,
+    host: HWND,
+    msg_target: HWND,
+) -> Result<PanelView, String> {
     let env = env.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
         Box::new(move |handler| unsafe {
-            env.CreateCoreWebView2Controller(parent, &handler)
+            env.CreateCoreWebView2Controller(host, &handler)
                 .map_err(webview2_com::Error::WindowsError)
         }),
         Box::new(move |error_code, controller| {
@@ -2574,7 +2582,7 @@ pub fn create_panel_view(
                                     q.push(s);
                                 }
                                 let _ = PostMessageW(
-                                    Some(parent),
+                                    Some(msg_target),
                                     WM_PANEL_MSG,
                                     WPARAM(0),
                                     LPARAM(0),
@@ -2588,7 +2596,7 @@ pub fn create_panel_view(
             )
             .map_err(|e| format!("{e:?}"))?;
     }
-    let token_accel = attach_accelerator_handler(&controller, parent)?;
+    let token_accel = attach_accelerator_handler(&controller, msg_target)?;
     Ok(PanelView {
         controller,
         webview,
@@ -2598,6 +2606,20 @@ pub fn create_panel_view(
 }
 
 impl PanelView {
+    pub fn set_default_bg(&self, rgb: u32) {
+        use windows::core::Interface;
+        if let Ok(c2) = self.controller.cast::<ICoreWebView2Controller2>() {
+            let color = COREWEBVIEW2_COLOR {
+                A: 255,
+                R: ((rgb >> 16) & 0xFF) as u8,
+                G: ((rgb >> 8) & 0xFF) as u8,
+                B: (rgb & 0xFF) as u8,
+            };
+            unsafe {
+                let _ = c2.SetDefaultBackgroundColor(color);
+            }
+        }
+    }
     pub fn set_html(&self, html: &str) {
         let wide = CoTaskMemPWSTR::from(html);
         unsafe {
