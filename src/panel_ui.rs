@@ -1229,28 +1229,48 @@ fn render_byok(app: &App, en: bool) -> String {
 }
 
 fn render_ekstensi(app: &App, en: bool) -> String {
+    let active_cws = app
+        .tabs
+        .get(app.active)
+        .and_then(|t| crate::extensions::parse_cws_id(&t.url));
+    let active_cws_btn = if let Some(ref cid) = active_cws {
+        format!(
+            r#"<button class="btn-primary" onclick="send('ext:install_cws:{}')">{}</button>"#,
+            esc(cid),
+            if en {
+                "Install Extension from Active Tab"
+            } else {
+                "Pasang Ekstensi dari Tab Aktif"
+            }
+        )
+    } else {
+        String::new()
+    };
     let mut out = format!(
         r#"<div class="sec-title"><span>{} ({})</span></div>
 <div class="card" style="padding:10px;gap:8px">
   <div class="sub">{}</div>
+  {active_cws_btn}
   <div class="input-row">
     <input id="cwsInput" type="text" placeholder="{}" onkeydown="if(event.key==='Enter'){{var v=this.value.trim();if(v){{send('ext:install_cws:'+v);this.value='';}}}}">
     <button class="btn-primary" style="flex:none;width:auto;padding:7px 12px" onclick="var el=document.getElementById('cwsInput');if(el.value.trim()){{send('ext:install_cws:'+el.value.trim());el.value='';}}">{}</button>
   </div>
   <div class="btn-row">
+    <button class="btn-sec" onclick="send('ext:open_cws')">{}</button>
     <button class="btn-sec" onclick="send('ext:load_unpacked')">{}</button>
   </div>
 </div>"#,
         if en { "Extensions" } else { "Ekstensi" },
         app.extensions.len(),
         if en {
-            "Install from Chrome Web Store (paste URL or 32-char ID) or load an unpacked developer folder."
+            "Browse Chrome Web Store, paste a URL or 32-char ID, or load an unpacked developer folder."
         } else {
-            "Pasang dari Chrome Web Store (tempel URL atau ID 32 huruf) atau muat folder developer unpacked."
+            "Buka Chrome Web Store, tempel URL atau ID 32 huruf, atau muat folder developer unpacked."
         },
         if en { "Chrome Web Store URL or Extension ID..." } else { "URL Chrome Web Store atau ID Ekstensi..." },
         if en { "Install" } else { "Pasang" },
-        if en { "Load Unpacked Folder..." } else { "Muat Folder Unpacked..." },
+        if en { "Open Chrome Web Store" } else { "Buka Chrome Web Store" },
+        if en { "Load Unpacked..." } else { "Muat Unpacked..." },
     );
 
     if app.ext_busy {

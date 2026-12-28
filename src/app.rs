@@ -3508,6 +3508,10 @@ return window.__lnrFindIdx+"/"+count;
             self.send_byok_chat(prompt.trim().to_string());
             return;
         }
+        if msg == "ext:open_cws" {
+            self.new_tab("https://chromewebstore.google.com/", Origin::Manual, 0);
+            return;
+        }
         if let Some(input) = msg.strip_prefix("ext:install_cws:") {
             self.install_extension_cws(input.trim().to_string());
             return;
