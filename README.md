@@ -11,7 +11,7 @@
 [![Stars](https://img.shields.io/github/stars/Lau-Studio/Launara?style=flat&label=stars&labelColor=111111&color=e5e5e5)](https://github.com/Lau-Studio/Launara/stargazers)
 [![License](https://img.shields.io/github/license/Lau-Studio/Launara?style=flat&label=license&labelColor=111111&color=e5e5e5)](LICENSE)
 [![CI](https://github.com/Lau-Studio/Launara/actions/workflows/ci.yml/badge.svg)](https://github.com/Lau-Studio/Launara/actions/workflows/ci.yml)
-[![Release Build](https://github.com/Lau-Studio/Launara/actions/workflows/release.yml/badge.svg)](https://github.com/Lau-Studio/Launara/actions/workflows/release.yml)
+[![Release Build](https://github.com/Lau-Studio/Launara/actions/workflows/release.yml/badge.svg)](https://github.com/Lau-Studio/Launara/releases/latest)
 
 Windows Native · Rust · Zero Telemetry · 100% Clean-Room
 
