@@ -1568,3 +1568,177 @@ pub fn ext_monogram(name: &str) -> String {
         }
     }
 }
+
+fn popover_shell_html(app: &App, body_html: &str) -> String {
+    let c = theme::colors(app.theme);
+    let bg = hex(c.bar);
+    let card = hex(c.field);
+    let hover = hex(c.hover);
+    let text = hex(c.text);
+    let muted = hex(c.dim);
+    let accent = hex(c.accent);
+    let is_dark = ((c.bar >> 16) & 0xFF) < 128;
+    let border = if is_dark {
+        "rgba(255,255,255,0.10)"
+    } else {
+        "rgba(0,0,0,0.10)"
+    };
+    format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><style>
+*{{box-sizing:border-box;margin:0;padding:0;user-select:none}}
+html,body{{height:100%;background:{bg};color:{text};font:12.5px/1.35 'Segoe UI',system-ui,sans-serif;overflow:hidden}}
+.menu{{display:flex;flex-direction:column;height:100%;padding:6px;border:1px solid {border};border-radius:12px;background:{bg};overflow-y:auto}}
+.mi{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:7px;cursor:pointer;color:{text};transition:background .1s}}
+.mi:hover{{background:{hover}}}
+.mi.dis{{opacity:.42;pointer-events:none}}
+.mi.danger{{color:#f87171}}
+.mi.danger:hover{{background:rgba(248,113,113,.14)}}
+.chk{{font-size:11px;color:{accent};font-weight:700}}
+.sep{{height:1px;background:{border};margin:5px 6px}}
+.grp-lbl{{font-size:11px;color:{muted};padding:3px 10px 4px}}
+.dots{{display:flex;align-items:center;gap:6px;padding:2px 10px 5px}}
+.dot{{width:18px;height:18px;border-radius:999px;border:2px solid transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:10px;color:{muted};background:{card};transition:transform .1s}}
+.dot:hover{{transform:scale(1.14)}}
+.dot.sel{{border-color:{text};box-shadow:0 0 0 1px {bg} inset}}
+</style></head><body>
+<div class="menu">{body_html}</div>
+<script>function send(m){{if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage(m);}}</script>
+</body></html>"#
+    )
+}
+
+fn render_group_dots(cur_group: u8, cmd_prefix: &str, en: bool) -> String {
+    let dots = [
+        (0u8, "", if en { "None" } else { "Tanpa warna" }),
+        (1, "#6366f1", "Indigo"),
+        (2, "#10b981", if en { "Emerald" } else { "Hijau" }),
+        (3, "#f59e0b", if en { "Amber" } else { "Kuning" }),
+        (4, "#f43f5e", if en { "Rose" } else { "Merah muda" }),
+        (5, "#06b6d4", if en { "Cyan" } else { "Biru muda" }),
+    ];
+    let mut out = String::from(r#"<div class="dots">"#);
+    for (ci, color, title) in dots {
+        let sel = if cur_group == ci { " sel" } else { "" };
+        if ci == 0 {
+            out.push_str(&format!(
+                r#"<button class="dot{sel}" title="{title}" onclick="send('{cmd_prefix}0')">×</button>"#
+            ));
+        } else {
+            out.push_str(&format!(
+                r#"<button class="dot{sel}" style="background:{color}" title="{title}" onclick="send('{cmd_prefix}{ci}')"></button>"#
+            ));
+        }
+    }
+    out.push_str("</div>");
+    out
+}
+
+/// Render HTML Menu Cepat (`...`) sinkron tema Launara.
+pub fn render_quick_menu_html(app: &App) -> String {
+    let en = app.language.is_en();
+    let cur_group = app.tabs.get(app.active).map(|t| t.group_color).unwrap_or(0);
+    let dots = render_group_dots(cur_group, "qm:group:", en);
+    let fs_chk = if app.zen_mode { r#"<span class="chk">✓</span>"# } else { "" };
+    let ext_chk = if app.panel_open && app.panel_tab == PanelTab::Ekstensi {
+        r#"<span class="chk">✓</span>"#
+    } else {
+        ""
+    };
+    let set_chk = if app.settings_open { r#"<span class="chk">✓</span>"# } else { "" };
+    let body = format!(
+        r#"<div class="mi" onclick="send('qm:burn')"><span>{}</span></div>
+<div class="mi" onclick="send('qm:private')"><span>{}</span></div>
+<div class="sep"></div>
+<div class="grp-lbl">{}</div>
+{dots}
+<div class="sep"></div>
+<div class="mi" onclick="send('qm:reader')"><span>{}</span></div>
+<div class="mi" onclick="send('qm:pip')"><span>{}</span></div>
+<div class="mi" onclick="send('qm:fullscreen')"><span>{}</span>{fs_chk}</div>
+<div class="mi" onclick="send('qm:print')"><span>{}</span></div>
+<div class="sep"></div>
+<div class="mi" onclick="send('qm:extensions')"><span>{}</span>{ext_chk}</div>
+<div class="mi" onclick="send('qm:settings')"><span>{}</span>{set_chk}</div>"#,
+        if en { "New Burn Tab (temporary)" } else { "Buka Burn Tab (sementara)" },
+        if en { "New Private Window" } else { "Jendela Privat Baru" },
+        if en { "Active Tab Group Color" } else { "Warna Grup Tab Aktif" },
+        if en { "Reader Mode" } else { "Mode Baca (Reader)" },
+        if en { "Picture-in-Picture (Video)" } else { "Video Mengambang (PiP)" },
+        if en { "FullScreen Mode" } else { "Mode FullScreen" },
+        if en { "Print Page..." } else { "Cetak Halaman..." },
+        if en { "Extensions" } else { "Ekstensi" },
+        if en { "Settings" } else { "Pengaturan" },
+    );
+    popover_shell_html(app, &body)
+}
+
+/// Render HTML Menu Klik Kanan Tab sinkron tema Launara.
+pub fn render_tab_menu_html(app: &App, index: usize) -> String {
+    let en = app.language.is_en();
+    let Some(tab) = app.tabs.get(index) else {
+        return popover_shell_html(app, "");
+    };
+    let pinned = tab.pinned;
+    let muted = tab.muted;
+    let is_active = index == app.active;
+    let cur_group = tab.group_color;
+    let cur_ruang = tab.ruang;
+    let other_ruangs: Vec<(usize, String)> = app
+        .ruangs
+        .iter()
+        .filter(|r| r.id != cur_ruang)
+        .map(|r| (r.id, r.name.clone()))
+        .collect();
+
+    let mut body = format!(
+        r#"<div class="mi" onclick="send('tm:pin:{index}')"><span>{}</span></div>
+<div class="mi" onclick="send('tm:dup:{index}')"><span>{}</span></div>
+<div class="mi" onclick="send('tm:mute:{index}')"><span>{}</span></div>
+<div class="mi{sleep_cls}" onclick="send('tm:sleep:{index}')"><span>{}</span></div>
+<div class="sep"></div>
+<div class="grp-lbl">{}</div>
+{}
+<div class="mi" onclick="send('tm:burn')"><span>{}</span></div>"#,
+        match (pinned, en) {
+            (true, false) => "Lepas pin tab",
+            (true, true) => "Unpin tab",
+            (false, false) => "Pin tab",
+            (false, true) => "Pin tab",
+        },
+        if en { "Duplicate tab" } else { "Duplikat tab" },
+        match (muted, en) {
+            (true, false) => "Bunyikan tab",
+            (true, true) => "Unmute tab",
+            (false, false) => "Bisukan tab",
+            (false, true) => "Mute tab",
+        },
+        if en { "Sleep tab" } else { "Tidurkan tab" },
+        if en { "Tab Group Color" } else { "Warna Grup Tab" },
+        render_group_dots(cur_group, &format!("tm:group:{index}:"), en),
+        if en { "New Burn Tab (temporary)" } else { "Buka Burn Tab (sementara)" },
+        sleep_cls = if is_active { " dis" } else { "" },
+    );
+
+    if !other_ruangs.is_empty() {
+        body.push_str(r#"<div class="sep"></div>"#);
+        for (rid, name) in other_ruangs {
+            let lbl = if en {
+                format!("Move to {}", esc(&name))
+            } else {
+                format!("Pindah ke Ruang {}", esc(&name))
+            };
+            body.push_str(&format!(
+                r#"<div class="mi" onclick="send('tm:move:{index}:{rid}')"><span>{lbl}</span></div>"#
+            ));
+        }
+    }
+
+    body.push_str(&format!(
+        r#"<div class="sep"></div>
+<div class="mi" onclick="send('tm:close_others:{index}')"><span>{}</span></div>
+<div class="mi danger" onclick="send('tm:close:{index}')"><span>{}</span></div>"#,
+        if en { "Close other tabs" } else { "Tutup tab lain" },
+        if en { "Close tab" } else { "Tutup tab" },
+    ));
+    popover_shell_html(app, &body)
+}

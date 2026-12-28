@@ -59,25 +59,24 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, FindWindowW, GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW,
-    GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
-    IsZoomed, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, MoveWindow, PostMessageW,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow, SetParent,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TrackPopupMenu,
-    TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS,
-    GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW, IDC_HAND, MB_ICONERROR, MB_OK,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SM_CXFRAME,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, IsIconic, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
+    MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
+    SetCursor, SetForegroundWindow, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CW_USEDEFAULT,
+    EN_KILLFOCUS, EN_SETFOCUS, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW,
+    IDC_HAND, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SM_CXFRAME,
     SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_SETCURSOR,
-    WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, ULW_ALPHA,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT,
+    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
+    WS_POPUP, WS_VISIBLE,
 };
 
 /// Tag `COPYDATASTRUCT.dwData` untuk meneruskan URL `%1` antar-proses Launara.
@@ -3661,6 +3660,95 @@ return window.__lnrFindIdx+"/"+count;
             self.remove_extension(id);
             return;
         }
+        // --- Menu Cepat (`...`) sinkron tema ---
+        if let Some(action) = msg.strip_prefix("qm:") {
+            self.hide_extensions_popover();
+            match action {
+                "burn" => self.new_burn_tab(),
+                "private" => self.launch_private_window(),
+                "reader" => {
+                    if let Some(v) = self.active_view() {
+                        v.run_script_fire_and_forget(webview::READER_MODE_JS);
+                    }
+                }
+                "pip" => {
+                    if let Some(v) = self.active_view() {
+                        v.run_script_fire_and_forget(webview::PIP_TOGGLE_JS);
+                    }
+                }
+                "fullscreen" => {
+                    let next = !self.zen_mode;
+                    self.set_zen_mode(next);
+                }
+                "print" => {
+                    if let Some(v) = self.active_view() {
+                        v.show_print_ui();
+                    }
+                }
+                "extensions" => {
+                    if self.panel_open && self.panel_tab == PanelTab::Ekstensi {
+                        self.panel_open = false;
+                        self.layout_children();
+                        self.invalidate();
+                    } else {
+                        self.show_panel(PanelTab::Ekstensi);
+                    }
+                }
+                "settings" => {
+                    self.settings_open = !self.settings_open;
+                    self.layout_children();
+                    self.invalidate();
+                }
+                rest if rest.starts_with("group:") => {
+                    if let Ok(ci) = rest[6..].parse::<u8>() {
+                        if let Some(t) = self.tabs.get_mut(self.active) {
+                            t.group_color = ci.min(5);
+                            self.dirty = true;
+                            self.invalidate_chrome();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        // --- Menu Klik Kanan Tab sinkron tema ---
+        if let Some(action) = msg.strip_prefix("tm:") {
+            self.hide_extensions_popover();
+            if action == "burn" {
+                self.new_burn_tab();
+                return;
+            }
+            let parts: Vec<&str> = action.split(':').collect();
+            if parts.len() >= 2 {
+                if let Ok(idx) = parts[1].parse::<usize>() {
+                    match parts[0] {
+                        "pin" => self.toggle_pin_tab(idx),
+                        "dup" => self.duplicate_tab(idx),
+                        "mute" => self.toggle_mute_tab(idx),
+                        "sleep" => self.sleep_single_tab(idx),
+                        "close_others" => self.close_other_tabs(idx),
+                        "close" => self.close_tab(idx),
+                        "group" if parts.len() >= 3 => {
+                            if let Ok(ci) = parts[2].parse::<u8>() {
+                                if let Some(t) = self.tabs.get_mut(idx) {
+                                    t.group_color = ci.min(5);
+                                    self.dirty = true;
+                                    self.invalidate_chrome();
+                                }
+                            }
+                        }
+                        "move" if parts.len() >= 3 => {
+                            if let Ok(rid) = parts[2].parse::<usize>() {
+                                self.move_tab_to_ruang(idx, rid);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
         if let Some(prompt) = msg.strip_prefix("byok:send_page:") {
             let p = prompt.trim().to_string();
             let ask = if p.is_empty() {
@@ -5230,383 +5318,46 @@ return window.__lnrFindIdx+"/"+count;
         true
     }
 
-    /// Tampilkan menu konteks klik kanan Win32 native untuk tab `index`.
+    /// Menu klik kanan pada satu tab — memakai kartu popover modern sinkron tema.
     fn show_tab_context_menu(&mut self, index: usize, client_x: i32, client_y: i32) {
-        let Some(tab) = self.tabs.get(index) else {
+        if index >= self.tabs.len() {
             return;
-        };
-        let pinned = tab.pinned;
-        let muted = tab.muted;
-        let is_active = index == self.active;
-        let cur_ruang = tab.ruang;
-        let en = self.tr("id", "en") == "en";
-        let other_ruangs: Vec<(usize, String)> = self
-            .ruangs
-            .iter()
-            .filter(|r| r.id != cur_ruang)
-            .map(|r| (r.id, r.name.clone()))
-            .collect();
-
-        const CMD_PIN: usize = 1;
-        const CMD_DUP: usize = 2;
-        const CMD_MUTE: usize = 3;
-        const CMD_SLEEP: usize = 4;
-        const CMD_CLOSE_OTHERS: usize = 5;
-        const CMD_CLOSE: usize = 6;
-        const CMD_NEW_BURN: usize = 7;
-        const CMD_GROUP_BASE: usize = 20; // 20..=25 (0=None, 1..=5 warna)
-        const CMD_MOVE_BASE: usize = 100;
-        let cur_group = self.tabs[index].group_color;
-
-        let cmd = unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return;
-            };
-            let add_item = |target_menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
-                            id: usize,
-                            label: &str,
-                            grayed: bool,
-                            checked: bool| {
-                let w: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-                let mut flags = MF_STRING;
-                if grayed {
-                    flags |= MF_GRAYED;
-                }
-                if checked {
-                    flags |= windows::Win32::UI::WindowsAndMessaging::MF_CHECKED;
-                }
-                let _ = AppendMenuW(target_menu, flags, id, PCWSTR(w.as_ptr()));
-            };
-            add_item(
-                menu,
-                CMD_PIN,
-                match (pinned, en) {
-                    (true, false) => "Lepas pin tab",
-                    (true, true) => "Unpin tab",
-                    (false, false) => "Pin tab",
-                    (false, true) => "Pin tab",
-                },
-                false,
-                false,
-            );
-            add_item(
-                menu,
-                CMD_DUP,
-                if en { "Duplicate tab" } else { "Duplikat tab" },
-                false,
-                false,
-            );
-            add_item(
-                menu,
-                CMD_MUTE,
-                match (muted, en) {
-                    (true, false) => "Bunyikan tab",
-                    (true, true) => "Unmute tab",
-                    (false, false) => "Bisukan tab",
-                    (false, true) => "Mute tab",
-                },
-                false,
-                false,
-            );
-            add_item(
-                menu,
-                CMD_SLEEP,
-                if en { "Sleep tab" } else { "Tidurkan tab" },
-                is_active,
-                false,
-            );
-            // Submenu warna Tab Group (tanpa perlu pintasan keyboard).
-            if let Ok(sub) = CreatePopupMenu() {
-                let colors_lbl = if en {
-                    ["None", "Indigo", "Emerald", "Amber", "Rose", "Cyan"]
-                } else {
-                    ["Tanpa warna", "Indigo", "Hijau", "Kuning", "Merah muda", "Biru muda"]
-                };
-                for (ci, lbl) in colors_lbl.iter().enumerate() {
-                    add_item(sub, CMD_GROUP_BASE + ci, lbl, false, cur_group as usize == ci);
-                }
-                let sub_title: Vec<u16> = (if en { "Tab Group Color" } else { "Warna Grup Tab" })
-                    .encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect();
-                let _ = AppendMenuW(
-                    menu,
-                    windows::Win32::UI::WindowsAndMessaging::MF_POPUP,
-                    sub.0 as usize,
-                    PCWSTR(sub_title.as_ptr()),
-                );
-            }
-            add_item(
-                menu,
-                CMD_NEW_BURN,
-                if en {
-                    "New Burn Tab (temporary)"
-                } else {
-                    "Buka Burn Tab (sementara)"
-                },
-                false,
-                false,
-            );
-            if !other_ruangs.is_empty() {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                for (k, (_, name)) in other_ruangs.iter().enumerate() {
-                    let lbl = if en {
-                        format!("Move to {name}")
-                    } else {
-                        format!("Pindah ke Ruang {name}")
-                    };
-                    add_item(menu, CMD_MOVE_BASE + k, &lbl, false, false);
-                }
-            }
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add_item(
-                menu,
-                CMD_CLOSE_OTHERS,
-                if en {
-                    "Close other tabs"
-                } else {
-                    "Tutup tab lain"
-                },
-                false,
-                false,
-            );
-            add_item(
-                menu,
-                CMD_CLOSE,
-                if en { "Close tab" } else { "Tutup tab" },
-                false,
-                false,
-            );
-
-            let mut pt = POINT {
-                x: client_x,
-                y: client_y,
-            };
-            let _ = ClientToScreen(self.hwnd, &mut pt);
-            let chosen = TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
-                pt.x,
-                pt.y,
-                Some(0),
-                self.hwnd,
-                None,
-            );
-            let _ = DestroyMenu(menu);
-            chosen.0 as usize
-        };
-
-        match cmd {
-            CMD_PIN => self.toggle_pin_tab(index),
-            CMD_DUP => self.duplicate_tab(index),
-            CMD_MUTE => self.toggle_mute_tab(index),
-            CMD_SLEEP => self.sleep_single_tab(index),
-            CMD_NEW_BURN => self.new_burn_tab(),
-            CMD_CLOSE_OTHERS => self.close_other_tabs(index),
-            CMD_CLOSE => self.close_tab(index),
-            c if c >= CMD_GROUP_BASE && c < CMD_GROUP_BASE + 6 => {
-                if let Some(t) = self.tabs.get_mut(index) {
-                    t.group_color = (c - CMD_GROUP_BASE) as u8;
-                    self.dirty = true;
-                    self.invalidate_chrome();
-                }
-            }
-            c if c >= CMD_MOVE_BASE && c < CMD_MOVE_BASE + other_ruangs.len() => {
-                let target = other_ruangs[c - CMD_MOVE_BASE].0;
-                self.move_tab_to_ruang(index, target);
-            }
-            _ => {}
         }
+        let cur_ruang = self.tabs[index].ruang;
+        let extra_ruangs = self.ruangs.iter().filter(|r| r.id != cur_ruang).count() as i32;
+        let pop_w = self.scale(236);
+        let pop_h = self
+            .scale(308 + if extra_ruangs > 0 { 11 + extra_ruangs * 32 } else { 0 })
+            .min(self.scale(480));
+        let mut pt = POINT {
+            x: client_x,
+            y: client_y,
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        let html = crate::panel_ui::render_tab_menu_html(self, index);
+        self.show_themed_popover(pt, pop_w, pop_h, &html);
     }
 
-    /// Menu cepat dari tombol titik tiga (`...`) di header sidebar:
-    /// akses 1-klik untuk Burn Tab, Jendela Privat, Warna Grup Tab,
-    /// Reader Mode, Picture-in-Picture, FullScreen, Cetak, dan Pengaturan.
+    /// Menu cepat dari tombol titik tiga (`...`) di header sidebar — kartu popover modern sinkron tema.
     fn show_quick_menu(&mut self) {
-        let en = self.language.is_en();
-        let cur_group = self.tabs.get(self.active).map(|t| t.group_color).unwrap_or(0);
-        const CMD_BURN: usize = 1;
-        const CMD_PRIVATE: usize = 2;
-        const CMD_READER: usize = 3;
-        const CMD_PIP: usize = 4;
-        const CMD_FULLSCREEN: usize = 5;
-        const CMD_PRINT: usize = 6;
-        const CMD_SETTINGS: usize = 7;
-        const CMD_EXTENSIONS: usize = 8;
-        const CMD_GROUP_BASE: usize = 20;
-
         let lay = ui::layout(self);
         let anchor = lay.ruang_button;
-        let cmd = unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return;
-            };
-            let add_item = |target_menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
-                            id: usize,
-                            label: &str,
-                            checked: bool| {
-                let w: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
-                let flags = if checked {
-                    MF_STRING | windows::Win32::UI::WindowsAndMessaging::MF_CHECKED
-                } else {
-                    MF_STRING
-                };
-                let _ = AppendMenuW(target_menu, flags, id, PCWSTR(w.as_ptr()));
-            };
-            add_item(
-                menu,
-                CMD_BURN,
-                if en {
-                    "New Burn Tab (temporary)"
-                } else {
-                    "Buka Burn Tab (sementara)"
-                },
-                false,
-            );
-            add_item(
-                menu,
-                CMD_PRIVATE,
-                if en {
-                    "New Private Window"
-                } else {
-                    "Jendela Privat Baru"
-                },
-                false,
-            );
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            if let Ok(sub) = CreatePopupMenu() {
-                let colors_lbl = if en {
-                    ["None", "Indigo", "Emerald", "Amber", "Rose", "Cyan"]
-                } else {
-                    ["Tanpa warna", "Indigo", "Hijau", "Kuning", "Merah muda", "Biru muda"]
-                };
-                for (ci, lbl) in colors_lbl.iter().enumerate() {
-                    add_item(sub, CMD_GROUP_BASE + ci, lbl, cur_group as usize == ci);
-                }
-                let sub_title: Vec<u16> = (if en {
-                    "Active Tab Group Color"
-                } else {
-                    "Warna Grup Tab Aktif"
-                })
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-                let _ = AppendMenuW(
-                    menu,
-                    windows::Win32::UI::WindowsAndMessaging::MF_POPUP,
-                    sub.0 as usize,
-                    PCWSTR(sub_title.as_ptr()),
-                );
-            }
-            add_item(
-                menu,
-                CMD_READER,
-                if en { "Reader Mode" } else { "Mode Baca (Reader)" },
-                false,
-            );
-            add_item(
-                menu,
-                CMD_PIP,
-                if en {
-                    "Picture-in-Picture (Video)"
-                } else {
-                    "Video Mengambang (PiP)"
-                },
-                false,
-            );
-            add_item(
-                menu,
-                CMD_FULLSCREEN,
-                if en { "FullScreen Mode" } else { "Mode FullScreen" },
-                self.zen_mode,
-            );
-            add_item(
-                menu,
-                CMD_PRINT,
-                if en { "Print Page..." } else { "Cetak Halaman..." },
-                false,
-            );
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            add_item(
-                menu,
-                CMD_EXTENSIONS,
-                if en { "Extensions" } else { "Ekstensi" },
-                self.panel_open && self.panel_tab == PanelTab::Ekstensi,
-            );
-            add_item(
-                menu,
-                CMD_SETTINGS,
-                if en { "Settings" } else { "Pengaturan" },
-                self.settings_open,
-            );
-
-            let mut pt = POINT {
-                x: anchor.left,
-                y: anchor.bottom + 4,
-            };
-            let _ = ClientToScreen(self.hwnd, &mut pt);
-            let chosen = TrackPopupMenu(
-                menu,
-                TPM_LEFTALIGN | TPM_RIGHTBUTTON | TPM_RETURNCMD,
-                pt.x,
-                pt.y,
-                Some(0),
-                self.hwnd,
-                None,
-            );
-            let _ = DestroyMenu(menu);
-            chosen.0 as usize
+        let pop_w = self.scale(244);
+        let pop_h = self.scale(356);
+        let mut pt = POINT {
+            x: anchor.left,
+            y: anchor.bottom + self.scale(4),
         };
-
-        match cmd {
-            CMD_BURN => self.new_burn_tab(),
-            CMD_PRIVATE => self.launch_private_window(),
-            CMD_READER => {
-                if let Some(v) = self.active_view() {
-                    v.run_script_fire_and_forget(webview::READER_MODE_JS);
-                }
-            }
-            CMD_PIP => {
-                if let Some(v) = self.active_view() {
-                    v.run_script_fire_and_forget(webview::PIP_TOGGLE_JS);
-                }
-            }
-            CMD_FULLSCREEN => {
-                let next = !self.zen_mode;
-                self.set_zen_mode(next);
-            }
-            CMD_PRINT => {
-                if let Some(v) = self.active_view() {
-                    v.show_print_ui();
-                }
-            }
-            CMD_EXTENSIONS => {
-                if self.panel_open && self.panel_tab == PanelTab::Ekstensi {
-                    self.panel_open = false;
-                    self.layout_children();
-                    self.invalidate();
-                } else {
-                    self.show_panel(PanelTab::Ekstensi);
-                }
-            }
-            CMD_SETTINGS => {
-                self.settings_open = !self.settings_open;
-                self.layout_children();
-                self.invalidate();
-            }
-            c if c >= CMD_GROUP_BASE && c < CMD_GROUP_BASE + 6 => {
-                if let Some(t) = self.tabs.get_mut(self.active) {
-                    t.group_color = (c - CMD_GROUP_BASE) as u8;
-                    self.dirty = true;
-                    self.invalidate_chrome();
-                }
-            }
-            _ => {}
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
         }
+        let html = crate::panel_ui::render_quick_menu_html(self);
+        self.show_themed_popover(pt, pop_w, pop_h, &html);
     }
 
-    /// Popover kartu Ekstensi modern sinkron tema Launara (menggantikan menu Win32 putih).
-    /// Otomatis menyembunyikan diri saat klik di luar (`WM_ACTIVATE == WA_INACTIVE`).
+    /// Popover kartu Ekstensi modern sinkron tema Launara.
     fn show_extensions_menu(&mut self) {
         if let Some(h) = self.ext_popover_hwnd {
             if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool() } {
@@ -5620,14 +5371,9 @@ return window.__lnrFindIdx+"/"+count;
             self.show_panel(PanelTab::Ekstensi);
             return;
         }
-        let Some(env) = self.ensure_env() else {
-            self.show_panel(PanelTab::Ekstensi);
-            return;
-        };
         let pop_w = self.scale(320);
         let item_count = self.extensions.len().clamp(1, 7) as i32;
         let pop_h = self.scale(164 + item_count * 48).min(self.scale(480));
-
         let mut pt = if self.sidebar_open {
             POINT {
                 x: anchor.right + self.scale(6),
@@ -5639,9 +5385,20 @@ return window.__lnrFindIdx+"/"+count;
                 y: anchor.bottom + self.scale(6),
             }
         };
-        let mut wr = RECT::default();
         unsafe {
             let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        let html = crate::panel_ui::render_ext_popover_html(self);
+        self.show_themed_popover(pt, pop_w, pop_h, &html);
+    }
+
+    /// Tampilkan kartu popover WebView2 borderless rounded sinkron tema di koordinat layar `pt`.
+    fn show_themed_popover(&mut self, pt: POINT, pop_w: i32, pop_h: i32, html: &str) {
+        let Some(env) = self.ensure_env() else {
+            return;
+        };
+        let mut wr = RECT::default();
+        unsafe {
             let _ = GetWindowRect(self.hwnd, &mut wr);
         }
         let px = pt.x.clamp(wr.left + 8, (wr.right - pop_w - 8).max(wr.left + 8));
@@ -5661,7 +5418,7 @@ return window.__lnrFindIdx+"/"+count;
                             | windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST,
                         w!("LaunaraExtPopover"),
                         w!(""),
-                        windows::Win32::UI::WindowsAndMessaging::WS_POPUP | WS_CLIPCHILDREN,
+                        WS_POPUP | WS_CLIPCHILDREN,
                         px,
                         py,
                         pop_w,
@@ -5672,7 +5429,6 @@ return window.__lnrFindIdx+"/"+count;
                         None,
                     )
                 }) else {
-                    self.show_panel(PanelTab::Ekstensi);
                     return;
                 };
                 unsafe {
@@ -5693,16 +5449,14 @@ return window.__lnrFindIdx+"/"+count;
             if let Ok(pv) = webview::create_panel_view_with_target(&env, pop_hwnd, self.hwnd) {
                 self.ext_popover_view = Some(pv);
             } else {
-                self.show_panel(PanelTab::Ekstensi);
                 return;
             }
         }
 
         let c = theme::colors(self.theme);
-        let html = crate::panel_ui::render_ext_popover_html(self);
         if let Some(ref pv) = self.ext_popover_view {
             pv.set_default_bg(c.bar);
-            pv.set_html(&html);
+            pv.set_html(html);
             pv.set_bounds(RECT {
                 left: 0,
                 top: 0,
