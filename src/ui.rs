@@ -38,7 +38,9 @@ pub const RAIL_W: i32 = 46;
 pub const SIDEBAR_W: i32 = 248;
 /// Lebar panel samping kanan (logis), tinggi baris dan kepalanya.
 pub const PANEL_W: i32 = 346;
+#[allow(dead_code)]
 pub const PANEL_ROW_H: i32 = 44;
+#[allow(dead_code)]
 pub const PANEL_HEADER_H: i32 = 24;
 /// Batas gulir Pengaturan (logis) sebagai pagar pengaman; batas
 /// sebenarnya dihitung dari tinggi isi di `layout`.
@@ -75,8 +77,11 @@ pub enum Hit {
     RuangMenu,
     PanelButton,
     PantauButton,
+    #[allow(dead_code)]
     PanelEntry(usize),
+    #[allow(dead_code)]
     PanelEntryDelete(usize),
+    #[allow(dead_code)]
     PanelTab(usize),
     KapsulButton,
     OpenIzinPanel,
@@ -133,6 +138,7 @@ pub enum Hit {
     ImportPasswordsCsv,
     DownloadAskToggle,
     DownloadDirChoose,
+    CheckUpdates,
     ExportMarkdown,
     OpenPrivateWindow,
     ToggleFullScreen,
@@ -1323,6 +1329,8 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             hits.push((Hit::ExportMarkdown, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::OpenPrivateWindow, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::CheckUpdates, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::SettingsPanel, rect(in_l, y, in_r, y + row_h)));
             y += row_h + s(12);
@@ -3755,6 +3763,22 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                 hover,
                 c,
             ),
+            Hit::CheckUpdates => {
+                let status = app.update_status_text();
+                setting_row(
+                    p,
+                    app,
+                    r,
+                    tr(
+                        app,
+                        "Periksa Pembaruan (GitHub Releases · SHA-256)",
+                        "Check for Updates (GitHub Releases · SHA-256)",
+                    ),
+                    &status,
+                    hover,
+                    c,
+                );
+            }
             Hit::OpenIzinPanel => {
                 let value = if app.izins.is_empty() {
                     tr(

@@ -1,8 +1,8 @@
 [package]
 name = "launara"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
-description = "Launara — browser desktop Windows dari Lau Studio (v1.4: Download Manager lanjutan + MOTW, Context Menu Kapsul Bukti, Reader Mode & PiP, Tab Groups & Burn Tabs, Speed Dial Home, migrasi 13 browser + SQLite/CSV, Mode Portable)"
+description = "Launara — browser desktop Windows dari Lau Studio (v1.5 RC: Auto-Updater GitHub Releases SHA-256, refactor modular, 0-warning build, siap rilis publik)"
 license = "MIT"
 
 # Dependensi sengaja ramping: hanya binding Win32 dan WebView2.
@@ -29,6 +29,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Controls_Dialogs",
     "Win32_Networking_WinHttp",
     "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Registry",

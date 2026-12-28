@@ -12,6 +12,7 @@ mod app;
 mod bukti;
 mod hemat;
 mod home_page;
+mod ipc;
 mod migrate;
 mod panel_ui;
 mod prompt;
@@ -20,6 +21,7 @@ mod settings;
 mod store;
 mod theme;
 mod ui;
+mod updater;
 mod webview;
 
 fn main() {

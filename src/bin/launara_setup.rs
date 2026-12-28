@@ -1658,6 +1658,19 @@ fn main() {
         return;
     }
 
+    let update_mode = args.iter().any(|a| a == "--update");
+    if update_mode {
+        // Beri jeda singkat agar proses Launara lama sempat keluar bersih sebelum swap atomik.
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        if let Ok(dir) = install_dir() {
+            if let Ok(exe) = do_install(&dir, false) {
+                let _ = std::process::Command::new(&exe).spawn();
+            }
+        }
+        unsafe { CoUninitialize() };
+        return;
+    }
+
     if silent {
         if let Ok(dir) = install_dir() {
             let _ = do_install(&dir, true);

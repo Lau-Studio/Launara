@@ -81,7 +81,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Tag `COPYDATASTRUCT.dwData` untuk meneruskan URL `%1` antar-proses Launara.
-const COPYDATA_OPEN_URLS: usize = 0x4C41_554E;
+use crate::ipc::{decode_copydata_urls, parse_startup_urls, COPYDATA_OPEN_URLS};
 
 const EM_SETSEL: u32 = 0x00B1;
 const EM_GETSEL: u32 = 0x00B0;
@@ -132,6 +132,10 @@ const WM_ADDR_NAV: u32 = WM_APP + 12;
 /// Pesan kustom: balasan HTTP BYOK AI dari background thread siap diambil.
 const WM_BYOK_DONE: u32 = WM_APP + 13;
 const WM_LAZY_INIT: u32 = WM_APP + 14;
+const WM_UPDATE_DONE: u32 = WM_APP + 15;
+
+static UPDATE_RESULT: std::sync::Mutex<Option<crate::updater::UpdateOutcome>> =
+    std::sync::Mutex::new(None);
 const EN_CHANGE: u32 = 0x0300;
 const VK_UP_CODE: usize = 0x26;
 const VK_DOWN_CODE: usize = 0x28;
@@ -376,6 +380,7 @@ pub enum PanelAction {
     BatalEditMulti,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct PanelEntry {
     pub label: String,
@@ -592,6 +597,9 @@ pub struct App {
     win_max: bool,
     env_failed: bool,
     pending_startup_urls: Vec<String>,
+    update_checking: bool,
+    update_available: Option<(String, String, Option<String>)>,
+    update_note: Option<String>,
     pub search: SearchEngine,
     pub startup_restore: bool,
     pub show_bookmarks: bool,
@@ -1677,6 +1685,92 @@ return window.__lnrFindIdx+"/"+count;
             "{} {added} bookmark",
             self.tr("Berhasil impor", "Imported")
         ));
+    }
+
+    pub fn update_status_text(&self) -> String {
+        if self.update_checking {
+            return self.tr("Memeriksa...", "Checking...").to_string();
+        }
+        if let Some((ref tag, _, _)) = self.update_available {
+            return format!(
+                "{} {tag}",
+                self.tr("Klik untuk pasang", "Click to install")
+            );
+        }
+        if let Some(ref note) = self.update_note {
+            return note.clone();
+        }
+        format!(
+            "v{} · {}",
+            crate::updater::CURRENT_VERSION,
+            self.tr("klik untuk cek", "click to check")
+        )
+    }
+
+    fn trigger_update_check(&mut self) {
+        if self.update_checking {
+            return;
+        }
+        if let Some((tag, setup_url, sha_url)) = self.update_available.clone() {
+            self.update_checking = true;
+            self.update_note = Some(format!(
+                "{} {tag}...",
+                self.tr("Mengunduh & verifikasi SHA-256", "Downloading & verifying SHA-256")
+            ));
+            self.invalidate();
+            let hwnd_val = self.hwnd.0 as usize;
+            std::thread::spawn(move || {
+                let res = crate::updater::download_and_verify_update(
+                    &setup_url,
+                    sha_url.as_deref(),
+                );
+                match res {
+                    Ok(path) => {
+                        let _ = std::process::Command::new(&path).arg("--update").spawn();
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_val as *mut core::ffi::c_void)),
+                                WM_CLOSE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        if let Ok(mut slot) = UPDATE_RESULT.lock() {
+                            *slot = Some(crate::updater::UpdateOutcome::Error(err));
+                        }
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_val as *mut core::ffi::c_void)),
+                                WM_UPDATE_DONE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            });
+            return;
+        }
+        self.update_checking = true;
+        self.update_note = None;
+        self.invalidate();
+        let hwnd_val = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            let outcome = crate::updater::check_latest_release();
+            if let Ok(mut slot) = UPDATE_RESULT.lock() {
+                *slot = Some(outcome);
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(hwnd_val as *mut core::ffi::c_void)),
+                    WM_UPDATE_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
     }
 
     /// Kirim pesan ke API BYOK di background thread menggunakan kunci dari Credential Manager.
@@ -6379,6 +6473,7 @@ return window.__lnrFindIdx+"/"+count;
             Hit::DownloadDirChoose => self.choose_download_dir(),
             Hit::ExportMarkdown => self.export_notes_markdown(),
             Hit::OpenPrivateWindow => self.launch_private_window(),
+            Hit::CheckUpdates => self.trigger_update_check(),
             Hit::AiServiceChoice(i) => {
                 let service = AiService::ALL[i.min(AiService::ALL.len() - 1)];
                 self.set_ai_service(service);
@@ -8255,6 +8350,41 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 LRESULT(0)
             }
+            WM_UPDATE_DONE => {
+                app.update_checking = false;
+                let res = UPDATE_RESULT.lock().ok().and_then(|mut s| s.take());
+                if let Some(outcome) = res {
+                    match outcome {
+                        crate::updater::UpdateOutcome::UpToDate(v) => {
+                            let msg = format!(
+                                "{} ({v})",
+                                app.tr("Sudah versi terbaru", "Up to date")
+                            );
+                            app.update_note = Some(msg.clone());
+                            app.toast(msg);
+                        }
+                        crate::updater::UpdateOutcome::Available {
+                            tag,
+                            setup_url,
+                            sha256_url,
+                        } => {
+                            let msg = format!(
+                                "{} {tag}",
+                                app.tr("Pembaruan tersedia:", "Update available:")
+                            );
+                            app.update_available = Some((tag, setup_url, sha256_url));
+                            app.update_note = Some(msg.clone());
+                            app.toast(msg);
+                        }
+                        crate::updater::UpdateOutcome::Error(e) => {
+                            app.update_note = Some(e.clone());
+                            app.toast(e);
+                        }
+                    }
+                }
+                app.invalidate();
+                LRESULT(0)
+            }
             WM_LAZY_INIT => {
                 let urls = std::mem::take(&mut app.pending_startup_urls);
                 if !app.firstrun_open || !urls.is_empty() {
@@ -8310,18 +8440,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             cds.lpData as *const u8,
                             cds.cbData as usize,
                         );
-                        if let Ok(text) = std::str::from_utf8(slice) {
-                            let urls: Vec<&str> = text
-                                .lines()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .collect();
-                            if !urls.is_empty() {
-                                app.settings_open = false;
-                                app.firstrun_open = false;
-                                for u in urls {
-                                    app.new_tab(u, Origin::Tautan, 0);
-                                }
+                        let urls = decode_copydata_urls(slice);
+                        if !urls.is_empty() {
+                            app.settings_open = false;
+                            app.firstrun_open = false;
+                            for u in &urls {
+                                app.new_tab(u, Origin::Tautan, 0);
                             }
                         }
                     }
@@ -8822,6 +8946,9 @@ pub fn run() -> Result<(), String> {
             win_max: cfg.win_max,
             env_failed: false,
             pending_startup_urls: startup_urls,
+            update_checking: false,
+            update_available: None,
+            update_note: None,
             search: cfg.search,
             startup_restore: cfg.startup_restore,
             show_bookmarks: cfg.show_bookmarks,
@@ -9411,39 +9538,6 @@ pub fn address_suggestions(
                 url: h.url.clone(),
                 is_bookmark: false,
             });
-        }
-    }
-    out
-}
-
-/// Urai argumen URL/berkas dari baris perintah (`%1` Default Browser) sambil
-/// mengabaikan flag `--*` seperti `--private`.
-pub fn parse_startup_urls(args: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw in args.iter().skip(1) {
-        let s = raw.trim().trim_matches('"');
-        if s.is_empty() || s.starts_with("--") {
-            continue;
-        }
-        let low = s.to_ascii_lowercase();
-        if low.starts_with("http://")
-            || low.starts_with("https://")
-            || low.starts_with("file://")
-            || low.starts_with("about:")
-        {
-            out.push(s.to_string());
-            continue;
-        }
-        let p = std::path::Path::new(s);
-        if p.exists() {
-            let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            let mut text = abs.to_string_lossy().replace('\\', "/");
-            if let Some(stripped) = text.strip_prefix("//?/") {
-                text = stripped.to_string();
-            }
-            out.push(format!("file:///{text}"));
-        } else if s.contains('.') && !s.contains(' ') {
-            out.push(format!("https://{s}"));
         }
     }
     out

@@ -2289,6 +2289,7 @@ impl PanelView {
 }
 
 /// Pesan ramah bila WebView2 Runtime tidak ada.
+#[allow(dead_code)]
 pub fn runtime_missing_message() -> &'static str {
     "WebView2 Runtime tidak ditemukan. Pasang Microsoft Edge WebView2 Runtime, lalu jalankan Launara lagi."
 }
