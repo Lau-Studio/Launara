@@ -161,6 +161,14 @@ Launara keeps dependencies strictly minimal—relying only on `windows` and `web
 
 ---
 
+<p align="center">
+  <a href="https://ko-fi.com/laustudio_">
+    <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Lau Studio on Ko-fi" height="36" />
+  </a>
+</p>
+
+---
+
 ## Brand & Principles
 
 - **Visual Identity:** Official name **Launara** with the pure monochrome **Orbit Wheel** mark (`#000000` and `#FFFFFF`). See [`assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md`](assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md) for guidelines.
