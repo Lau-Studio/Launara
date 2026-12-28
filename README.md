@@ -4,6 +4,8 @@
 
 **Launara** is a native Windows desktop browser by **Lau Studio**, built from scratch with Rust, Win32, Direct2D/DirectWrite, and Microsoft Edge WebView2. Designed to be fast, lightweight, and memory-efficient—without Electron—it keeps your browsing, research, and privacy strictly local on your device.
 
+![Launara Desktop Browser](assets/demo/launara-intro-preview.webp)
+
 [![Release](https://img.shields.io/github/v/release/Lau-Studio/Launara?style=flat&label=release&labelColor=111111&color=e5e5e5)](https://github.com/Lau-Studio/Launara/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Lau-Studio/Launara/total?style=flat&label=downloads&labelColor=111111&color=e5e5e5)](https://github.com/Lau-Studio/Launara/releases)
 [![Stars](https://img.shields.io/github/stars/Lau-Studio/Launara?style=flat&label=stars&labelColor=111111&color=e5e5e5)](https://github.com/Lau-Studio/Launara/stargazers)
@@ -12,8 +14,6 @@
 [![Release Build](https://github.com/Lau-Studio/Launara/actions/workflows/release.yml/badge.svg)](https://github.com/Lau-Studio/Launara/actions/workflows/release.yml)
 
 Windows Native · Rust · Zero Telemetry · 100% Clean-Room
-
-![Launara Desktop Browser](assets/demo/launara-intro-preview.webp)
 
 ---
 
