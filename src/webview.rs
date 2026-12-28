@@ -17,7 +17,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2DownloadOperation, ICoreWebView2Environment, ICoreWebView2Environment10,
     ICoreWebView2Environment8, ICoreWebView2Environment9, ICoreWebView2EnvironmentOptions,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
-    ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Settings2, ICoreWebView2Settings4,
+    ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Profile7, ICoreWebView2Settings2,
+    ICoreWebView2Settings4,
     ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_16, ICoreWebView2_19,
     ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_COLOR,
     COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_DOWNLOAD_STATE,
@@ -33,7 +34,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
+    BrowserExtensionRemoveCompletedHandler, BytesReceivedChangedEventHandler,
     CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, CoTaskMemPWSTR,
     ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
@@ -43,6 +45,7 @@ use webview2_com::{
     IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ProfileAddBrowserExtensionCompletedHandler, ProfileGetBrowserExtensionsCompletedHandler,
     SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
     WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
@@ -1006,6 +1009,7 @@ pub fn create_environment(
         Box::new(move |handler| unsafe {
             let options = CoreWebView2EnvironmentOptions::default();
             options.set_additional_browser_arguments(extra_args);
+            options.set_are_browser_extensions_enabled(true);
             let opts: ICoreWebView2EnvironmentOptions = options.into();
             if let Some(dir) = udf.as_deref() {
                 let wide = CoTaskMemPWSTR::from(dir);
@@ -2008,6 +2012,154 @@ impl TabView {
             let _ = self
                 .webview
                 .ExecuteScript(*js.as_ref().as_pcwstr(), &handler);
+        }
+    }
+
+    /// Pasang ekstensi browser (folder berisi `manifest.json`) ke profil WebView2 tab ini
+    /// melalui `ICoreWebView2Profile7::AddBrowserExtension`. Mengembalikan `(wv_id, name)`.
+    pub fn add_browser_extension(&self, folder: &std::path::Path) -> Result<(String, String), String> {
+        use windows::core::Interface;
+        let wv13 = self
+            .webview
+            .cast::<ICoreWebView2_13>()
+            .map_err(|_| "Runtime WebView2 terlalu lama (ICoreWebView2_13 tidak tersedia)".to_string())?;
+        let profile = unsafe { wv13.Profile() }
+            .map_err(|e| format!("Gagal mengambil profil WebView2: {e}"))?;
+        let profile7 = profile
+            .cast::<ICoreWebView2Profile7>()
+            .map_err(|_| "Runtime WebView2 belum mendukung Browser Extensions (ICoreWebView2Profile7)".to_string())?;
+        let folder_str = folder.to_string_lossy().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        ProfileAddBrowserExtensionCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| unsafe {
+                let wide = CoTaskMemPWSTR::from(folder_str.as_str());
+                profile7
+                    .AddBrowserExtension(*wide.as_ref().as_pcwstr(), &handler)
+                    .map_err(webview2_com::Error::WindowsError)
+            }),
+            Box::new(move |error_code, ext_opt| {
+                if let Err(e) = error_code {
+                    let _ = tx.send(Err(format!("AddBrowserExtension gagal: {e}")));
+                    return Ok(());
+                }
+                let Some(ext) = ext_opt else {
+                    let _ = tx.send(Err("Objek ekstensi WebView2 kosong".to_string()));
+                    return Ok(());
+                };
+                let mut id_p = PWSTR::null();
+                let mut name_p = PWSTR::null();
+                let id = unsafe {
+                    if ext.Id(&mut id_p).is_ok() {
+                        webview2_com::take_pwstr(id_p)
+                    } else {
+                        String::new()
+                    }
+                };
+                let name = unsafe {
+                    if ext.Name(&mut name_p).is_ok() {
+                        webview2_com::take_pwstr(name_p)
+                    } else {
+                        String::new()
+                    }
+                };
+                let _ = tx.send(Ok((id, name)));
+                Ok(())
+            }),
+        )
+        .map_err(|e| format!("{e:?}"))?;
+        rx.recv()
+            .unwrap_or_else(|_| Err("Respons AddBrowserExtension tidak diterima".to_string()))
+    }
+
+    /// Aktifkan atau nonaktifkan ekstensi di profil WebView2 berdasarkan `wv_id`.
+    pub fn set_browser_extension_enabled(&self, wv_id: &str, enabled: bool) {
+        use windows::core::Interface;
+        let Ok(wv13) = self.webview.cast::<ICoreWebView2_13>() else {
+            return;
+        };
+        let Ok(profile) = (unsafe { wv13.Profile() }) else {
+            return;
+        };
+        let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+            return;
+        };
+        let target = wv_id.to_string();
+        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list_opt| {
+            if hr.is_err() {
+                return Ok(());
+            }
+            let Some(list) = list_opt else {
+                return Ok(());
+            };
+            unsafe {
+                let mut count = 0u32;
+                if list.Count(&mut count).is_err() {
+                    return Ok(());
+                }
+                for i in 0..count {
+                    if let Ok(ext) = list.GetValueAtIndex(i) {
+                        let mut id_p = PWSTR::null();
+                        if ext.Id(&mut id_p).is_ok() {
+                            let id = webview2_com::take_pwstr(id_p);
+                            if id.eq_ignore_ascii_case(&target) {
+                                let h = BrowserExtensionEnableCompletedHandler::create(Box::new(|_| Ok(())));
+                                let _ = ext.Enable(enabled, &h);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = profile7.GetBrowserExtensions(&handler);
+        }
+    }
+
+    /// Lepas ekstensi dari profil WebView2 berdasarkan `wv_id`.
+    pub fn remove_browser_extension(&self, wv_id: &str) {
+        use windows::core::Interface;
+        let Ok(wv13) = self.webview.cast::<ICoreWebView2_13>() else {
+            return;
+        };
+        let Ok(profile) = (unsafe { wv13.Profile() }) else {
+            return;
+        };
+        let Ok(profile7) = profile.cast::<ICoreWebView2Profile7>() else {
+            return;
+        };
+        let target = wv_id.to_string();
+        let handler = ProfileGetBrowserExtensionsCompletedHandler::create(Box::new(move |hr, list_opt| {
+            if hr.is_err() {
+                return Ok(());
+            }
+            let Some(list) = list_opt else {
+                return Ok(());
+            };
+            unsafe {
+                let mut count = 0u32;
+                if list.Count(&mut count).is_err() {
+                    return Ok(());
+                }
+                for i in 0..count {
+                    if let Ok(ext) = list.GetValueAtIndex(i) {
+                        let mut id_p = PWSTR::null();
+                        if ext.Id(&mut id_p).is_ok() {
+                            let id = webview2_com::take_pwstr(id_p);
+                            if id.eq_ignore_ascii_case(&target) {
+                                let h = BrowserExtensionRemoveCompletedHandler::create(Box::new(|_| Ok(())));
+                                let _ = ext.Remove(&h);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = profile7.GetBrowserExtensions(&handler);
         }
     }
 

@@ -10,6 +10,7 @@
 mod ai_byok;
 mod app;
 mod bukti;
+mod extensions;
 mod hemat;
 mod home_page;
 mod ipc;

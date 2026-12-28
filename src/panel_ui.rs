@@ -60,6 +60,7 @@ pub fn render_html(app: &App) -> String {
         PanelTab::Hemat => render_hemat(app, en),
         PanelTab::Unduhan => render_unduhan(app, en),
         PanelTab::Byok => render_byok(app, en),
+        PanelTab::Ekstensi => render_ekstensi(app, en),
         PanelTab::Ai => String::new(),
     };
 
@@ -1224,5 +1225,128 @@ fn render_byok(app: &App, en: bool) -> String {
         if en { "Send" } else { "Kirim" },
         if en { "Send + Active Page Context" } else { "Kirim + Konteks Halaman Aktif" },
     ));
+    out
+}
+
+fn render_ekstensi(app: &App, en: bool) -> String {
+    let mut out = format!(
+        r#"<div class="sec-title"><span>{} ({})</span></div>
+<div class="card" style="padding:10px;gap:8px">
+  <div class="sub">{}</div>
+  <div class="input-row">
+    <input id="cwsInput" type="text" placeholder="{}" onkeydown="if(event.key==='Enter'){{var v=this.value.trim();if(v){{send('ext:install_cws:'+v);this.value='';}}}}">
+    <button class="btn-primary" style="flex:none;width:auto;padding:7px 12px" onclick="var el=document.getElementById('cwsInput');if(el.value.trim()){{send('ext:install_cws:'+el.value.trim());el.value='';}}">{}</button>
+  </div>
+  <div class="btn-row">
+    <button class="btn-sec" onclick="send('ext:load_unpacked')">{}</button>
+  </div>
+</div>"#,
+        if en { "Extensions" } else { "Ekstensi" },
+        app.extensions.len(),
+        if en {
+            "Install from Chrome Web Store (paste URL or 32-char ID) or load an unpacked developer folder."
+        } else {
+            "Pasang dari Chrome Web Store (tempel URL atau ID 32 huruf) atau muat folder developer unpacked."
+        },
+        if en { "Chrome Web Store URL or Extension ID..." } else { "URL Chrome Web Store atau ID Ekstensi..." },
+        if en { "Install" } else { "Pasang" },
+        if en { "Load Unpacked Folder..." } else { "Muat Folder Unpacked..." },
+    );
+
+    if app.ext_busy {
+        out.push_str(&format!(
+            r#"<div class="card"><div class="sub">⏳ {}</div></div>"#,
+            if en {
+                "Downloading & unpacking CRX3 package..."
+            } else {
+                "Mengunduh & mengekstrak paket CRX3..."
+            }
+        ));
+    } else if let Some(ref st) = app.ext_status {
+        out.push_str(&format!(
+            r#"<div class="card"><div class="sub">{}</div></div>"#,
+            esc(st)
+        ));
+    }
+
+    if app.extensions.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="empty"><b>{}</b>{}</div>"#,
+            if en { "No extensions installed" } else { "Belum ada ekstensi terpasang" },
+            if en {
+                "Paste a Chrome Web Store link above or click Load Unpacked Folder to add MV2/MV3 browser extensions."
+            } else {
+                "Tempel tautan Chrome Web Store di atas atau klik Muat Folder Unpacked untuk memasang ekstensi browser MV2/MV3."
+            }
+        ));
+        return out;
+    }
+
+    for ext in &app.extensions {
+        let src_badge = match ext.source {
+            crate::extensions::ExtensionSource::Cws => "CWS",
+            crate::extensions::ExtensionSource::Unpacked => "Unpacked",
+        };
+        let state_badge = if ext.enabled {
+            format!(
+                r#"<span class="badge green">{}</span>"#,
+                if en { "Enabled" } else { "Aktif" }
+            )
+        } else {
+            format!(
+                r#"<span class="badge muted">{}</span>"#,
+                if en { "Disabled" } else { "Nonaktif" }
+            )
+        };
+        let toggle_lbl = if ext.enabled {
+            if en { "Disable" } else { "Matikan" }
+        } else if en {
+            "Enable"
+        } else {
+            "Aktifkan"
+        };
+        let mut actions = format!(
+            r#"<button class="chip-btn {cls}" onclick="send('ext:toggle:{id}')">{toggle_lbl}</button>"#,
+            cls = if ext.enabled { "allow" } else { "" },
+            id = esc(&ext.id),
+        );
+        if ext.enabled && !ext.popup.is_empty() && !ext.wv_id.is_empty() {
+            actions.push_str(&format!(
+                r#"<button class="chip-btn" onclick="send('ext:popup:{}')">{}</button>"#,
+                esc(&ext.id),
+                if en { "Popup" } else { "Popup" }
+            ));
+        }
+        if ext.enabled && !ext.options.is_empty() && !ext.wv_id.is_empty() {
+            actions.push_str(&format!(
+                r#"<button class="chip-btn" onclick="send('ext:options:{}')">{}</button>"#,
+                esc(&ext.id),
+                if en { "Options" } else { "Opsi" }
+            ));
+        }
+        actions.push_str(&format!(
+            r#"<button class="chip-btn danger" onclick="send('ext:remove:{}')">{}</button>"#,
+            esc(&ext.id),
+            if en { "Remove" } else { "Hapus" }
+        ));
+        let desc_html = if ext.description.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<div class="sub">{}</div>"#, esc(&ext.description))
+        };
+        out.push_str(&format!(
+            r#"<div class="card">
+  <div class="meta">
+    <span class="badge muted">{src_badge} · v{}</span>
+    {state_badge}
+  </div>
+  <div class="title">{}</div>
+  {desc_html}
+  <div class="actions">{actions}</div>
+</div>"#,
+            esc(&ext.version),
+            esc(&ext.name),
+        ));
+    }
     out
 }

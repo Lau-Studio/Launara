@@ -3144,6 +3144,7 @@ fn draw_panel(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
         PanelTab::Hemat => tr(app, "Mode Hemat & RAM", "Memory & RAM"),
         PanelTab::Unduhan => tr(app, "Unduhan", "Downloads"),
         PanelTab::Byok => "BYOK AI",
+        PanelTab::Ekstensi => tr(app, "Ekstensi", "Extensions"),
     };
     let title_right = lay
         .panel_ai_send

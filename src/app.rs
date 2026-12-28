@@ -133,8 +133,11 @@ const WM_ADDR_NAV: u32 = WM_APP + 12;
 const WM_BYOK_DONE: u32 = WM_APP + 13;
 const WM_LAZY_INIT: u32 = WM_APP + 14;
 const WM_UPDATE_DONE: u32 = WM_APP + 15;
+const WM_EXT_DONE: u32 = WM_APP + 16;
 
 static UPDATE_RESULT: std::sync::Mutex<Option<crate::updater::UpdateOutcome>> =
+    std::sync::Mutex::new(None);
+static EXT_INSTALL_RESULT: std::sync::Mutex<Option<Result<crate::extensions::ExtensionRecord, String>>> =
     std::sync::Mutex::new(None);
 const EN_CHANGE: u32 = 0x0300;
 const VK_UP_CODE: usize = 0x26;
@@ -270,6 +273,7 @@ pub enum PanelTab {
     Hemat,
     Unduhan,
     Byok,
+    Ekstensi,
 }
 
 impl PanelTab {
@@ -302,6 +306,8 @@ impl PanelTab {
             (PanelTab::Unduhan, false) => "Unduhan",
             (PanelTab::Unduhan, true) => "Downloads",
             (PanelTab::Byok, _) => "BYOK AI",
+            (PanelTab::Ekstensi, false) => "Ekstensi",
+            (PanelTab::Ekstensi, true) => "Extensions",
         }
     }
 }
@@ -600,6 +606,10 @@ pub struct App {
     update_checking: bool,
     update_available: Option<(String, String, Option<String>)>,
     update_note: Option<String>,
+    pub extensions: Vec<crate::extensions::ExtensionRecord>,
+    pub ext_busy: bool,
+    pub ext_status: Option<String>,
+    ext_synced_profiles: std::collections::HashSet<String>,
     pub search: SearchEngine,
     pub startup_restore: bool,
     pub show_bookmarks: bool,
@@ -1773,6 +1783,169 @@ return window.__lnrFindIdx+"/"+count;
         });
     }
 
+    /// Unduh & pasang ekstensi dari Chrome Web Store di background thread (non-blocking).
+    fn install_extension_cws(&mut self, input: String) {
+        if self.ext_busy || input.trim().is_empty() {
+            return;
+        }
+        let Some(data_dir) = launara_data_dir() else {
+            self.toast(
+                self.tr("Folder data tidak tersedia", "Data folder unavailable")
+                    .to_string(),
+            );
+            return;
+        };
+        self.ext_busy = true;
+        self.ext_status = None;
+        self.refresh_panel_ui();
+        let hwnd_val = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            let outcome = crate::extensions::install_from_cws(&data_dir, &input);
+            if let Ok(mut slot) = EXT_INSTALL_RESULT.lock() {
+                *slot = Some(outcome);
+            }
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(hwnd_val as *mut core::ffi::c_void)),
+                    WM_EXT_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
+    }
+
+    /// Muat ekstensi developer unpacked lewat dialog pemilih folder Windows.
+    fn load_extension_unpacked(&mut self) {
+        let title = self.tr(
+            "Pilih folder ekstensi (harus berisi manifest.json)",
+            "Select unpacked extension folder (must contain manifest.json)",
+        );
+        let Some(folder) = crate::extensions::pick_unpacked_folder(self.hwnd, title) else {
+            return;
+        };
+        match crate::extensions::load_unpacked_dir(&folder) {
+            Ok(rec) => self.finish_install_extension(rec),
+            Err(err) => {
+                self.ext_status = Some(err.clone());
+                self.toast(err);
+                self.refresh_panel_ui();
+            }
+        }
+    }
+
+    /// Daftarkan ekstensi yang baru diekstrak/dipilih ke WebView2 Profile7 & registry.
+    fn finish_install_extension(&mut self, mut rec: crate::extensions::ExtensionRecord) {
+        let mut reg_err: Option<String> = None;
+        if let Some(view) = self.active_view() {
+            match view.add_browser_extension(std::path::Path::new(&rec.path)) {
+                Ok((wv_id, _)) => {
+                    rec.wv_id = wv_id;
+                }
+                Err(e) => reg_err = Some(e),
+            }
+        }
+        if let Some(existing) = self.extensions.iter_mut().find(|e| e.id == rec.id) {
+            *existing = rec.clone();
+        } else {
+            self.extensions.push(rec.clone());
+        }
+        if let Some(dir) = launara_data_dir() {
+            crate::extensions::save_registry(&dir, &self.extensions);
+        }
+        let msg = if let Some(err) = reg_err {
+            format!("{} ({err})", rec.name)
+        } else {
+            format!(
+                "{}: {} v{}",
+                self.tr("Ekstensi terpasang", "Extension installed"),
+                rec.name,
+                rec.version
+            )
+        };
+        self.ext_status = Some(msg.clone());
+        self.toast(msg);
+        self.refresh_panel_ui();
+    }
+
+    /// Aktifkan/matikan ekstensi yang terpasang.
+    fn toggle_extension(&mut self, id: &str) {
+        let Some(pos) = self.extensions.iter().position(|e| e.id == id) else {
+            return;
+        };
+        let next = !self.extensions[pos].enabled;
+        self.extensions[pos].enabled = next;
+        let wv_id = self.extensions[pos].wv_id.clone();
+        let path = self.extensions[pos].path.clone();
+        if !wv_id.is_empty() {
+            for t in &self.tabs {
+                if let Some(ref v) = t.view {
+                    v.set_browser_extension_enabled(&wv_id, next);
+                }
+            }
+        } else if next {
+            if let Some(view) = self.active_view() {
+                if let Ok((new_id, _)) = view.add_browser_extension(std::path::Path::new(&path)) {
+                    self.extensions[pos].wv_id = new_id;
+                }
+            }
+        }
+        if let Some(dir) = launara_data_dir() {
+            crate::extensions::save_registry(&dir, &self.extensions);
+        }
+        self.refresh_panel_ui();
+    }
+
+    /// Buka halaman popup atau opsi ekstensi (`chrome-extension://<wv_id>/...`).
+    fn open_extension_page(&mut self, id: &str, options: bool) {
+        let Some(ext) = self.extensions.iter().find(|e| e.id == id) else {
+            return;
+        };
+        let url = if options {
+            ext.options_url()
+        } else {
+            ext.popup_url()
+        };
+        if let Some(u) = url {
+            self.new_tab(&u, Origin::Manual, 0);
+        } else {
+            self.toast(
+                self.tr(
+                    "Halaman ekstensi belum siap (buka tab web dulu)",
+                    "Extension page not ready yet (open a web tab first)",
+                )
+                .to_string(),
+            );
+        }
+    }
+
+    /// Hapus ekstensi dari WebView2, registry, dan hapus folder terkelola (khusus CWS).
+    fn remove_extension(&mut self, id: &str) {
+        let Some(pos) = self.extensions.iter().position(|e| e.id == id) else {
+            return;
+        };
+        let rec = self.extensions.remove(pos);
+        if !rec.wv_id.is_empty() {
+            for t in &self.tabs {
+                if let Some(ref v) = t.view {
+                    v.remove_browser_extension(&rec.wv_id);
+                }
+            }
+        }
+        if let Some(dir) = launara_data_dir() {
+            crate::extensions::remove_extension_files(&dir, &rec);
+            crate::extensions::save_registry(&dir, &self.extensions);
+        }
+        let msg = format!(
+            "{}: {}",
+            self.tr("Ekstensi dihapus", "Extension removed"),
+            rec.name
+        );
+        self.ext_status = Some(msg.clone());
+        self.toast(msg);
+        self.refresh_panel_ui();
+    }
+
     /// Kirim pesan ke API BYOK di background thread menggunakan kunci dari Credential Manager.
     fn send_byok_chat(&mut self, prompt: String) {
         if prompt.trim().is_empty() || self.byok_busy {
@@ -2033,7 +2206,7 @@ return window.__lnrFindIdx+"/"+count;
             PanelTab::Klaim => self.klaim_entries(),
             PanelTab::Pantau => self.pantau_entries(),
             PanelTab::Izin => self.izin_entries(),
-            PanelTab::Hemat | PanelTab::Unduhan | PanelTab::Byok => Vec::new(),
+            PanelTab::Hemat | PanelTab::Unduhan | PanelTab::Byok | PanelTab::Ekstensi => Vec::new(),
         }
     }
 
@@ -3335,6 +3508,30 @@ return window.__lnrFindIdx+"/"+count;
             self.send_byok_chat(prompt.trim().to_string());
             return;
         }
+        if let Some(input) = msg.strip_prefix("ext:install_cws:") {
+            self.install_extension_cws(input.trim().to_string());
+            return;
+        }
+        if msg == "ext:load_unpacked" {
+            self.load_extension_unpacked();
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("ext:toggle:") {
+            self.toggle_extension(id);
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("ext:popup:") {
+            self.open_extension_page(id, false);
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("ext:options:") {
+            self.open_extension_page(id, true);
+            return;
+        }
+        if let Some(id) = msg.strip_prefix("ext:remove:") {
+            self.remove_extension(id);
+            return;
+        }
         if let Some(prompt) = msg.strip_prefix("byok:send_page:") {
             let p = prompt.trim().to_string();
             let ask = if p.is_empty() {
@@ -4451,6 +4648,25 @@ return window.__lnrFindIdx+"/"+count;
                     if self.pending_clear_ruangs.remove(&ruang) {
                         let _ = view.clear_browsing_data_all();
                     }
+                    if !self.ext_synced_profiles.contains(&prof) && !self.extensions.is_empty() {
+                        self.ext_synced_profiles.insert(prof.clone());
+                        let mut changed = false;
+                        for ext in &mut self.extensions {
+                            if ext.enabled && std::path::Path::new(&ext.path).exists() {
+                                if let Ok((wv_id, _)) = view.add_browser_extension(std::path::Path::new(&ext.path)) {
+                                    if !wv_id.is_empty() && ext.wv_id != wv_id {
+                                        ext.wv_id = wv_id;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                        if changed {
+                            if let Some(dir) = launara_data_dir() {
+                                crate::extensions::save_registry(&dir, &self.extensions);
+                            }
+                        }
+                    }
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
                         if (tab.zoom - 1.0).abs() > 0.001 {
                             view.set_zoom(tab.zoom);
@@ -5087,6 +5303,7 @@ return window.__lnrFindIdx+"/"+count;
         const CMD_FULLSCREEN: usize = 5;
         const CMD_PRINT: usize = 6;
         const CMD_SETTINGS: usize = 7;
+        const CMD_EXTENSIONS: usize = 8;
         const CMD_GROUP_BASE: usize = 20;
 
         let lay = ui::layout(self);
@@ -5183,6 +5400,12 @@ return window.__lnrFindIdx+"/"+count;
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             add_item(
                 menu,
+                CMD_EXTENSIONS,
+                if en { "Extensions" } else { "Ekstensi" },
+                self.panel_open && self.panel_tab == PanelTab::Ekstensi,
+            );
+            add_item(
+                menu,
                 CMD_SETTINGS,
                 if en { "Settings" } else { "Pengaturan" },
                 self.settings_open,
@@ -5226,6 +5449,15 @@ return window.__lnrFindIdx+"/"+count;
             CMD_PRINT => {
                 if let Some(v) = self.active_view() {
                     v.show_print_ui();
+                }
+            }
+            CMD_EXTENSIONS => {
+                if self.panel_open && self.panel_tab == PanelTab::Ekstensi {
+                    self.panel_open = false;
+                    self.layout_children();
+                    self.invalidate();
+                } else {
+                    self.show_panel(PanelTab::Ekstensi);
                 }
             }
             CMD_SETTINGS => {
@@ -8385,6 +8617,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 app.invalidate();
                 LRESULT(0)
             }
+            WM_EXT_DONE => {
+                app.ext_busy = false;
+                let res = EXT_INSTALL_RESULT.lock().ok().and_then(|mut s| s.take());
+                if let Some(outcome) = res {
+                    match outcome {
+                        Ok(rec) => app.finish_install_extension(rec),
+                        Err(err) => {
+                            app.ext_status = Some(err.clone());
+                            app.toast(err);
+                        }
+                    }
+                }
+                if app.panel_open && app.panel_tab == PanelTab::Ekstensi {
+                    app.refresh_panel_ui();
+                }
+                LRESULT(0)
+            }
             WM_LAZY_INIT => {
                 let urls = std::mem::take(&mut app.pending_startup_urls);
                 if !app.firstrun_open || !urls.is_empty() {
@@ -8949,6 +9198,12 @@ pub fn run() -> Result<(), String> {
             update_checking: false,
             update_available: None,
             update_note: None,
+            extensions: launara_data_dir()
+                .map(|d| crate::extensions::load_registry(&d))
+                .unwrap_or_default(),
+            ext_busy: false,
+            ext_status: None,
+            ext_synced_profiles: std::collections::HashSet::new(),
             search: cfg.search,
             startup_restore: cfg.startup_restore,
             show_bookmarks: cfg.show_bookmarks,
@@ -9305,6 +9560,17 @@ fn dispatch_browser_shortcut(app: &mut App, ctrl: bool, shift: bool, alt: bool, 
             (true, false, 0x55) if shift => {
                 // Ctrl+Shift+U: buka Burn Tab sementara.
                 app.new_burn_tab();
+                true
+            }
+            (true, false, 0x45) if shift => {
+                // Ctrl+Shift+E: buka/tutup panel Ekstensi.
+                if app.panel_open && app.panel_tab == PanelTab::Ekstensi {
+                    app.panel_open = false;
+                    app.layout_children();
+                    app.invalidate();
+                } else {
+                    app.show_panel(PanelTab::Ekstensi);
+                }
                 true
             }
             (true, _, 0x54) if shift => {

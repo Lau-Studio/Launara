@@ -4,7 +4,7 @@
 
 **Launara** is a native Windows desktop browser by **Lau Studio**, built from scratch with Rust, Win32, Direct2D/DirectWrite, and Microsoft Edge WebView2. Designed to be fast, lightweight, and memory-efficient—without Electron—it keeps your browsing, research, and privacy strictly local on your device.
 
-`v1.5.0` · Windows Native · Rust · Zero Telemetry · MIT License
+`v2.0.0` · Windows Native · Rust · Zero Telemetry · MIT License
 
 ---
 
@@ -48,6 +48,7 @@
   - **Visible Permissions:** Review and manage camera, microphone, location, and notification permissions per site.
 - **Flexible AI Integration:** Use web-based AI tools in the side panel or connect your own API key (**BYOK**) stored securely in Windows Credential Manager.
 - **Tab & Download Controls:**
+  - **Browser Extensions (CRX3 & Unpacked):** Install MV2/MV3 extensions directly from the Chrome Web Store (by URL or 32-character ID) or load local unpacked developer folders, with enable/disable, popup/options launcher, and clean removal via the **Extensions** side panel.
   - **Colored Tab Groups & Burn Tabs:** Group tabs by color or open ephemeral Burn Tabs that leave no history behind—accessible in 1 click via the **Quick Menu (`...`)** or tab right-click menu.
   - **Reader Mode & Picture-in-Picture:** Read articles without clutter or pop videos out into a floating player.
   - **Download Manager:** Real-time transfer speed, ETA, pause/resume/cancel, custom save folder or ask-every-time prompt, persistent download history, and close confirmation while downloads are active.
@@ -72,6 +73,7 @@
 | `Ctrl+P` | Print page |
 | `Alt+R` | Toggle Reader Mode |
 | `Alt+P` | Toggle Picture-in-Picture |
+| `Ctrl+Shift+E` | Toggle Extensions panel |
 
 > All major features (Tab Groups, Burn Tabs, Private Window, Reader Mode, PiP, FullScreen, and Settings) are also directly accessible by mouse via the **Quick Menu (`...`)** at the top of the sidebar or by right-clicking any tab.
 
@@ -133,6 +135,7 @@ Launara keeps dependencies strictly minimal—relying only on `windows` and `web
 | `src/settings.rs` | `config.txt` persistence, search engines, DoH, URL privacy, and site whitelist |
 | `src/store.rs` | Atomic local storage (`data.txt`) for workspaces, tabs, groups, history, downloads, notes, and prompts |
 | `src/bukti.rs` | Evidence Capsules, Claims Book, Page Monitor, and site permission records |
+| `src/extensions.rs` | Chrome Web Store CRX3/CRX2 unpacker, `manifest.json` parser, unpacked loader, and extension registry |
 | `src/prompt.rs` | Local versioned Prompt Box |
 | `src/theme.rs` | Color palettes and appearance theme definitions |
 | `src/ai_byok.rs` | Native WinHTTP BYOK AI client and Windows Credential Manager integration |
