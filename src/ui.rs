@@ -105,6 +105,10 @@ pub enum Hit {
     ForceHttpsToggle,
     StripTrackersToggle,
     BlockTrackersToggle,
+    DohToggle,
+    PasswordAutosaveToggle,
+    BlockAutoplayToggle,
+    ClearOnExitToggle,
     AdblockAllowDelete(usize),
     ClearData,
     OpenDataFolder,
@@ -1176,6 +1180,14 @@ fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsGeometry {
             hits.push((Hit::ForceHttpsToggle, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::StripTrackersToggle, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::DohToggle, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::PasswordAutosaveToggle, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::BlockAutoplayToggle, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::ClearOnExitToggle, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::OpenIzinPanel, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
@@ -3392,6 +3404,58 @@ fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
                     "Strip URL tracker parameters",
                 ),
                 app.strip_trackers,
+                hover,
+                c,
+            ),
+            Hit::DohToggle => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "DNS over HTTPS (DoH) otomatis",
+                    "Automatic DNS over HTTPS (DoH)",
+                ),
+                app.doh_enabled,
+                hover,
+                c,
+            ),
+            Hit::PasswordAutosaveToggle => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Simpan sandi & isi otomatis",
+                    "Save passwords & autofill",
+                ),
+                app.password_autosave,
+                hover,
+                c,
+            ),
+            Hit::BlockAutoplayToggle => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Blokir autoplay media",
+                    "Block media autoplay",
+                ),
+                app.block_autoplay,
+                hover,
+                c,
+            ),
+            Hit::ClearOnExitToggle => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Hapus data otomatis saat keluar",
+                    "Clear browsing data on exit",
+                ),
+                app.clear_on_exit,
                 hover,
                 c,
             ),

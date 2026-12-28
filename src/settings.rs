@@ -106,10 +106,11 @@ impl Language {
     }
 
     pub fn from_code(code: &str) -> Language {
-        if code.trim().eq_ignore_ascii_case("en") {
-            Language::English
-        } else {
+        let c = code.trim();
+        if c.eq_ignore_ascii_case("id") || c.eq_ignore_ascii_case("indonesia") {
             Language::Indonesia
+        } else {
+            Language::English
         }
     }
 
@@ -255,6 +256,14 @@ pub struct Config {
     pub strip_trackers: bool,
     /// Blokir request pelacak & skrip iklan pihak ketiga ringan (WebResourceRequested).
     pub block_trackers: bool,
+    /// Aktifkan DNS over HTTPS (DoH) otomatis di WebView2 Local State.
+    pub doh_enabled: bool,
+    /// Aktifkan penyimpanan sandi & isi otomatis bawaan WebView2.
+    pub password_autosave: bool,
+    /// Hapus data browsing otomatis saat jendela Launara ditutup.
+    pub clear_on_exit: bool,
+    /// Blokir pemutaran media otomatis sebelum pengguna berinteraksi.
+    pub block_autoplay: bool,
     pub language: Language,
     /// Layanan AI pilihan pengguna untuk Panel AI (F10).
     pub ai_service: AiService,
@@ -277,7 +286,11 @@ impl Default for Config {
             force_https: false,
             strip_trackers: false,
             block_trackers: true,
-            language: Language::Indonesia,
+            doh_enabled: true,
+            password_autosave: true,
+            clear_on_exit: false,
+            block_autoplay: false,
+            language: Language::English,
             ai_service: AiService::ChatGpt,
             ai_custom_url: String::new(),
         }
@@ -335,6 +348,10 @@ pub fn parse_config(content: &str) -> Config {
             "paksa_https" => cfg.force_https = parse_bool(value, cfg.force_https),
             "bersihkan_tracker" => cfg.strip_trackers = parse_bool(value, cfg.strip_trackers),
             "blokir_pelacak" => cfg.block_trackers = parse_bool(value, cfg.block_trackers),
+            "doh" => cfg.doh_enabled = parse_bool(value, cfg.doh_enabled),
+            "simpan_sandi" => cfg.password_autosave = parse_bool(value, cfg.password_autosave),
+            "hapus_saat_keluar" => cfg.clear_on_exit = parse_bool(value, cfg.clear_on_exit),
+            "blokir_autoplay" => cfg.block_autoplay = parse_bool(value, cfg.block_autoplay),
             "bahasa" => cfg.language = Language::from_code(value),
             "layanan_ai" => cfg.ai_service = AiService::from_code(value),
             "url_ai_kustom" => cfg.ai_custom_url = value.to_string(),
@@ -354,7 +371,7 @@ pub fn render_config(cfg: &Config) -> String {
         format!("idle_menit={}", cfg.idle_minutes)
     };
     format!(
-        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
+        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
         cfg.theme,
         cfg.default_zoom,
         b(cfg.hemat),
@@ -367,6 +384,10 @@ pub fn render_config(cfg: &Config) -> String {
         b(cfg.force_https),
         b(cfg.strip_trackers),
         b(cfg.block_trackers),
+        b(cfg.doh_enabled),
+        b(cfg.password_autosave),
+        b(cfg.clear_on_exit),
+        b(cfg.block_autoplay),
         cfg.language.code(),
         cfg.ai_service.code(),
         cfg.ai_custom_url,
@@ -507,16 +528,90 @@ pub fn strip_trackers(url: &str) -> String {
     out
 }
 
-/// Naikkan http:// menjadi https://, kecuali localhost dan alamat
-/// IP lokal yang memang sering hanya HTTP saat pengembangan.
+fn is_private_lan_host(host: &str) -> bool {
+    if host == "localhost"
+        || host == "[::1]"
+        || host.ends_with(".local")
+        || host.starts_with("127.")
+        || host.starts_with("192.168.")
+        || host.starts_with("10.")
+    {
+        return true;
+    }
+    if let Some(rest) = host.strip_prefix("172.") {
+        if let Some((second, _)) = rest.split_once('.') {
+            if let Ok(n) = second.parse::<u8>() {
+                if (16..=31).contains(&n) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Naikkan http:// menjadi https://, kecuali localhost, `.local`, dan
+/// rentang IP privat RFC1918 (`10.x`, `172.16-31.x`, `192.168.x`, `127.x`).
 pub fn force_https(url: &str) -> String {
     let Some(rest) = url.strip_prefix("http://") else {
         return url.to_string();
     };
     match host_of(url).as_deref() {
-        Some("localhost") | Some("[::1]") => url.to_string(),
-        Some(host) if host.starts_with("127.") || host.starts_with("192.168.") => url.to_string(),
+        Some(host) if is_private_lan_host(host) => url.to_string(),
         _ => format!("https://{rest}"),
+    }
+}
+
+/// Terapkan opsi privasi URL berdasarkan flag langsung (dipakai juga di `NavigationStarting`).
+pub fn apply_url_privacy_flags(url: &str, force_https_on: bool, strip_trackers_on: bool) -> String {
+    let mut out = url.to_string();
+    if strip_trackers_on {
+        out = strip_trackers(&out);
+    }
+    if force_https_on {
+        out = force_https(&out);
+    }
+    out
+}
+
+/// Sinkronkan preferensi DNS over HTTPS (`dns_over_https.mode`) pada berkas
+/// `Local State` milik WebView2 (tanpa dependensi serde).
+pub fn sync_doh_local_state(user_data_dir: &std::path::Path, enabled: bool) {
+    let _ = std::fs::create_dir_all(user_data_dir);
+    let path = user_data_dir.join("Local State");
+    let mode = if enabled { "automatic" } else { "off" };
+    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    let updated = patch_doh_json(&existing, mode);
+    let tmp = user_data_dir.join("Local State.tmp");
+    if std::fs::write(&tmp, updated).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn patch_doh_json(raw: &str, mode: &str) -> String {
+    let trimmed = raw.trim();
+    let snippet = format!("\"dns_over_https\":{{\"mode\":\"{mode}\"}}");
+    if trimmed.is_empty() || !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return format!("{{{snippet}}}");
+    }
+    if let Some(pos) = trimmed.find("\"dns_over_https\"") {
+        if let Some(brace_start_rel) = trimmed[pos..].find('{') {
+            let abs_start = pos + brace_start_rel;
+            if let Some(brace_end_rel) = trimmed[abs_start..].find('}') {
+                let abs_end = abs_start + brace_end_rel + 1;
+                let mut out = String::with_capacity(trimmed.len() + 32);
+                out.push_str(&trimmed[..pos]);
+                out.push_str(&snippet);
+                out.push_str(&trimmed[abs_end..]);
+                return out;
+            }
+        }
+    }
+    let inner = trimmed[1..trimmed.len() - 1].trim();
+    if inner.is_empty() {
+        format!("{{{snippet}}}")
+    } else {
+        format!("{{{inner},{snippet}}}")
     }
 }
 
@@ -624,6 +719,40 @@ pub const TRACKER_AD_DOMAINS: &[&str] = &[
     "tapad.com",
     "liadm.com",
     "id5-sync.com",
+    "ads.yahoo.com",
+    "adcolony.com",
+    "unityads.unity3d.com",
+    "applovin.com",
+    "vungle.com",
+    "inmobi.com",
+    "chartboost.com",
+    "ironsrc.com",
+    "flurry.com",
+    "bugsnag.com",
+    "logrocket.com",
+    "mouseflow.com",
+    "crazyegg.com",
+    "optimizely.com",
+    "kissmetrics.com",
+    "mc.yandex.ru",
+    "yandexadexchange.net",
+    "adroll.com",
+    "perfectaudience.com",
+    "teads.tv",
+    "gumgum.com",
+    "sovrn.com",
+    "lijit.com",
+    "yieldmo.com",
+    "triplelift.com",
+    "media.net",
+    "adblade.com",
+    "adsterra.com",
+    "exoclick.com",
+    "juicyads.com",
+    "trafficjunky.net",
+    "popcash.net",
+    "hilltopads.net",
+    "onclickads.net",
 ];
 
 fn host_matches(host: &str, domain: &str) -> bool {
@@ -702,11 +831,23 @@ mod tests {
             force_https: true,
             strip_trackers: true,
             block_trackers: false,
-            language: Language::English,
+            doh_enabled: false,
+            password_autosave: false,
+            clear_on_exit: true,
+            block_autoplay: true,
+            language: Language::Indonesia,
             ai_service: AiService::Claude,
             ai_custom_url: "https://example.com/ai".to_string(),
         };
         assert_eq!(parse_config(&render_config(&cfg)), cfg);
+        assert_eq!(Config::default().language, Language::English);
+        assert_eq!(force_https("http://10.0.0.5/app"), "http://10.0.0.5/app");
+        assert_eq!(force_https("http://172.20.1.2:8080"), "http://172.20.1.2:8080");
+        assert_eq!(force_https("http://printer.local/"), "http://printer.local/");
+        assert_eq!(force_https("http://172.32.0.1/"), "https://172.32.0.1/");
+        assert!(patch_doh_json("{}", "automatic").contains("\"mode\":\"automatic\""));
+        assert!(patch_doh_json("{\"a\":1,\"dns_over_https\":{\"mode\":\"automatic\"}}", "off")
+            .contains("\"mode\":\"off\""));
         // Config v0.1 dan v0.3 tetap terbaca, sisanya bawaan.
         let lama = parse_config("theme=3\n");
         assert_eq!(lama.theme, 3);

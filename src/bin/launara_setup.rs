@@ -1772,7 +1772,7 @@ fn main() {
             dpi,
             w: rc.right - rc.left,
             h: rc.bottom - rc.top,
-            en: false,
+            en: true,
             target_dir,
             webview2_ver: detect_webview2_runtime(),
             desktop_shortcut: true,

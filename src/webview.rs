@@ -16,16 +16,18 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Controller, ICoreWebView2Deferral, ICoreWebView2DownloadOperation,
     ICoreWebView2Environment, ICoreWebView2Environment10,
     ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2PermissionRequestedEventArgs,
-    ICoreWebView2Profile2, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_16,
-    ICoreWebView2_19, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8,
-    COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
-    COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
-    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
-    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
-    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
+    ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Settings4, ICoreWebView2_13,
+    ICoreWebView2_15, ICoreWebView2_16, ICoreWebView2_19, ICoreWebView2_2, ICoreWebView2_3,
+    ICoreWebView2_4, ICoreWebView2_8, COREWEBVIEW2_DOWNLOAD_STATE,
+    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
+    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BytesReceivedChangedEventHandler,
@@ -35,11 +37,11 @@ use webview2_com::{
     DownloadStartingEventHandler, ExecuteScriptCompletedHandler, FaviconChangedEventHandler,
     GetFaviconCompletedHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
-    NavigationCompletedEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, SourceChangedEventHandler,
-    StateChangedEventHandler, TrySuspendCompletedHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, WindowCloseRequestedEventHandler,
-    ZoomFactorChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    SourceChangedEventHandler, StateChangedEventHandler, TrySuspendCompletedHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
 };
 
 /// Pesan kustom saat panel samping HTML/CSS mengirim aksi via postMessage.
@@ -258,10 +260,15 @@ pub fn take_script_results() -> Vec<(usize, usize, String)> {
 static PERMISSION_DECISIONS: std::sync::Mutex<Vec<(String, i32, bool)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// State pemblokir pelacak ringan yang disinkronkan dari App.
+/// State pemblokir pelacak & privasi ringan yang disinkronkan dari App.
 static BLOCKER_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static BLOCKER_ALLOW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static BLOCKED_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PRIVACY_FORCE_HTTPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PRIVACY_STRIP_TRACKERS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static PRIVACY_PASSWORD_AUTOSAVE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
 
 pub fn set_tracker_blocker(enabled: bool, allowed: Vec<String>) {
     BLOCKER_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
@@ -269,6 +276,33 @@ pub fn set_tracker_blocker(enabled: bool, allowed: Vec<String>) {
         *list = allowed;
     }
 }
+
+pub fn set_privacy_flags(force_https: bool, strip_trackers: bool, password_autosave: bool) {
+    PRIVACY_FORCE_HTTPS.store(force_https, std::sync::atomic::Ordering::Relaxed);
+    PRIVACY_STRIP_TRACKERS.store(strip_trackers, std::sync::atomic::Ordering::Relaxed);
+    PRIVACY_PASSWORD_AUTOSAVE.store(password_autosave, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Skrip Cosmetic Ad Hiding ringan (adoptedStyleSheets + fallback style,
+/// tanpa polling `setInterval` boros CPU). Dipanggil hanya bila situs tidak
+/// masuk daftar pengecualian whitelist Launara.
+pub const COSMETIC_AD_HIDE_JS: &str = r#"(function(){
+if(window.__launaraCosmetic)return;window.__launaraCosmetic=1;
+const css="ins.adsbygoogle,[id^='google_ads_iframe'],[id^='div-gpt-ad'],[data-ad-slot],[data-ad-client],.adsbygoogle,.ad-slot,.ad-banner,.ad-container,.sponsored-ad,ytd-ad-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,#masthead-ad{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;}";
+try{if(document.adoptedStyleSheets){const s=new CSSStyleSheet();s.replaceSync(css);document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];return;}}catch(e){}
+try{const st=document.createElement('style');st.id='launara-cosmetic-css';st.textContent=css;(document.head||document.documentElement).appendChild(st);}catch(e){}
+})();"#;
+
+/// Skrip blokir autoplay media (event-driven, pause media yang mulai otomatis
+/// sebelum ada interaksi pengguna klik/sentuh/keyboard).
+pub const AUTOPLAY_BLOCK_JS: &str = r#"(function(){
+if(window.__launaraAutoplay)return;window.__launaraAutoplay=1;
+let interacted=false;
+const unlock=()=>{interacted=true;};
+['pointerdown','keydown','touchstart'].forEach(ev=>window.addEventListener(ev,unlock,{capture:true,once:true,passive:true}));
+document.addEventListener('play',e=>{if(!interacted&&e.target&&typeof e.target.pause==='function'){try{e.target.pause();}catch(_){}}},true);
+document.querySelectorAll('video,audio').forEach(m=>{if(!interacted&&!m.paused){try{m.pause();}catch(_){}}});
+})();"#;
 
 pub fn blocked_tracker_count() -> u64 {
     BLOCKED_COUNT.load(std::sync::atomic::Ordering::Relaxed)
@@ -630,6 +664,7 @@ pub struct TabView {
     token_window_close: i64,
     token_zoom_changed: i64,
     token_history_changed: i64,
+    token_nav_starting: i64,
 }
 
 /// Buat environment WebView2 bersama untuk semua tab.
@@ -779,6 +814,13 @@ pub fn create_tab_view(
             .add_NewWindowRequested(
                 &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
+                        // Blokir popup iklan yang tidak dipicu klik pengguna (`IsUserInitiated`).
+                        let mut user_init = windows::core::BOOL(1);
+                        if args.IsUserInitiated(&mut user_init).is_ok() && !user_init.as_bool() {
+                            let _ = args.SetHandled(true);
+                            BLOCKED_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            return Ok(());
+                        }
                         let mut pwstr = PWSTR::null();
                         let uri = if args.Uri(&mut pwstr).is_ok() {
                             CoTaskMemPWSTR::from(pwstr).to_string()
@@ -897,8 +939,20 @@ pub fn create_tab_view(
                 &mut token_permission,
             )
             .map_err(|e| format!("{e:?}"))?;
-        // Pemblokir pelacak & iklan pihak ketiga ringan (WebResourceRequested).
-        let _ = webview.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        // Pemblokir pelacak & iklan pihak ketiga per-domain (0 overhead IPC
+        // untuk semua request normal non-pelacak).
+        for domain in crate::settings::TRACKER_AD_DOMAINS {
+            let exact = CoTaskMemPWSTR::from(format!("*://{domain}/*").as_str());
+            let sub = CoTaskMemPWSTR::from(format!("*://*.{domain}/*").as_str());
+            let _ = webview.AddWebResourceRequestedFilter(
+                *exact.as_ref().as_pcwstr(),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            );
+            let _ = webview.AddWebResourceRequestedFilter(
+                *sub.as_ref().as_pcwstr(),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            );
+        }
         let _ = webview.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
                 if !BLOCKER_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1118,7 +1172,40 @@ pub fn create_tab_view(
     let mut token_window_close = 0i64;
     let mut token_zoom_changed = 0i64;
     let mut token_history_changed = 0i64;
+    let mut token_nav_starting = 0i64;
     unsafe {
+        let _ = webview.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+                let fh = PRIVACY_FORCE_HTTPS.load(std::sync::atomic::Ordering::Relaxed);
+                let st = PRIVACY_STRIP_TRACKERS.load(std::sync::atomic::Ordering::Relaxed);
+                if !fh && !st {
+                    return Ok(());
+                }
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut is_redir = windows::core::BOOL(0);
+                if args.IsRedirected(&mut is_redir).is_ok() && is_redir.as_bool() {
+                    return Ok(());
+                }
+                let mut pwstr = PWSTR::null();
+                let uri = if args.Uri(&mut pwstr).is_ok() {
+                    CoTaskMemPWSTR::from(pwstr).to_string()
+                } else {
+                    return Ok(());
+                };
+                let clean = crate::settings::apply_url_privacy_flags(&uri, fh, st);
+                if clean != uri {
+                    let _ = args.SetCancel(true);
+                    if let Some(wv) = sender {
+                        let wide = CoTaskMemPWSTR::from(clean.as_str());
+                        let _ = wv.Navigate(*wide.as_ref().as_pcwstr());
+                    }
+                }
+                Ok(())
+            })),
+            &mut token_nav_starting,
+        );
         let p = post;
         let _ = webview.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |_, _| {
@@ -1172,7 +1259,12 @@ pub fn create_tab_view(
         token_window_close,
         token_zoom_changed,
         token_history_changed,
+        token_nav_starting,
     };
+    view.apply_privacy_settings(
+        BLOCKER_ENABLED.load(std::sync::atomic::Ordering::Relaxed),
+        PRIVACY_PASSWORD_AUTOSAVE.load(std::sync::atomic::Ordering::Relaxed),
+    );
     view.navigate(url);
     Ok(view)
 }
@@ -1334,6 +1426,42 @@ impl TabView {
         }
     }
 
+    /// Terapkan TrackingPreventionLevel (BALANCED/NONE) & Password Autosave/Autofill.
+    pub fn apply_privacy_settings(&self, block_trackers: bool, password_autosave: bool) {
+        use windows::core::Interface;
+        unsafe {
+            if let Ok(wv13) = self.webview.cast::<ICoreWebView2_13>() {
+                if let Ok(profile) = wv13.Profile() {
+                    if let Ok(profile3) = profile.cast::<ICoreWebView2Profile3>() {
+                        let lvl = if block_trackers {
+                            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+                        } else {
+                            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE
+                        };
+                        let _ = profile3.SetPreferredTrackingPreventionLevel(lvl);
+                    }
+                }
+            }
+            if let Ok(settings) = self.webview.Settings() {
+                if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
+                    let _ = s4.SetIsPasswordAutosaveEnabled(password_autosave);
+                    let _ = s4.SetIsGeneralAutofillEnabled(password_autosave);
+                }
+            }
+        }
+    }
+
+    /// Jalankan skrip tanpa mengambil hasil (mis. cosmetic ad hiding / anti-autoplay).
+    pub fn run_script_fire_and_forget(&self, script: &str) {
+        let js = CoTaskMemPWSTR::from(script);
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+        unsafe {
+            let _ = self
+                .webview
+                .ExecuteScript(*js.as_ref().as_pcwstr(), &handler);
+        }
+    }
+
     /// Buka dialog cetak bawaan browser (`Ctrl+P`).
     pub fn show_print_ui(&self) {
         use windows::core::Interface;
@@ -1487,6 +1615,9 @@ impl TabView {
             let _ = self
                 .webview
                 .remove_HistoryChanged(self.token_history_changed);
+            let _ = self
+                .webview
+                .remove_NavigationStarting(self.token_nav_starting);
             let _ = self
                 .controller
                 .remove_ZoomFactorChanged(self.token_zoom_changed);

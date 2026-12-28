@@ -573,6 +573,10 @@ pub struct App {
     pub force_https: bool,
     pub strip_trackers: bool,
     pub block_trackers: bool,
+    pub doh_enabled: bool,
+    pub password_autosave: bool,
+    pub clear_on_exit: bool,
+    pub block_autoplay: bool,
     pub language: Language,
     /// Whitelist domain anti-tidur; kosong sampai pengguna menambah.
     pub awake: Vec<String>,
@@ -4956,11 +4960,22 @@ return window.__lnrFindIdx+"/"+count;
             return;
         };
         let (title, url) = (tab.title.clone(), tab.url.clone());
+        let en = self.language.is_en();
         let teks = if url.is_empty() || url == "about:blank" {
-            "Halaman ini tidak bisa di-bookmark"
+            if en {
+                "This page cannot be bookmarked"
+            } else {
+                "Halaman ini tidak bisa di-bookmark"
+            }
         } else if store::add_bookmark(&mut self.bookmarks, &title, &url) {
             self.dirty = true;
-            "Bookmark ditambahkan"
+            if en {
+                "Bookmark added"
+            } else {
+                "Bookmark ditambahkan"
+            }
+        } else if en {
+            "Already bookmarked"
         } else {
             "Sudah ada di bookmark"
         };
@@ -4974,7 +4989,11 @@ return window.__lnrFindIdx+"/"+count;
             self.dirty = true;
             self.hover = Hit::None;
             self.savings = Some((
-                "Bookmark dihapus".to_string(),
+                if self.language.is_en() {
+                    "Bookmark removed".to_string()
+                } else {
+                    "Bookmark dihapus".to_string()
+                },
                 Instant::now() + Duration::from_secs(6),
             ));
             self.invalidate_chrome();
@@ -5007,6 +5026,10 @@ return window.__lnrFindIdx+"/"+count;
             force_https: self.force_https,
             strip_trackers: self.strip_trackers,
             block_trackers: self.block_trackers,
+            doh_enabled: self.doh_enabled,
+            password_autosave: self.password_autosave,
+            clear_on_exit: self.clear_on_exit,
+            block_autoplay: self.block_autoplay,
             language: self.language,
             ai_service: self.ai_service,
             ai_custom_url: self.ai_custom_url.clone(),
@@ -5015,6 +5038,22 @@ return window.__lnrFindIdx+"/"+count;
 
     fn sync_tracker_blocker(&self) {
         webview::set_tracker_blocker(self.block_trackers, self.adblock_allow.clone());
+    }
+
+    fn sync_privacy_settings(&self) {
+        webview::set_privacy_flags(
+            self.force_https,
+            self.strip_trackers,
+            self.password_autosave,
+        );
+        for tab in &self.tabs {
+            if let Some(view) = &tab.view {
+                view.apply_privacy_settings(self.block_trackers, self.password_autosave);
+            }
+        }
+        if let Some(view) = &self.ai_view {
+            view.apply_privacy_settings(self.block_trackers, self.password_autosave);
+        }
     }
 
     /// 1-klik pengecualian blokir pelacak untuk domain tab aktif (atasi popup anti-adblock) + reload.
@@ -5189,9 +5228,16 @@ return window.__lnrFindIdx+"/"+count;
         self.close_ai_view();
         self.dirty = true;
         self.save_data();
+        let en = self.language.is_en();
         self.savings = Some((
             if cleared_any {
-                "Data browsing, cache & cookie semua Ruang dihapus".to_string()
+                if en {
+                    "Browsing data, cache & cookies cleared across all Spaces".to_string()
+                } else {
+                    "Data browsing, cache & cookie semua Ruang dihapus".to_string()
+                }
+            } else if en {
+                "Browsing data cleared; WebView2 profiles will clear on open".to_string()
             } else {
                 "Data browsing dihapus; profil WebView2 dibersihkan saat dibuka".to_string()
             },
@@ -5552,6 +5598,7 @@ return window.__lnrFindIdx+"/"+count;
             Hit::BlockTrackersToggle => {
                 self.block_trackers = !self.block_trackers;
                 self.sync_tracker_blocker();
+                self.sync_privacy_settings();
                 self.save_config();
                 self.invalidate();
             }
@@ -5565,11 +5612,37 @@ return window.__lnrFindIdx+"/"+count;
             }
             Hit::ForceHttpsToggle => {
                 self.force_https = !self.force_https;
+                self.sync_privacy_settings();
                 self.save_config();
                 self.invalidate();
             }
             Hit::StripTrackersToggle => {
                 self.strip_trackers = !self.strip_trackers;
+                self.sync_privacy_settings();
+                self.save_config();
+                self.invalidate();
+            }
+            Hit::DohToggle => {
+                self.doh_enabled = !self.doh_enabled;
+                if let Some(dir) = webview_data_dir() {
+                    settings::sync_doh_local_state(&dir, self.doh_enabled);
+                }
+                self.save_config();
+                self.invalidate();
+            }
+            Hit::PasswordAutosaveToggle => {
+                self.password_autosave = !self.password_autosave;
+                self.sync_privacy_settings();
+                self.save_config();
+                self.invalidate();
+            }
+            Hit::BlockAutoplayToggle => {
+                self.block_autoplay = !self.block_autoplay;
+                self.save_config();
+                self.invalidate();
+            }
+            Hit::ClearOnExitToggle => {
+                self.clear_on_exit = !self.clear_on_exit;
                 self.save_config();
                 self.invalidate();
             }
@@ -5996,7 +6069,11 @@ return window.__lnrFindIdx+"/"+count;
             }
             if index == self.active {
                 self.savings = Some((
-                    "Tab pulih otomatis dari crash".to_string(),
+                    if self.language.is_en() {
+                        "Tab recovered from crash".to_string()
+                    } else {
+                        "Tab pulih otomatis dari crash".to_string()
+                    },
                     Instant::now() + Duration::from_secs(5),
                 ));
             }
@@ -6094,10 +6171,20 @@ return window.__lnrFindIdx+"/"+count;
             }
         }
         if kind == webview::EVENT_NAV_DONE {
-            let host = favicon_host_key(&self.tabs[index].url);
-            if !host.is_empty() && !self.favicons.contains_key(&host) {
-                if let Some(view) = &self.tabs[index].view {
+            let url_now = self.tabs[index].url.clone();
+            let host = favicon_host_key(&url_now);
+            let whitelisted = settings::is_whitelisted(&self.adblock_allow, &url_now);
+            if let Some(view) = &self.tabs[index].view {
+                if !host.is_empty() && !self.favicons.contains_key(&host) {
                     view.fetch_favicon(self.hwnd, tab_id);
+                }
+                if !whitelisted && url_now.starts_with("http") {
+                    if self.block_trackers {
+                        view.run_script_fire_and_forget(webview::COSMETIC_AD_HIDE_JS);
+                    }
+                    if self.block_autoplay {
+                        view.run_script_fire_and_forget(webview::AUTOPLAY_BLOCK_JS);
+                    }
                 }
             }
         }
@@ -7437,7 +7524,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = KillTimer(Some(hwnd), TIMER_ID);
                 let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
                 let _ = KillTimer(Some(hwnd), ZEN_TIMER_ID);
-                app.save_data();
+                if app.clear_on_exit && !app.is_private {
+                    app.clear_browsing_data();
+                } else {
+                    app.save_data();
+                }
                 webview::deny_all_pending_permissions();
                 webview::complete_all_pending_popups();
                 if let Some(view) = app.pantau_view.take() {
@@ -7824,6 +7915,10 @@ pub fn run() -> Result<(), String> {
             force_https: cfg.force_https,
             strip_trackers: cfg.strip_trackers,
             block_trackers: cfg.block_trackers,
+            doh_enabled: cfg.doh_enabled,
+            password_autosave: cfg.password_autosave,
+            clear_on_exit: cfg.clear_on_exit,
+            block_autoplay: cfg.block_autoplay,
             language: cfg.language,
             settings_open: false,
             sidebar_open: true,
@@ -7877,6 +7972,9 @@ pub fn run() -> Result<(), String> {
         // Environment WebView2 di %APPDATA%\Launara\WebView2; gagal di sini
         // hampir selalu berarti WebView2 Runtime belum terpasang.
         let wv_dir = webview_data_dir();
+        if let Some(dir) = wv_dir.as_deref() {
+            settings::sync_doh_local_state(dir, cfg.doh_enabled);
+        }
         match webview::create_environment(wv_dir.as_deref()) {
             Ok(env) => app.env = Some(env),
             Err(e) => {
@@ -7896,6 +7994,7 @@ pub fn run() -> Result<(), String> {
         app.refresh_edit_font();
         app.sync_permission_decisions();
         app.sync_tracker_blocker();
+        app.sync_privacy_settings();
         // Pulihkan tab sesi lalu sebagai tab tidur tanpa controller;
         // hanya tab aktif ruang aktif yang benar-benar dimuat.
         for rec in &data.tabs {
