@@ -5523,7 +5523,12 @@ pub fn favicon_host_key(url: &str) -> String {
     host.trim_start_matches("www.").to_ascii_lowercase()
 }
 
+static CUSTOM_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 fn launara_data_dir() -> Option<PathBuf> {
+    if let Some(custom) = CUSTOM_DATA_DIR.get() {
+        return Some(custom.clone());
+    }
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
@@ -7159,6 +7164,29 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 /// Buat jendela, environment WebView2, tab pertama, lalu message loop.
 pub fn run() -> Result<(), String> {
     unsafe {
+        let raw_args: Vec<String> = std::env::args().collect();
+        let custom_dir = crate::ipc::parse_data_dir_arg(&raw_args).or_else(|| {
+            std::env::var_os("LAUNARA_DATA_DIR")
+                .map(PathBuf::from)
+                .filter(|p| !p.as_os_str().is_empty())
+        });
+        if let Some(ref dir) = custom_dir {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = CUSTOM_DATA_DIR.set(dir.clone());
+        }
+        let resolved_data_dir = launara_data_dir();
+        let default_appdata_dir =
+            std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("Launara"));
+        let is_isolated = custom_dir.is_some()
+            || match (&resolved_data_dir, &default_appdata_dir) {
+                (Some(cur), Some(def)) => cur != def,
+                _ => false,
+            };
+        let (mutex_name, class_name) =
+            crate::ipc::single_instance_names(resolved_data_dir.as_deref(), is_isolated);
+        let mutex_w: Vec<u16> = mutex_name.encode_utf16().chain(Some(0)).collect();
+        let class_w: Vec<u16> = class_name.encode_utf16().chain(Some(0)).collect();
+
         let instance = GetModuleHandleW(None)
             .map(|h| HINSTANCE(h.0))
             .map_err(|e| format!("{e:?}"))?;
@@ -7170,7 +7198,7 @@ pub fn run() -> Result<(), String> {
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
             hIcon: app_icon,
-            lpszClassName: w!("LaunaraMainWindow"),
+            lpszClassName: PCWSTR(class_w.as_ptr()),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             ..Default::default()
         };
@@ -7236,14 +7264,13 @@ pub fn run() -> Result<(), String> {
         };
         RegisterClassW(&corner_class);
 
-        let raw_args: Vec<String> = std::env::args().collect();
         let is_private = raw_args.iter().any(|a| a == "--private");
         let startup_urls = parse_startup_urls(&raw_args);
         let mut instance_mutex: Option<HANDLE> = None;
         if !is_private {
-            if let Ok(mtx) = CreateMutexW(None, false, w!("Local\\LaunaraSingleInstance")) {
+            if let Ok(mtx) = CreateMutexW(None, false, PCWSTR(mutex_w.as_ptr())) {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
-                    if let Ok(existing) = FindWindowW(w!("LaunaraMainWindow"), PCWSTR::null()) {
+                    if let Ok(existing) = FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) {
                         if !existing.is_invalid() {
                             let payload = startup_urls.join("\n");
                             let bytes = payload.as_bytes();
@@ -7276,7 +7303,7 @@ pub fn run() -> Result<(), String> {
         }
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
-            w!("LaunaraMainWindow"),
+            PCWSTR(class_w.as_ptr()),
             if is_private {
                 w!("Launara (Privat)")
             } else {
