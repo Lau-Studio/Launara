@@ -8,8 +8,9 @@
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_FLAG_SECURE,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
+    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::Security::Credentials::{
     CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE,
@@ -204,13 +205,60 @@ fn decode_json_str(s: &str) -> Option<String> {
                 '"' => out.push('"'),
                 '\\' => out.push('\\'),
                 '/' => out.push('/'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000C}'),
                 'n' => out.push('\n'),
                 'r' => out.push('\r'),
                 't' => out.push('\t'),
                 'u' => {
-                    let hex: String = chars.by_ref().take(4).collect();
+                    let mut look_hex = chars.clone();
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        if let Some(hc) = look_hex.next() {
+                            if hc.is_ascii_hexdigit() {
+                                hex.push(hc);
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if hex.len() != 4 {
+                        out.push('u');
+                        continue;
+                    }
+                    chars = look_hex;
                     if let Ok(code) = u32::from_str_radix(&hex, 16) {
-                        if let Some(c) = char::from_u32(code) {
+                        if (0xD800..0xDC00).contains(&code) {
+                            let mut it = chars.clone();
+                            if it.next() == Some('\\') && it.next() == Some('u') {
+                                let mut hex2 = String::with_capacity(4);
+                                for _ in 0..4 {
+                                    if let Some(c2) = it.next() {
+                                        if c2.is_ascii_hexdigit() {
+                                            hex2.push(c2);
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                }
+                                if hex2.len() == 4 {
+                                    if let Ok(low) = u32::from_str_radix(&hex2, 16) {
+                                        if (0xDC00..0xE000).contains(&low) {
+                                            let cp =
+                                                0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                            if let Some(c) = char::from_u32(cp) {
+                                                out.push(c);
+                                                chars = it;
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            out.push('\u{FFFD}');
+                        } else if (0xDC00..0xE000).contains(&code) {
+                            out.push('\u{FFFD}');
+                        } else if let Some(c) = char::from_u32(code) {
                             out.push(c);
                         }
                     }
@@ -307,6 +355,16 @@ pub fn send_chat(
             let _ = WinHttpCloseHandle(session);
             return Err("Permintaan ke API AI gagal (cek koneksi atau kunci API)".to_string());
         }
+        let mut status: u32 = 0;
+        let mut status_len = std::mem::size_of::<u32>() as u32;
+        let _ = WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut u32 as *mut core::ffi::c_void),
+            &mut status_len,
+            std::ptr::null_mut(),
+        );
 
         let mut resp = Vec::new();
         loop {
@@ -337,6 +395,12 @@ pub fn send_chat(
         let _ = WinHttpCloseHandle(session);
 
         let text = String::from_utf8_lossy(&resp);
+        if status > 0 && !(200..300).contains(&status) {
+            if let Some(err) = find_json_string_field(&text, "\"message\"") {
+                return Err(format!("HTTP {status}: {err}"));
+            }
+            return Err(format!("API AI mengembalikan HTTP {status}"));
+        }
         extract_reply(provider, &text)
     }
 }
@@ -375,6 +439,17 @@ mod tests {
         assert_eq!(
             extract_reply(ByokProvider::OpenAi, err).unwrap_err(),
             "Incorrect API key provided"
+        );
+        let emoji_reply = r#"{"choices":[{"message":{"content":"Siap \uD83D\uDE80 selesai!"}}]}"#;
+        assert_eq!(
+            extract_reply(ByokProvider::OpenAi, emoji_reply).unwrap(),
+            "Siap 🚀 selesai!"
+        );
+        // Truncated \u escape before closing quote must not swallow the closing quote.
+        let trunc_u = r#"{"error":{"code":"\u12","message":"Invalid token"}}"#;
+        assert_eq!(
+            extract_reply(ByokProvider::OpenAi, trunc_u).unwrap_err(),
+            "Invalid token"
         );
     }
 }

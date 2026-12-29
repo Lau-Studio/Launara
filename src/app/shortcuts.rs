@@ -8,8 +8,8 @@ use super::*;
 pub(super) fn handle_shortcut(app: &mut App, vk: usize) -> bool {
     unsafe {
         let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-        let shift = GetKeyState(0x10) < 0; // VK_SHIFT
-        let alt = GetKeyState(VK_LMENU.0 as i32) < 0;
+        let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+        let alt = GetKeyState(VK_MENU.0 as i32) < 0;
         let focus = GetFocus();
         // Esc menutup fullscreen browser / Pengaturan / fokus chrome.
         if vk == VK_ESCAPE.0 as usize && app.browser_fullscreen {
@@ -93,10 +93,8 @@ pub(super) fn dispatch_browser_shortcut(
     unsafe {
         match (ctrl, alt, vk) {
             (false, false, 0x74) => {
-                // F5: muat ulang tab aktif.
-                if let Some(v) = app.active_view() {
-                    v.reload();
-                }
+                // F5: muat ulang tab aktif (termasuk retry halaman error & beranda).
+                app.reload_active();
                 true
             }
             (false, false, 0x7A) => {
@@ -226,34 +224,34 @@ pub(super) fn dispatch_browser_shortcut(
                 }
                 true
             }
-            (true, _, 0x54) if shift => {
+            (true, false, 0x54) if shift => {
                 // Ctrl+Shift+T: buka kembali tab tertutup terakhir.
                 app.reopen_closed_tab();
                 true
             }
-            (true, _, 0x54) => {
+            (true, false, 0x54) => {
                 // Ctrl+T
                 app.refresh_edit_font();
                 let home = app.home_url();
                 app.new_tab(&home, Origin::Manual, 0);
                 true
             }
-            (true, _, 0xBB | 0x6B) => {
+            (true, false, 0xBB | 0x6B) => {
                 // Ctrl++ / Ctrl+Numpad+
                 app.adjust_zoom(1);
                 true
             }
-            (true, _, 0xBD | 0x6D) => {
+            (true, false, 0xBD | 0x6D) => {
                 // Ctrl+- / Ctrl+Numpad-
                 app.adjust_zoom(-1);
                 true
             }
-            (true, _, 0x30 | 0x60) => {
+            (true, false, 0x30 | 0x60) => {
                 // Ctrl+0 / Ctrl+Numpad0
                 app.adjust_zoom(0);
                 true
             }
-            (true, _, 0xBC) => {
+            (true, false, 0xBC) => {
                 // Ctrl+, : panel Pengaturan.
                 app.settings_open = !app.settings_open;
                 app.ruang_menu_open = false;
@@ -261,18 +259,18 @@ pub(super) fn dispatch_browser_shortcut(
                 app.invalidate();
                 true
             }
-            (true, _, 0x4B) if shift => {
+            (true, false, 0x4B) if shift => {
                 // Ctrl+Shift+K: kapsul bukti dari teks terpilih.
                 app.buat_kapsul();
                 true
             }
-            (true, _, 0x42) if shift => {
+            (true, false, 0x42) if shift => {
                 // Ctrl+Shift+B: toggle mode FullScreen (sembunyikan penuh rel kiri 46px + sidebar).
                 let next = !app.zen_mode;
                 app.set_zen_mode(next);
                 true
             }
-            (true, _, 0x42) => {
+            (true, false, 0x42) => {
                 // Ctrl+B: buka/tutup sidebar kiri (keluar FullScreen bila sedang aktif).
                 if app.zen_mode {
                     app.sidebar_open = true;
@@ -285,22 +283,22 @@ pub(super) fn dispatch_browser_shortcut(
                 }
                 true
             }
-            (true, _, 0x44) => {
+            (true, false, 0x44) => {
                 // Ctrl+D: bookmark halaman tab aktif.
                 app.add_current_bookmark();
                 true
             }
-            (true, _, 0x46) => {
+            (true, false, 0x46) => {
                 // Ctrl+F: cari di halaman.
                 app.open_find();
                 true
             }
-            (true, _, 0x4A) => {
+            (true, false, 0x4A) => {
                 // Ctrl+J: panel samping buka/tutup
                 app.toggle_panel();
                 true
             }
-            (true, _, 0x41) if shift => {
+            (true, false, 0x41) if shift => {
                 // Ctrl+Shift+A: Panel AI
                 if app.panel_open && app.panel_tab == PanelTab::Ai {
                     app.hide_panel();
@@ -309,17 +307,17 @@ pub(super) fn dispatch_browser_shortcut(
                 }
                 true
             }
-            (true, _, 0x4E) if shift => {
+            (true, false, 0x4E) if shift => {
                 // Ctrl+Shift+N: Jendela Privat (InPrivate) baru
                 app.launch_private_window();
                 true
             }
-            (true, _, 0x57) => {
+            (true, false, 0x57) => {
                 // Ctrl+W
                 app.close_tab(app.active);
                 true
             }
-            (true, _, 0x4C) => {
+            (true, false, 0x4C) => {
                 // Ctrl+L: fokus address bar dan pilih semua teks (keluar FullScreen bila aktif).
                 if app.zen_mode {
                     app.set_zen_mode(false);
@@ -328,20 +326,24 @@ pub(super) fn dispatch_browser_shortcut(
                 SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                 true
             }
-            (true, _, 0x52) => {
+            (true, false, 0x52) => {
                 // Ctrl+R
-                if let Some(v) = app.active_view() {
-                    v.reload();
-                }
+                app.reload_active();
                 true
             }
-            (_, true, v) if v == VK_LEFT.0 => {
+            (false, true, v) if v == VK_LEFT.0 => {
+                if let Some(tab) = app.tabs.get_mut(app.active) {
+                    tab.showing_error = false;
+                }
                 if let Some(view) = app.active_view() {
                     view.go_back();
                 }
                 true
             }
-            (_, true, v) if v == VK_RIGHT.0 => {
+            (false, true, v) if v == VK_RIGHT.0 => {
+                if let Some(tab) = app.tabs.get_mut(app.active) {
+                    tab.showing_error = false;
+                }
                 if let Some(view) = app.active_view() {
                     view.go_forward();
                 }
@@ -367,7 +369,7 @@ pub fn next_zoom(current: f64, dir: i32) -> f64 {
                 return step;
             }
         }
-        *ZOOM_STEPS.last().unwrap()
+        ZOOM_STEPS[ZOOM_STEPS.len() - 1]
     } else {
         for &step in ZOOM_STEPS.iter().rev() {
             if step < current - 0.005 {
@@ -418,7 +420,7 @@ pub fn address_suggestions(
     history: &[HistEntry],
     limit: usize,
 ) -> Vec<Suggestion> {
-    let q = query.trim().to_ascii_lowercase();
+    let q = query.trim().to_lowercase();
     if q.is_empty() || limit == 0 {
         return Vec::new();
     }
@@ -427,7 +429,7 @@ pub fn address_suggestions(
         if out.len() >= limit {
             break;
         }
-        if (b.url.to_ascii_lowercase().contains(&q) || b.title.to_ascii_lowercase().contains(&q))
+        if (b.url.to_lowercase().contains(&q) || b.title.to_lowercase().contains(&q))
             && !out.iter().any(|s: &Suggestion| s.url == b.url)
         {
             out.push(Suggestion {
@@ -445,7 +447,7 @@ pub fn address_suggestions(
         if out.len() >= limit {
             break;
         }
-        if (h.url.to_ascii_lowercase().contains(&q) || h.title.to_ascii_lowercase().contains(&q))
+        if (h.url.to_lowercase().contains(&q) || h.title.to_lowercase().contains(&q))
             && !out.iter().any(|s: &Suggestion| s.url == h.url)
         {
             out.push(Suggestion {

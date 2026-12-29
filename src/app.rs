@@ -51,8 +51,8 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC,
     DeleteObject, EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient,
     SelectObject, SetBkColor, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, FONT_CHARSET, FONT_CLIP_PRECISION,
-    FONT_OUTPUT_PRECISION, FONT_QUALITY, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, OPAQUE,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, DIB_RGB_COLORS, FONT_CHARSET,
+    FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, OPAQUE,
     PAINTSTRUCT,
 };
 use windows::Win32::System::DataExchange::{
@@ -66,7 +66,8 @@ use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE,
-    TME_NONCLIENT, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_LMENU, VK_RETURN, VK_RIGHT,
+    TME_NONCLIENT, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -78,16 +79,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowTextW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CW_USEDEFAULT,
     EN_KILLFOCUS, EN_SETFOCUS, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW,
-    IDC_HAND, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SM_CXFRAME,
-    SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, ULW_ALPHA,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
-    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT,
-    WM_RBUTTONDOWN, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
-    WS_POPUP, WS_VISIBLE,
+    IDC_HAND, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SIZE_MAXIMIZED,
+    SIZE_MINIMIZED, SIZE_RESTORED, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_CTLCOLOREDIT, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST,
+    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_VISIBLE,
 };
 
 /// Tag `COPYDATASTRUCT.dwData` untuk meneruskan URL `%1` antar-proses Launara.
@@ -208,6 +210,8 @@ pub struct Tab {
     pub group_color: u8,
     /// Burn Tab sementara: tidak disimpan ke `data.txt`, hangus saat ditutup.
     pub burn: bool,
+    /// Tab sedang menampilkan halaman error sintetis (`NavigateToString`).
+    pub showing_error: bool,
 }
 
 impl Tab {
@@ -621,6 +625,7 @@ pub struct App {
     pub ext_busy: bool,
     pub ext_status: Option<String>,
     ext_synced_profiles: std::collections::HashSet<String>,
+    removed_ext_wv_ids: Vec<String>,
     ext_popup_hwnd: Option<HWND>,
     ext_popover_hwnd: Option<HWND>,
     ext_popover_view: Option<webview::PanelView>,
@@ -694,6 +699,8 @@ pub struct App {
     pub favicons: std::collections::HashMap<String, Vec<u8>>,
     /// Fullscreen dari elemen web (mis. video YouTube).
     pub html_fullscreen: bool,
+    /// ID tab yang sedang memegang HTML fullscreen (mendukung panel kiri maupun kanan Split View).
+    html_fullscreen_tab: Option<usize>,
     /// Fullscreen browser via F11.
     pub browser_fullscreen: bool,
     /// State jendela sebelum masuk fullscreen agar bisa dipulihkan utuh.
@@ -910,10 +917,7 @@ impl App {
                 let _ = DeleteObject(hbm.into());
             }
             let _ = DeleteDC(hdc_mem);
-            let _ = ShowWindow(
-                self.corner_hwnd,
-                windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(4),
-            );
+            let _ = ShowWindow(self.corner_hwnd, SW_SHOWNOACTIVATE);
         }
     }
 
@@ -1025,10 +1029,7 @@ impl App {
                     };
                     let _ = DwmExtendFrameIntoClientArea(self.peek_hwnd, &sheet);
                     apply_acrylic_blur(self.peek_hwnd, self.peek_acrylic_abgr());
-                    let _ = ShowWindow(
-                        self.peek_hwnd,
-                        windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(4),
-                    );
+                    let _ = ShowWindow(self.peek_hwnd, SW_SHOWNOACTIVATE);
                     self.peek_shown = true;
                 }
                 let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
@@ -1152,11 +1153,8 @@ impl App {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
                 if !self.popup_shown {
-                    // SW_SHOWNOACTIVATE (4): tampilkan dropdown tanpa mencuri fokus ketik dari EDIT.
-                    let _ = ShowWindow(
-                        self.popup,
-                        windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(4),
-                    );
+                    // SW_SHOWNOACTIVATE: tampilkan dropdown tanpa mencuri fokus ketik dari EDIT.
+                    let _ = ShowWindow(self.popup, SW_SHOWNOACTIVATE);
                     self.popup_shown = true;
                 }
                 let _ = InvalidateRect(Some(self.popup), None, false);
@@ -1195,10 +1193,7 @@ impl App {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
                 if !self.popup_shown {
-                    let _ = ShowWindow(
-                        self.popup,
-                        windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD(4),
-                    );
+                    let _ = ShowWindow(self.popup, SW_SHOWNOACTIVATE);
                     self.popup_shown = true;
                 }
                 let _ = InvalidateRect(Some(self.popup), None, false);
@@ -1384,12 +1379,17 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         let Some(env) = self.env.clone() else {
-            for req in reqs {
-                drop(req);
-            }
             return;
         };
+        let dark: i32 = if self.theme_is_dark() { 1 } else { 0 };
         for req in reqs {
+            let opener_ruang = self
+                .tabs
+                .iter()
+                .find(|t| t.id == req.tab_id)
+                .map(|t| t.ruang)
+                .unwrap_or(self.active_ruang);
+            let prof = webview::profile_name_for_ruang(opener_ruang, self.is_private);
             let (pw, ph) = (self.scale(req.width), self.scale(req.height));
             let mut wr = RECT::default();
             unsafe {
@@ -1418,7 +1418,6 @@ return window.__lnrFindIdx+"/"+count;
                 ) else {
                     continue;
                 };
-                let dark: i32 = 1;
                 let _ = DwmSetWindowAttribute(
                     popup_hwnd,
                     DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -1427,7 +1426,14 @@ return window.__lnrFindIdx+"/"+count;
                 );
                 let mut rc = RECT::default();
                 let _ = GetClientRect(popup_hwnd, &mut rc);
-                if let Ok(view) = webview::attach_popup_window(&env, popup_hwnd, req) {
+                if let Ok(view) = webview::attach_popup_window(
+                    &env,
+                    popup_hwnd,
+                    req,
+                    Some(&prof),
+                    self.is_private,
+                ) {
+                    view.set_default_bg(theme::colors(self.theme).bar);
                     view.set_bounds(rc);
                     let boxed = Box::into_raw(Box::new(view));
                     SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, boxed as isize);
@@ -1556,7 +1562,7 @@ return window.__lnrFindIdx+"/"+count;
                 FONT_CHARSET(0),
                 FONT_OUTPUT_PRECISION(0),
                 FONT_CLIP_PRECISION(0),
-                FONT_QUALITY(5),
+                CLEARTYPE_QUALITY,
                 0,
                 PCWSTR(wide.as_ptr()),
             );
@@ -2657,10 +2663,45 @@ return window.__lnrFindIdx+"/"+count;
                 let _ = ShowWindow(self.content_host, SW_SHOW);
             }
             self.sync_corner_mask();
-            for (i, tab) in self.tabs.iter().enumerate() {
-                if let Some(view) = &tab.view {
-                    view.set_bounds(full);
-                    view.set_visible(i == self.active);
+            let html_fs_idx = if self.html_fullscreen {
+                self.html_fullscreen_tab
+                    .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+            } else {
+                None
+            };
+            if let Some(fs_idx) = html_fs_idx {
+                for (i, tab) in self.tabs.iter().enumerate() {
+                    if let Some(view) = &tab.view {
+                        view.set_bounds(full);
+                        view.set_visible(i == fs_idx);
+                    }
+                }
+            } else if let Some(sidx) = self.split_index() {
+                let div_w = self.scale(6).max(4);
+                let (left_r, _div_r, right_r) =
+                    compute_split_rects(full.right, full.bottom, self.split_ratio, div_w);
+                for (i, tab) in self.tabs.iter().enumerate() {
+                    if let Some(view) = &tab.view {
+                        if i == self.active {
+                            view.set_bounds(left_r);
+                            view.set_visible(true);
+                        } else if i == sidx {
+                            view.set_bounds(right_r);
+                            view.set_visible(true);
+                        } else {
+                            view.set_visible(false);
+                        }
+                    }
+                }
+                unsafe {
+                    let _ = InvalidateRect(Some(self.content_host), None, false);
+                }
+            } else {
+                for (i, tab) in self.tabs.iter().enumerate() {
+                    if let Some(view) = &tab.view {
+                        view.set_bounds(full);
+                        view.set_visible(i == self.active);
+                    }
                 }
             }
             return;
@@ -2668,6 +2709,7 @@ return window.__lnrFindIdx+"/"+count;
         self.sync_popup();
         self.sync_peek();
         let lay = ui::layout(self);
+        self.sidebar_scroll = self.sidebar_scroll.clamp(0, lay.sidebar_scroll_max);
         let s = |v: i32| self.scale(v);
         // Kontrol EDIT baris tunggal berpindah mengikuti mode:
         // kapsul address, baris panel, isian nama ruang baru, atau
@@ -2899,23 +2941,32 @@ return window.__lnrFindIdx+"/"+count;
                     if self.pending_clear_ruangs.remove(&ruang) {
                         let _ = view.clear_browsing_data_all();
                     }
-                    if !self.ext_synced_profiles.contains(&prof) && !self.extensions.is_empty() {
+                    if !self.ext_synced_profiles.contains(&prof)
+                        && (!self.extensions.is_empty() || !self.removed_ext_wv_ids.is_empty())
+                    {
                         self.ext_synced_profiles.insert(prof.clone());
+                        let data_dir = launara_data_dir();
+                        for rm_id in &self.removed_ext_wv_ids {
+                            if !rm_id.is_empty() {
+                                view.remove_browser_extension(rm_id);
+                            }
+                        }
                         let mut changed = false;
                         for ext in &mut self.extensions {
-                            if ext.enabled && std::path::Path::new(&ext.path).exists() {
-                                if let Ok((wv_id, _)) =
-                                    view.add_browser_extension(std::path::Path::new(&ext.path))
-                                {
+                            let ext_path = ext.resolved_path(data_dir.as_deref());
+                            if ext.enabled && ext_path.exists() {
+                                if let Ok((wv_id, _)) = view.add_browser_extension(&ext_path) {
                                     if !wv_id.is_empty() && ext.wv_id != wv_id {
                                         ext.wv_id = wv_id;
                                         changed = true;
                                     }
                                 }
+                            } else if !ext.enabled && !ext.wv_id.is_empty() {
+                                view.set_browser_extension_enabled(&ext.wv_id, false);
                             }
                         }
                         if changed {
-                            if let Some(dir) = launara_data_dir() {
+                            if let Some(dir) = data_dir {
                                 crate::extensions::save_registry(&dir, &self.extensions);
                             }
                         }
@@ -2984,6 +3035,7 @@ return window.__lnrFindIdx+"/"+count;
             pinned: false,
             group_color: 0,
             burn: false,
+            showing_error: false,
         });
         self.active = self.tabs.len() - 1;
         self.last_tab_per_ruang.insert(self.active_ruang, id);
@@ -3257,13 +3309,15 @@ return window.__lnrFindIdx+"/"+count;
 
     /// Tidurkan satu tab non-aktif secara eksplisit.
     fn sleep_single_tab(&mut self, index: usize) {
-        if index == self.active || index >= self.tabs.len() {
+        if index == self.active || self.split_index() == Some(index) || index >= self.tabs.len() {
             return;
         }
         let tab = &mut self.tabs[index];
         if let Some(view) = &tab.view {
             view.set_visible(false);
-            if !view.try_suspend(self.hwnd, tab.id) {
+            if view.try_suspend(self.hwnd, tab.id) {
+                tab.state = TabState::Sleeping;
+            } else {
                 view.set_low_memory(true);
                 tab.state = TabState::LowMemory;
             }
@@ -3283,6 +3337,11 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         let was_active = index == self.active;
+        let moved_id = self.tabs[index].id;
+        if self.split_tab_id == Some(moved_id) {
+            self.split_tab_id = None;
+            self.split_dragging = false;
+        }
         self.tabs[index].ruang = target_ruang;
         if let Some(view) = &self.tabs[index].view {
             view.set_visible(false);
@@ -3296,10 +3355,15 @@ return window.__lnrFindIdx+"/"+count;
                 self.new_tab(&home, Origin::Manual, 0);
             } else {
                 self.active = visible[0];
+                if self.split_tab_id == Some(self.tabs[self.active].id) {
+                    self.split_tab_id = None;
+                    self.split_dragging = false;
+                }
                 self.sync_active();
             }
         } else {
-            self.invalidate_chrome();
+            self.layout_children();
+            self.invalidate();
         }
     }
 
@@ -3314,15 +3378,29 @@ return window.__lnrFindIdx+"/"+count;
         while i < self.tabs.len() {
             if self.tabs[i].ruang == ruang && self.tabs[i].id != keep_id && !self.tabs[i].pinned {
                 let mut tab = self.tabs.remove(i);
+                if self.split_tab_id == Some(tab.id) {
+                    self.split_tab_id = None;
+                    self.split_dragging = false;
+                }
+                if self.html_fullscreen_tab == Some(tab.id) {
+                    self.html_fullscreen_tab = None;
+                    self.html_fullscreen = false;
+                }
                 let mut rec = tab.record();
                 if let Some(view) = tab.view.take() {
                     view.close();
                 }
-                rec.history.clear();
-                self.arsip.push(rec);
+                if should_archive_closed_tab(tab.burn) {
+                    rec.history.clear();
+                    self.arsip.push(rec);
+                }
             } else {
                 i += 1;
             }
+        }
+        if self.split_tab_id == Some(keep_id) {
+            self.split_tab_id = None;
+            self.split_dragging = false;
         }
         if self.arsip.len() > store::ARSIP_MAKS {
             let excess = self.arsip.len() - store::ARSIP_MAKS;
@@ -3392,7 +3470,7 @@ return window.__lnrFindIdx+"/"+count;
         let lay = ui::layout(self);
         let anchor = lay.ruang_button;
         let pop_w = self.scale(244);
-        let pop_h = self.scale(424);
+        let pop_h = self.scale(524);
         let mut pt = POINT {
             x: anchor.left,
             y: anchor.bottom + self.scale(4),
@@ -3446,6 +3524,12 @@ return window.__lnrFindIdx+"/"+count;
 
     /// Tampilkan kartu popover WebView2 borderless rounded sinkron tema di koordinat layar `pt`.
     fn show_themed_popover(&mut self, pt: POINT, pop_w: i32, pop_h: i32, html: &str) {
+        self.close_suggestions();
+        self.hide_tooltip();
+        if self.ruang_menu_open {
+            self.ruang_menu_open = false;
+            self.sync_popup();
+        }
         let Some(env) = self.ensure_env() else {
             return;
         };
@@ -3486,12 +3570,12 @@ return window.__lnrFindIdx+"/"+count;
                     return;
                 };
                 unsafe {
-                    let corner: u32 = 2; // DWMWCP_ROUND
+                    let corner: i32 = DWMWCP_ROUND.0;
                     let _ = DwmSetWindowAttribute(
                         h,
-                        windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE,
-                        &corner as *const u32 as *const core::ffi::c_void,
-                        std::mem::size_of::<u32>() as u32,
+                        DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &corner as *const i32 as *const core::ffi::c_void,
+                        std::mem::size_of::<i32>() as u32,
                     );
                 }
                 self.ext_popover_hwnd = Some(h);
@@ -3565,13 +3649,25 @@ return window.__lnrFindIdx+"/"+count;
         }
         let was_active = index == self.active;
         let mut tab = self.tabs.remove(index);
+        let closed_id = tab.id;
         let is_burn = tab.burn;
+        if self.split_tab_id == Some(closed_id) {
+            self.split_tab_id = None;
+            self.split_dragging = false;
+        }
+        if self.html_fullscreen_tab == Some(closed_id) {
+            self.html_fullscreen_tab = None;
+            if self.html_fullscreen {
+                self.html_fullscreen = false;
+                self.apply_fullscreen_window();
+            }
+        }
         // Jejak anak tidak putus: catatan tab tertutup masuk arsip (kecuali Burn Tab).
         let mut rec = tab.record();
         if let Some(view) = tab.view.take() {
             view.close();
         }
-        if !is_burn {
+        if should_archive_closed_tab(is_burn) {
             rec.history.clear();
             self.arsip.push(rec);
         }
@@ -3583,15 +3679,30 @@ return window.__lnrFindIdx+"/"+count;
         let visible = self.visible_tabs();
         if visible.is_empty() {
             // Tab terakhir ruang ini ditutup: buka tab awal baru.
+            self.split_tab_id = None;
+            self.split_dragging = false;
             self.new_tab(&self.home_url(), Origin::Manual, 0);
             return;
         }
         if was_active || self.active >= self.tabs.len() {
-            // Pilih tab terlihat terdekat dari posisi lama.
-            self.active = *visible
-                .iter()
-                .min_by_key(|&&i| (i as i32 - index as i32).abs())
-                .unwrap();
+            // Bila panel kiri Split View ditutup sementara panel kanan masih ada,
+            // promosikan panel kanan menjadi tab tunggal penuh tanpa menyisakan split basi.
+            if let Some(sidx) = self
+                .split_tab_id
+                .and_then(|sid| self.tabs.iter().position(|t| t.id == sid))
+                .filter(|i| visible.contains(i))
+            {
+                self.active = sidx;
+                self.split_tab_id = None;
+                self.split_dragging = false;
+            } else {
+                // Pilih tab terlihat terdekat dari posisi lama.
+                self.active = visible
+                    .iter()
+                    .min_by_key(|&&i| (i as i32 - index as i32).abs())
+                    .copied()
+                    .unwrap_or(visible[0]);
+            }
         } else if index < self.active {
             self.active -= 1;
         }
@@ -3732,6 +3843,14 @@ return window.__lnrFindIdx+"/"+count;
         while i < self.tabs.len() {
             if self.tabs[i].ruang == ruang {
                 let tab = self.tabs.remove(i);
+                if self.split_tab_id == Some(tab.id) {
+                    self.split_tab_id = None;
+                    self.split_dragging = false;
+                }
+                if self.html_fullscreen_tab == Some(tab.id) {
+                    self.html_fullscreen_tab = None;
+                    self.html_fullscreen = false;
+                }
                 if let Some(view) = tab.view {
                     view.close();
                 }
@@ -3852,6 +3971,10 @@ return window.__lnrFindIdx+"/"+count;
     /// Denyut berkala 2 detik: perbarui meter RAM, tidurkan tab idle
     /// bila Mode Hemat aktif, dan selesaikan laporan hemat tertunda.
     fn on_timer(&mut self) {
+        if webview::has_active_downloads() {
+            webview::poll_active_downloads();
+            self.on_download_events();
+        }
         let mut changed = false;
         if let Some(total) = self.measure_ram() {
             if self.ram_bytes != Some(total) {
@@ -3880,12 +4003,14 @@ return window.__lnrFindIdx+"/"+count;
             }
         }
         let now = Instant::now();
+        let split_idx = self.split_index();
         for i in 0..self.tabs.len() {
+            let is_visible_pane = i == self.active || split_idx == Some(i);
             let idle_secs = now.duration_since(self.tabs[i].last_active).as_secs();
             if hemat::should_sleep(
                 self.hemat_enabled,
                 self.idle_minutes,
-                i == self.active,
+                is_visible_pane,
                 settings::is_whitelisted(&self.awake, &self.tabs[i].url),
                 self.tabs[i].state,
                 idle_secs,
@@ -3901,7 +4026,7 @@ return window.__lnrFindIdx+"/"+count;
             if self.tabs[i].view.is_some()
                 && settings::should_discard(
                     self.discard_minutes,
-                    i == self.active,
+                    is_visible_pane,
                     settings::is_whitelisted(&self.awake, &self.tabs[i].url),
                     slept_secs,
                 )
@@ -3977,15 +4102,28 @@ return window.__lnrFindIdx+"/"+count;
                 self.new_tab(&home, Origin::Manual, 0);
                 let new_idx = self.active;
                 self.active = old_active;
+                if let Some(t) = self.tabs.get(self.active) {
+                    let (ruang, id, left_url) = (t.ruang, t.id, t.url.clone());
+                    self.last_tab_per_ruang.insert(ruang, id);
+                    self.set_address_text(if left_url == crate::home_page::HOME_URL {
+                        ""
+                    } else {
+                        &left_url
+                    });
+                }
                 new_idx
             }
         };
         self.open_tab_in_split(target);
     }
 
-    /// Pasangkan tab `index` sebagai panel kanan Split View.
+    /// Pasangkan tab `index` sebagai panel kanan Split View (atau tutup bila sudah menjadi panel kanan).
     pub fn open_tab_in_split(&mut self, index: usize) {
         if index >= self.tabs.len() || index == self.active {
+            return;
+        }
+        if self.split_index() == Some(index) {
+            self.close_split_view();
             return;
         }
         if self.tabs[index].ruang != self.active_ruang {
@@ -4019,6 +4157,9 @@ return window.__lnrFindIdx+"/"+count;
 
     fn sync_active(&mut self) {
         self.wake_tab(self.active);
+        if let Some(sidx) = self.split_index() {
+            self.wake_tab(sidx);
+        }
         let url = self
             .tabs
             .get(self.active)
@@ -4048,6 +4189,7 @@ return window.__lnrFindIdx+"/"+count;
         };
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.url = url.to_string();
+            tab.showing_error = false;
             if is_home {
                 tab.title = "Launara".to_string();
             }
@@ -4062,6 +4204,39 @@ return window.__lnrFindIdx+"/"+count;
         self.dirty = true;
         self.set_address_text(if is_home { "" } else { url });
         self.invalidate();
+    }
+
+    /// Muat ulang tab aktif:
+    /// - Untuk `launara://home`, render ulang HTML beranda sinkron tema/statistik terkini.
+    /// - Bila WebView2 sedang menampilkan halaman error sintetis (`data:`/`about:blank`)
+    ///   sementara `tab.url` adalah URL asli yang gagal, navigasi ulang ke `tab.url`.
+    /// - Selain itu panggil `view.reload()`.
+    pub(super) fn reload_active(&mut self) {
+        let Some((url, was_error)) = self
+            .tabs
+            .get(self.active)
+            .map(|t| (t.url.clone(), t.showing_error))
+        else {
+            return;
+        };
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.showing_error = false;
+        }
+        if url == crate::home_page::HOME_URL {
+            let html = self.render_home_html();
+            if let Some(view) = self.active_view() {
+                view.navigate_to_string(&html);
+            }
+            return;
+        }
+        if let Some(view) = self.active_view() {
+            let src = view.source().unwrap_or_default();
+            if should_preserve_tab_url_on_source_change(&url, &src, was_error) && !url.is_empty() {
+                view.navigate(&url);
+            } else {
+                view.reload();
+            }
+        }
     }
 
     /// Enter di address bar: tab yang masih segar (belum ada riwayat)
@@ -4319,7 +4494,7 @@ return window.__lnrFindIdx+"/"+count;
     /// None seperti tab pulihan sesi. Klik tab memuat ulang URL
     /// terakhir lewat jalur wake_tab/create_view yang sama.
     fn discard_tab(&mut self, index: usize) {
-        if index == self.active || index >= self.tabs.len() {
+        if index == self.active || self.split_index() == Some(index) || index >= self.tabs.len() {
             return;
         }
         if settings::is_whitelisted(&self.awake, &self.tabs[index].url) {
@@ -4552,20 +4727,22 @@ return window.__lnrFindIdx+"/"+count;
                 self.new_tab(&home, Origin::Manual, 0);
             }
             Hit::Back => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.showing_error = false;
+                }
                 if let Some(v) = self.active_view() {
                     v.go_back();
                 }
             }
             Hit::Forward => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.showing_error = false;
+                }
                 if let Some(v) = self.active_view() {
                     v.go_forward();
                 }
             }
-            Hit::Reload => {
-                if let Some(v) = self.active_view() {
-                    v.reload();
-                }
-            }
+            Hit::Reload => self.reload_active(),
             Hit::Home => {
                 let home = self.home_url();
                 self.navigate_active(&home);
@@ -5250,10 +5427,10 @@ return window.__lnrFindIdx+"/"+count;
             return;
         };
         if (kind == webview::EVENT_SLEEP_OK || kind == webview::EVENT_SLEEP_FAIL)
-            && index == self.active
+            && (index == self.active || self.split_index() == Some(index))
         {
-            // Callback tiba setelah pengguna membangunkan tab ini:
-            // tab aktif tidak boleh tertinggal beku/hemat.
+            // Callback tiba setelah pengguna membangunkan tab ini (atau memasangnya di Split View):
+            // panel terlihat tidak boleh tertinggal beku/hemat.
             if let Some(view) = &self.tabs[index].view {
                 view.resume();
             }
@@ -5277,12 +5454,41 @@ return window.__lnrFindIdx+"/"+count;
             self.invalidate_chrome();
             return;
         }
+        if kind == webview::EVENT_BROWSER_PROCESS_EXITED {
+            // Proses browser induk WebView2 keluar: buang environment & semua controller mati,
+            // lalu buat ulang environment dan hidupkan kembali tab yang sedang terlihat.
+            self.env = None;
+            self.ext_synced_profiles.clear();
+            self.ai_view = None;
+            self.panel_view = None;
+            self.pantau_view = None;
+            self.pantau_checking = None;
+            self.ext_popover_view = None;
+            for t in &mut self.tabs {
+                t.view = None;
+                t.state = TabState::Discarded;
+                t.slept_at = None;
+            }
+            self.sync_active();
+            if let Some(sidx) = self.split_index() {
+                self.wake_tab(sidx);
+                self.layout_children();
+            }
+            self.toast(
+                self.tr(
+                    "Mesin browser dipulihkan otomatis",
+                    "Browser engine recovered automatically",
+                )
+                .to_string(),
+            );
+            return;
+        }
         if kind == webview::EVENT_PROCESS_FAILED {
-            // Pemulihan otomatis saat proses renderer WebView2 crash.
+            // Pemulihan otomatis saat proses renderer halaman utama crash.
             if let Some(view) = &self.tabs[index].view {
                 view.reload();
             }
-            if index == self.active {
+            if index == self.active || self.split_index() == Some(index) {
                 self.savings = Some((
                     if self.language.is_en() {
                         "Tab recovered from crash".to_string()
@@ -5328,14 +5534,27 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if kind == webview::EVENT_FULLSCREEN {
-            if index == self.active {
+            if index == self.active || self.split_index() == Some(index) {
+                let tab_id_cur = self.tabs[index].id;
                 let fs = self.tabs[index]
                     .view
                     .as_ref()
                     .map(|v| v.contains_fullscreen())
                     .unwrap_or(false);
-                if fs != self.html_fullscreen {
-                    self.html_fullscreen = fs;
+                if fs {
+                    self.html_fullscreen_tab = Some(tab_id_cur);
+                    if !self.html_fullscreen {
+                        self.html_fullscreen = true;
+                        self.apply_fullscreen_window();
+                    } else {
+                        self.layout_children();
+                    }
+                } else if self.html_fullscreen
+                    && (self.html_fullscreen_tab == Some(tab_id_cur)
+                        || self.html_fullscreen_tab.is_none())
+                {
+                    self.html_fullscreen = false;
+                    self.html_fullscreen_tab = None;
                     self.apply_fullscreen_window();
                 }
             }
@@ -5378,10 +5597,33 @@ return window.__lnrFindIdx+"/"+count;
             Some(view) => (view.source(), view.title()),
             None => (None, None),
         };
-        if kind == webview::EVENT_SOURCE || kind == webview::EVENT_NAV_DONE {
+        if kind == webview::EVENT_SOURCE
+            || kind == webview::EVENT_TITLE
+            || kind == webview::EVENT_NAV_DONE
+        {
             if let Some(url) = source {
-                if !url.is_empty() && url != "about:blank" {
-                    self.tabs[index].url = url;
+                if let Some(resolved) = resolve_tab_url_on_source_change(
+                    &self.tabs[index].url,
+                    &url,
+                    self.tabs[index].showing_error,
+                ) {
+                    if resolved == crate::home_page::HOME_URL {
+                        let prev_url = std::mem::replace(&mut self.tabs[index].url, resolved);
+                        self.tabs[index].title = "Launara".to_string();
+                        self.tabs[index].showing_error = false;
+                        if url == "about:blank"
+                            && prev_url != crate::home_page::HOME_URL
+                            && title.as_deref().map(str::trim) != Some("Launara")
+                        {
+                            let html = self.render_home_html();
+                            if let Some(view) = &self.tabs[index].view {
+                                view.navigate_to_string(&html);
+                            }
+                        }
+                    } else {
+                        self.tabs[index].url = resolved;
+                        self.tabs[index].showing_error = false;
+                    }
                 }
             }
         }
@@ -5424,6 +5666,7 @@ return window.__lnrFindIdx+"/"+count;
             let en = self.language.is_en();
             for (from, status) in errs {
                 if let Some(ti) = self.tabs.iter().position(|t| t.id == from) {
+                    self.tabs[ti].showing_error = true;
                     let failed_url = self.tabs[ti].url.clone();
                     if let Some(view) = &self.tabs[ti].view {
                         let html = webview::render_error_page(status, &failed_url, &c, en);
@@ -5464,7 +5707,10 @@ return window.__lnrFindIdx+"/"+count;
         }
         if kind == webview::EVENT_TITLE || kind == webview::EVENT_NAV_DONE {
             if let Some(title) = title {
-                if !title.trim().is_empty() {
+                let trimmed = title.trim();
+                let ignore_blank_home = self.tabs[index].url == crate::home_page::HOME_URL
+                    && (trimmed.is_empty() || trimmed == "about:blank");
+                if !trimmed.is_empty() && !ignore_blank_home {
                     self.tabs[index].title = title;
                 }
             }
@@ -5490,7 +5736,11 @@ return window.__lnrFindIdx+"/"+count;
             let focused =
                 unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() == self.edit };
             if !focused {
-                self.set_address_text(&url);
+                self.set_address_text(if url == crate::home_page::HOME_URL {
+                    ""
+                } else {
+                    &url
+                });
             }
         }
         self.invalidate();
@@ -5523,7 +5773,62 @@ pub fn favicon_host_key(url: &str) -> String {
     host.trim_start_matches("www.").to_ascii_lowercase()
 }
 
+/// True bila catatan tab yang ditutup boleh disimpan ke arsip `data.txt`
+/// (Burn Tab sementara tidak boleh pernah masuk arsip).
+pub fn should_archive_closed_tab(is_burn: bool) -> bool {
+    !is_burn
+}
+
+/// Tentukan URL tab efektif saat WebView2 melaporkan `Source`:
+/// - Mengembalikan `Some("launara://home")` bila `reported_source` adalah `NavigateToString`
+///   beranda internal (`<!--launara-home-->`), termasuk saat pengguna menekan tombol **Back**
+///   kembali ke beranda dari situs eksternal.
+/// - Mengembalikan `None` (pertahankan `current_tab_url`) bila `reported_source` adalah
+///   `about:blank` atau halaman error sintetis (`<!--launara-error-->` / `data:`), sehingga
+///   URL gagal tetap di address bar dan bisa di-retry lewat `F5` / `Ctrl+R`.
+/// - Mengembalikan `Some(reported_source)` untuk navigasi & redirect nyata.
+pub fn resolve_tab_url_on_source_change(
+    current_tab_url: &str,
+    reported_source: &str,
+    showing_error: bool,
+) -> Option<String> {
+    if reported_source.is_empty() {
+        return None;
+    }
+    if reported_source == "about:blank" {
+        return if showing_error {
+            None
+        } else {
+            Some(crate::home_page::HOME_URL.to_string())
+        };
+    }
+    if reported_source.starts_with("data:") {
+        if reported_source.contains("launara-home") {
+            return Some(crate::home_page::HOME_URL.to_string());
+        }
+        if showing_error
+            || reported_source.contains("launara-error")
+            || !current_tab_url.starts_with("data:")
+        {
+            return None;
+        }
+    }
+    Some(reported_source.to_string())
+}
+
+pub fn should_preserve_tab_url_on_source_change(
+    current_tab_url: &str,
+    reported_source: &str,
+    showing_error: bool,
+) -> bool {
+    resolve_tab_url_on_source_change(current_tab_url, reported_source, showing_error).is_none()
+}
+
 static CUSTOM_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(super) fn custom_data_dir() -> Option<PathBuf> {
+    CUSTOM_DATA_DIR.get().cloned()
+}
 
 fn launara_data_dir() -> Option<PathBuf> {
     if let Some(custom) = CUSTOM_DATA_DIR.get() {
@@ -5559,8 +5864,16 @@ impl App {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let cfg = self.current_config();
-        let _ = std::fs::write(path, settings::render_config(&cfg));
+        let rendered = settings::render_config(&self.current_config());
+        let tmp = path.with_extension("txt.tmp");
+        if std::fs::write(&tmp, &rendered).is_ok() {
+            if std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                let _ = std::fs::write(&path, rendered);
+            }
+        } else {
+            let _ = std::fs::write(&path, rendered);
+        }
     }
 }
 
@@ -5675,7 +5988,7 @@ extern "system" fn edit_proc(
     unsafe {
         if msg == WM_KEYDOWN {
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-            let alt = GetKeyState(VK_LMENU.0 as i32) < 0;
+            let alt = GetKeyState(VK_MENU.0 as i32) < 0;
             if ctrl && !alt {
                 match wparam.0 {
                     // Ctrl+A: blok semua teks (EDIT Win32 bawaan tidak mendukung Ctrl+A).
@@ -5742,7 +6055,11 @@ extern "system" fn edit_proc(
             }
             if wparam.0 == VK_RETURN.0 as usize {
                 let parent = HWND(refdata as *mut core::ffi::c_void);
-                let shift = if GetKeyState(0x10) < 0 { 1 } else { 0 };
+                let shift = if GetKeyState(VK_SHIFT.0 as i32) < 0 {
+                    1
+                } else {
+                    0
+                };
                 let ctrl = if GetKeyState(VK_CONTROL.0 as i32) < 0 {
                     2
                 } else {
@@ -5802,7 +6119,7 @@ extern "system" fn multi_edit_proc(
     unsafe {
         if msg == WM_KEYDOWN {
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-            let alt = GetKeyState(VK_LMENU.0 as i32) < 0;
+            let alt = GetKeyState(VK_MENU.0 as i32) < 0;
             if ctrl && !alt {
                 match wparam.0 {
                     0x41 => {
@@ -6034,8 +6351,8 @@ extern "system" fn content_host_proc(
                     }
                 }
             }
-            0x0203 => {
-                // WM_LBUTTONDBLCLK: reset rasio Split View ke 50/50.
+            WM_LBUTTONDBLCLK => {
+                // Reset rasio Split View ke 50/50.
                 if let Some(app_ptr) = parent_app {
                     let app = &mut *app_ptr;
                     if app.split_index().is_some() {
@@ -6192,7 +6509,7 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 }
                 LRESULT(0)
             }
-            WM_RBUTTONDOWN => {
+            WM_RBUTTONUP => {
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 if let Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) =
@@ -6483,12 +6800,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_SIZE => {
+                if wparam.0 == SIZE_MINIMIZED as usize {
+                    return LRESULT(0);
+                }
                 app.client_w = (lparam.0 & 0xffff) as i32;
                 app.client_h = ((lparam.0 >> 16) & 0xffff) as i32;
-                // SIZE_MAXIMIZED = 2, SIZE_RESTORED = 0.
-                if wparam.0 == 2 {
+                if wparam.0 == SIZE_MAXIMIZED as usize {
                     app.is_maximized = true;
-                } else if wparam.0 == 0 {
+                } else if wparam.0 == SIZE_RESTORED as usize {
                     app.is_maximized = false;
                 }
                 app.layout_children();
@@ -6496,7 +6815,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_DPICHANGED => {
-                app.dpi = (wparam.0 & 0xffff) as u32;
+                app.dpi = ((wparam.0 & 0xffff) as u32).max(96);
                 // Rect saran sistem untuk DPI monitor baru.
                 let suggested = &*(lparam.0 as *const RECT);
                 let _ = SetWindowPos(
@@ -6612,7 +6931,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 app.invalidate();
                 LRESULT(0)
             }
-            WM_RBUTTONDOWN => {
+            WM_RBUTTONUP => {
                 // Klik kanan bookmark menghapusnya; klik kanan tab membuka menu konteks.
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
@@ -7134,11 +7453,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 webview::deny_all_pending_permissions();
                 webview::complete_all_pending_popups();
+                webview::cancel_all_downloads();
                 if let Some(view) = app.pantau_view.take() {
                     view.close();
                 }
                 if let Some(pv) = app.ext_popover_view.take() {
                     pv.close();
+                }
+                if let Some(h) = app.ext_popover_hwnd.take() {
+                    if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(h)).as_bool() {
+                        let _ = DestroyWindow(h);
+                    }
                 }
                 if let Some(h) = app.ext_popup_hwnd.take() {
                     if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(h)).as_bool() {
@@ -7153,6 +7478,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         view.close();
                     }
                 }
+                if !app.edit_brush.is_invalid() {
+                    let _ = DeleteObject(app.edit_brush.into());
+                    app.edit_brush = Default::default();
+                }
+                if !app.edit_font.is_invalid() {
+                    let _ = DeleteObject(app.edit_font.into());
+                    app.edit_font = Default::default();
+                }
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -7165,11 +7498,21 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 pub fn run() -> Result<(), String> {
     unsafe {
         let raw_args: Vec<String> = std::env::args().collect();
-        let custom_dir = crate::ipc::parse_data_dir_arg(&raw_args).or_else(|| {
-            std::env::var_os("LAUNARA_DATA_DIR")
-                .map(PathBuf::from)
-                .filter(|p| !p.as_os_str().is_empty())
-        });
+        let custom_dir = crate::ipc::parse_data_dir_arg(&raw_args)
+            .or_else(|| {
+                std::env::var_os("LAUNARA_DATA_DIR")
+                    .map(PathBuf::from)
+                    .filter(|p| !p.as_os_str().is_empty())
+            })
+            .map(|dir| {
+                if dir.is_absolute() {
+                    dir
+                } else {
+                    std::env::current_dir()
+                        .map(|cwd| cwd.join(&dir))
+                        .unwrap_or(dir)
+                }
+            });
         if let Some(ref dir) = custom_dir {
             let _ = std::fs::create_dir_all(dir);
             let _ = CUSTOM_DATA_DIR.set(dir.clone());
@@ -7621,6 +7964,7 @@ pub fn run() -> Result<(), String> {
             ext_busy: false,
             ext_status: None,
             ext_synced_profiles: std::collections::HashSet::new(),
+            removed_ext_wv_ids: Vec::new(),
             ext_popup_hwnd: None,
             ext_popover_hwnd: None,
             ext_popover_view: None,
@@ -7661,6 +8005,7 @@ pub fn run() -> Result<(), String> {
             creating: false,
             favicons: std::collections::HashMap::new(),
             html_fullscreen: false,
+            html_fullscreen_tab: None,
             browser_fullscreen: false,
             pre_fs_state: None,
             sidebar_scroll: 0,
@@ -7722,6 +8067,7 @@ pub fn run() -> Result<(), String> {
                 pinned: rec.pinned,
                 group_color: rec.group_color,
                 burn: false,
+                showing_error: false,
             });
         }
         // Meter RAM awal (proses utama) langsung terisi, lalu timer memperbaruinya.
@@ -7916,5 +8262,70 @@ mod tests {
         );
         assert_eq!(favicon_host_key("http://localhost:8080/app"), "localhost");
         assert_eq!(favicon_host_key("https://docs.rs/windows"), "docs.rs");
+    }
+
+    #[test]
+    fn preserve_tab_url_against_synthetic_navigate_to_string_data_uris() {
+        // Home page marker restores launara://home even when pressing Back from an external site.
+        assert_eq!(
+            resolve_tab_url_on_source_change(
+                "https://github.com/Lau-Studio",
+                "data:text/html;charset=utf-8,%3C!doctype%20html%3E%3C!--launara-home--%3E",
+                false,
+            )
+            .as_deref(),
+            Some("launara://home")
+        );
+        // WebView2 NavigateToString reports about:blank on Back to home (even if title is empty/about:blank).
+        assert_eq!(
+            resolve_tab_url_on_source_change("https://www.wikipedia.org/", "about:blank", false,)
+                .as_deref(),
+            Some("launara://home")
+        );
+        // Failed HTTP(S) error page (showing_error=true or <!--launara-error-->) preserves the original failed URL.
+        assert!(should_preserve_tab_url_on_source_change(
+            "https://offline.example.com/path",
+            "data:text/html,%3C!doctype%20html%3E%3C!--launara-error--%3E<h1>Error</h1>",
+            true,
+        ));
+        assert!(should_preserve_tab_url_on_source_change(
+            "https://offline.example.com",
+            "about:blank",
+            true,
+        ));
+        // Real HTTP(S) redirects update tab.url normally.
+        assert_eq!(
+            resolve_tab_url_on_source_change(
+                "https://httpbin.org/redirect",
+                "https://httpbin.org/get",
+                false,
+            )
+            .as_deref(),
+            Some("https://httpbin.org/get")
+        );
+        // Explicit user-typed data: URLs still update normally.
+        assert_eq!(
+            resolve_tab_url_on_source_change(
+                "data:text/plain,first",
+                "data:text/plain,second",
+                false,
+            )
+            .as_deref(),
+            Some("data:text/plain,second")
+        );
+    }
+
+    #[test]
+    fn burn_tabs_never_enter_persistent_archive_and_unicode_autocomplete_matches() {
+        assert!(!should_archive_closed_tab(true));
+        assert!(should_archive_closed_tab(false));
+
+        let bms = vec![Bookmark {
+            title: "Übersicht — Документация".into(),
+            url: "https://example.org/docs".into(),
+        }];
+        let hits = address_suggestions("über", &bms, &[], 5);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://example.org/docs");
     }
 }

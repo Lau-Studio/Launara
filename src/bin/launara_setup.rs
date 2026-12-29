@@ -62,11 +62,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
     GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, LoadIconW, MessageBoxW,
     PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetTimer,
-    SetWindowLongPtrW, ShowWindow, TranslateMessage, GWLP_USERDATA, HTCAPTION, IDC_ARROW, IDC_HAND,
-    IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SW_SHOW, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_TIMER,
-    WNDCLASSW, WS_CLIPCHILDREN, WS_POPUP, WS_VISIBLE,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, GWLP_USERDATA, HTCAPTION,
+    IDC_ARROW, IDC_HAND, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
+    MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_NCLBUTTONDOWN, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN, WS_POPUP,
+    WS_VISIBLE,
 };
 
 const EMBEDDED_EXE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded_launara.exe"));
@@ -628,6 +629,7 @@ fn do_uninstall(custom_dir: Option<&Path>) {
         let _ = std::fs::remove_file(dir.join("launara.exe.new"));
         let _ = std::fs::remove_file(dir.join("WebView2Loader.dll"));
         let _ = std::fs::remove_file(dir.join("WebView2Loader.dll.new"));
+        let _ = std::fs::remove_file(dir.join("launara-uninstall.exe.new"));
         let _ = std::fs::remove_file(dir.join("LICENSE"));
         let _ = std::fs::remove_file(dir.join("README.md"));
         let uninst = dir.join("launara-uninstall.exe");
@@ -635,13 +637,13 @@ fn do_uninstall(custom_dir: Option<&Path>) {
             // Self-delete tertunda agar launara-uninstall.exe & folder instalasi
             // bersih tuntas tepat setelah proses uninstaller keluar.
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let cmd = format!(
-                "ping 127.0.0.1 -n 2 >NUL & del /F /Q \"{}\" & rmdir \"{}\"",
+            let raw_cmd = format!(
+                "/C \"ping 127.0.0.1 -n 2 >NUL & del /F /Q \"{}\" & rmdir \"{}\"\"",
                 uninst.to_string_lossy(),
                 dir.to_string_lossy()
             );
             let _ = std::process::Command::new("cmd.exe")
-                .args(["/C", &cmd])
+                .raw_arg(raw_cmd)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
         } else {
@@ -1566,6 +1568,26 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            WM_DPICHANGED => {
+                st.dpi = ((wparam.0 & 0xffff) as u32).max(96);
+                let suggested = &*(lparam.0 as *const RECT);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    suggested.left,
+                    suggested.top,
+                    suggested.right - suggested.left,
+                    suggested.bottom - suggested.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                st.w = rc.right - rc.left;
+                st.h = rc.bottom - rc.top;
+                st.rt = None;
+                st.invalidate();
+                LRESULT(0)
+            }
             WM_TIMER => {
                 st.tick = st.tick.wrapping_add(1);
                 if st.phase == Phase::Installing {

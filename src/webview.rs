@@ -8,7 +8,7 @@
 
 use windows::core::{w, Error as WinError, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_LMENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -20,16 +20,36 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2Profile2, ICoreWebView2Profile3, ICoreWebView2Profile7, ICoreWebView2Settings2,
     ICoreWebView2Settings4, ICoreWebView2_11, ICoreWebView2_13, ICoreWebView2_15, ICoreWebView2_16,
     ICoreWebView2_19, ICoreWebView2_2, ICoreWebView2_3, ICoreWebView2_4, ICoreWebView2_8,
-    COREWEBVIEW2_COLOR, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND, COREWEBVIEW2_DOWNLOAD_STATE,
-    COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
-    COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, COREWEBVIEW2_KEY_EVENT_KIND,
-    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
-    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER,
-    COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED,
-    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE, COREWEBVIEW2_WEB_ERROR_STATUS,
+    COREWEBVIEW2_COLOR, COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+    COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED,
+    COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+    COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
+    COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
+    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
+    COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, COREWEBVIEW2_PROCESS_FAILED_KIND,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, COREWEBVIEW2_PROCESS_KIND,
+    COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+    COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET, COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE,
+    COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE, COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT,
+    COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
+    COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED,
+    COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
@@ -69,10 +89,11 @@ pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bo
     }
     if ctrl && !alt {
         return match vk {
-            0x09 | 0x21 | 0x22 => true, // Ctrl+Tab (+Shift), Ctrl+PgUp, Ctrl+PgDn
-            0x31..=0x39 => true,        // Ctrl+1..9 (lompat tab)
-            0x42 | 0x54 | 0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0x4B | 0x50 | 0xBC => true, // B, T, W, L, R, D, F, J, K, P (print), ','
-            0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true, // Zoom + / - / 0
+            0x09 | 0x21 | 0x22 => true,    // Ctrl+Tab (+Shift), Ctrl+PgUp, Ctrl+PgDn
+            0x31..=0x39 if !shift => true, // Ctrl+1..9 (lompat tab)
+            0x42 | 0x54 | 0x4B | 0x50 => true, // B, T, K, P (aktif baik tanpa maupun dengan Shift)
+            0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0xBC if !shift => true, // W, L, R, D, F, J, ',' (tanpa Shift agar Ctrl+Shift+F/J/R tetap milik halaman/DevTools)
+            0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true,                  // Zoom + / - / 0
             0x41 | 0x45 | 0x4E | 0x47 | 0x53 | 0x55 if shift => true, // Ctrl+Shift+A, E (Extensions), N (InPrivate), G (Tab Group), S (Split View), U (Burn Tab)
             _ => false,
         };
@@ -135,6 +156,26 @@ pub const EVENT_HISTORY_CHANGED: isize = 17;
 pub const EVENT_NAV_ERROR: isize = 18;
 /// Item menu klik kanan "Simpan ke Kapsul Bukti" dipilih pengguna.
 pub const EVENT_CONTEXT_KAPSUL: isize = 19;
+/// Proses browser utama WebView2 berhenti (`BROWSER_PROCESS_EXITED`) — environment harus dibuat ulang.
+pub const EVENT_BROWSER_PROCESS_EXITED: isize = 20;
+
+/// Klasifikasikan `COREWEBVIEW2_PROCESS_FAILED_KIND`:
+/// - `BROWSER_PROCESS_EXITED` -> buat ulang environment & controller aktif.
+/// - `RENDER_PROCESS_EXITED` / `RENDER_PROCESS_UNRESPONSIVE` -> muat ulang tab tersebut.
+/// - Subframe/GPU/Utility/Sandbox (`FRAME_RENDER_PROCESS_EXITED`, `GPU_PROCESS_EXITED`, dll.) ->
+///   dipulihkan otomatis oleh Chromium tanpa me-reload paksa halaman utama pengguna.
+pub fn classify_process_failed_kind(kind: i32) -> Option<isize> {
+    match COREWEBVIEW2_PROCESS_FAILED_KIND(kind) {
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+            Some(EVENT_BROWSER_PROCESS_EXITED)
+        }
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+        | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+            Some(EVENT_PROCESS_FAILED)
+        }
+        _ => None,
+    }
+}
 
 static CONTEXT_KAPSULS: std::sync::Mutex<Vec<(usize, String)>> = std::sync::Mutex::new(Vec::new());
 static CONTEXT_MENU_EN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -231,7 +272,7 @@ pub const READER_MODE_JS: &str = r#"(function(){
   ov.id=id;
   ov.style.cssText='position:fixed;inset:0;z-index:2147483647;overflow:auto;background:#141518;color:#e8eaed;font:18px/1.75 Georgia,serif;padding:48px 20px';
   ov.innerHTML='<div style="max-width:700px;margin:0 auto"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;font-family:system-ui,sans-serif"><span style="font-size:12px;opacity:.6">Launara Reader (Alt+R)</span><button onclick="document.getElementById(\''+id+'\').remove()" style="background:#2b2d31;color:#fff;border:1px solid #444;border-radius:8px;padding:6px 14px;cursor:pointer">Close</button></div><h1 style="font-size:28px;line-height:1.3;margin-bottom:20px">'+title.replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</h1>'+parts.join('')+'</div>';
-  document.body.appendChild(ov);
+  (document.body||document.documentElement).appendChild(ov);
 })();"#;
 
 /// Skrip toggle Picture-in-Picture (`Alt+P`) untuk video aktif di halaman.
@@ -312,6 +353,17 @@ pub fn process_infos(env: &ICoreWebView2Environment) -> Vec<(u32, i32)> {
     out
 }
 
+/// True untuk status `COREWEBVIEW2_WEB_ERROR_STATUS` yang bukan kegagalan nyata
+/// (`UNKNOWN`, `CONNECTION_ABORTED`, `OPERATION_CANCELED`).
+pub fn is_ignorable_nav_error(status: i32) -> bool {
+    matches!(
+        COREWEBVIEW2_WEB_ERROR_STATUS(status),
+        COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN
+            | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+            | COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+    )
+}
+
 /// Halaman error ramah sinkron tema Launara & bahasa EN/ID saat navigasi gagal.
 pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: bool) -> String {
     let hex = |v: u32| format!("#{:06x}", v & 0xffffff);
@@ -321,8 +373,12 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
             .replace('>', "&gt;")
             .replace('"', "&quot;")
     };
-    let (title, detail) = match status {
-        1..=5 => (
+    let (title, detail) = match COREWEBVIEW2_WEB_ERROR_STATUS(status) {
+        COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CLIENT_CERTIFICATE_CONTAINS_ERRORS
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_REVOKED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID => (
             if en {
                 "Connection is not private"
             } else {
@@ -334,7 +390,9 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
                 "Sertifikat keamanan situs ini tidak dapat diverifikasi."
             },
         ),
-        6 => (
+        COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET
+        | COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT => (
             if en {
                 "Could not connect to server"
             } else {
@@ -346,7 +404,7 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
                 "Server menolak atau memutus sambungan."
             },
         ),
-        7 => (
+        COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT => (
             if en {
                 "Connection timed out"
             } else {
@@ -358,7 +416,31 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
                 "Situs terlalu lama merespons."
             },
         ),
-        11 => (
+        COREWEBVIEW2_WEB_ERROR_STATUS_ERROR_HTTP_INVALID_SERVER_RESPONSE => (
+            if en {
+                "Invalid server response"
+            } else {
+                "Respons server tidak valid"
+            },
+            if en {
+                "The server returned an unreadable or malformed response."
+            } else {
+                "Server mengembalikan respons yang rusak atau tidak dikenali."
+            },
+        ),
+        COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED => (
+            if en {
+                "No internet connection"
+            } else {
+                "Tidak ada koneksi internet"
+            },
+            if en {
+                "You appear to be offline. Reconnect and try again."
+            } else {
+                "Perangkat sedang offline. Sambungkan ulang lalu coba lagi."
+            },
+        ),
+        COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED => (
             if en {
                 "Site cannot be reached"
             } else {
@@ -370,16 +452,29 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
                 "Periksa ejaan alamat atau koneksi internet Anda."
             },
         ),
-        14 => (
+        COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED => (
             if en {
-                "No internet connection"
+                "Too many redirects"
             } else {
-                "Tidak ada koneksi internet"
+                "Pengalihan halaman gagal"
             },
             if en {
-                "You appear to be offline. Reconnect and try again."
+                "This page redirected too many times or to an invalid address."
             } else {
-                "Perangkat sedang offline. Sambungkan ulang lalu coba lagi."
+                "Halaman ini mengalihkan terlalu banyak kali atau ke alamat yang tidak valid."
+            },
+        ),
+        COREWEBVIEW2_WEB_ERROR_STATUS_VALID_AUTHENTICATION_CREDENTIALS_REQUIRED
+        | COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED => (
+            if en {
+                "Authentication required"
+            } else {
+                "Autentikasi diperlukan"
+            },
+            if en {
+                "This server or proxy requires valid sign-in credentials."
+            } else {
+                "Server atau proxy ini memerlukan kredensial masuk yang valid."
             },
         ),
         _ => (
@@ -398,8 +493,17 @@ pub fn render_error_page(status: i32, url: &str, c: &crate::theme::Colors, en: b
     let retry_lbl = if en { "Try again" } else { "Coba lagi" };
     let back_lbl = if en { "Go back" } else { "Kembali" };
     let safe_url = esc(url);
+    let low_url = url.trim().to_ascii_lowercase();
+    let retry_el = if low_url.starts_with("http://")
+        || low_url.starts_with("https://")
+        || low_url.starts_with("file://")
+    {
+        format!(r#"<a class="pri" href="{safe_url}">{retry_lbl}</a>"#)
+    } else {
+        format!(r#"<button class="pri" onclick="location.reload()">{retry_lbl}</button>"#)
+    };
     format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>{title}</title><style>
+        r#"<!doctype html><!--launara-error--><html><head><meta charset="utf-8"><title>{title}</title><style>
 *{{box-sizing:border-box}}
 body{{margin:0;min-height:100vh;display:grid;place-items:center;background:{bg};color:{text};font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;padding:24px}}
 .card{{max-width:460px;width:100%;background:{bar};border:1px solid {hover};border-radius:14px;padding:28px}}
@@ -407,7 +511,7 @@ h1{{margin:0 0 8px;font-size:20px;font-weight:700}}
 p{{margin:0 0 14px;color:{dim};font-size:13.5px;line-height:1.55}}
 .url{{font-family:Consolas,monospace;font-size:12px;color:{dim};background:{field};padding:8px 10px;border-radius:8px;word-break:break-all;margin-bottom:18px}}
 .row{{display:flex;gap:10px}}
-button{{border:0;border-radius:8px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer}}
+button,a.pri{{border:0;border-radius:8px;padding:9px 16px;font-size:13px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-block;font-family:inherit}}
 .pri{{background:{accent};color:#fff}}
 .sec{{background:{field};color:{text};border:1px solid {hover}}}
 </style></head><body><div class="card">
@@ -415,7 +519,7 @@ button{{border:0;border-radius:8px;padding:9px 16px;font-size:13px;font-weight:6
 <p>{detail}</p>
 <div class="url">{safe_url} (ERR_{status})</div>
 <div class="row">
-  <button class="pri" onclick="location.reload()">{retry_lbl}</button>
+  {retry_el}
   <button class="sec" onclick="history.back()">{back_lbl}</button>
 </div>
 </div></body></html>"#,
@@ -465,8 +569,8 @@ fn attach_accelerator_handler(
                         return Ok(());
                     }
                     let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
-                    let shift = GetKeyState(0x10) < 0;
-                    let alt = GetKeyState(VK_LMENU.0 as i32) < 0;
+                    let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                    let alt = GetKeyState(VK_MENU.0 as i32) < 0;
                     if is_browser_accelerator(ctrl, shift, alt, vk as u16) {
                         let _ = args.SetHandled(true);
                         let mods = if ctrl { ACCEL_CTRL } else { 0 }
@@ -712,7 +816,12 @@ pub struct DownloadItem {
     pub eta_secs: u64,
 }
 
-struct DownloadOpHolder(ICoreWebView2DownloadOperation);
+struct DownloadOpHolder {
+    op: ICoreWebView2DownloadOperation,
+    path: String,
+    token_bytes: i64,
+    token_state: i64,
+}
 unsafe impl Send for DownloadOpHolder {}
 
 static NEXT_DOWNLOAD_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
@@ -744,6 +853,31 @@ fn write_zone_identifier(path: &str, uri: &str) {
     let _ = std::fs::write(ads, body);
 }
 
+/// Petakan status WebView2 download ke `(ui_state, is_paused)`:
+/// - `ui_state`: 0 = berjalan / dijeda, 1 = terputus / dibatalkan, 2 = selesai.
+/// - Saat `op.Pause()` dipanggil, WebView2 mengubah `State` menjadi `INTERRUPTED` (1)
+///   dengan `InterruptReason == USER_PAUSED` (28) dan `CanResume == true`.
+pub fn classify_download_state(
+    raw_state: i32,
+    interrupt_reason: i32,
+    can_resume: bool,
+    was_paused: bool,
+) -> (u8, bool) {
+    if raw_state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED.0 {
+        (2, false)
+    } else if raw_state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED.0 {
+        if interrupt_reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED.0
+            || (was_paused && can_resume)
+        {
+            (0, true)
+        } else {
+            (1, false)
+        }
+    } else {
+        (0, was_paused)
+    }
+}
+
 fn snapshot_download(id: usize, op: &ICoreWebView2DownloadOperation, path: &str) -> DownloadItem {
     let mut uri_pw = PWSTR::null();
     let uri = unsafe {
@@ -756,24 +890,29 @@ fn snapshot_download(id: usize, op: &ICoreWebView2DownloadOperation, path: &str)
     let mut received = 0i64;
     let mut total = 0i64;
     let mut st = COREWEBVIEW2_DOWNLOAD_STATE(0);
+    let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON(0);
+    let mut can_resume = windows::core::BOOL(0);
     unsafe {
         let _ = op.BytesReceived(&mut received);
         let _ = op.TotalBytesToReceive(&mut total);
         let _ = op.State(&mut st);
+        let _ = op.InterruptReason(&mut reason);
+        let _ = op.CanResume(&mut can_resume);
     }
     let received = received.max(0);
     let total = total.max(0);
-    let paused = DOWNLOAD_PAUSED
+    let was_paused = DOWNLOAD_PAUSED
         .lock()
         .map(|p| p.contains(&id))
         .unwrap_or(false);
-    let state = if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
-        2
-    } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
-        1
-    } else {
-        0
-    };
+    let (state, paused) = classify_download_state(st.0, reason.0, can_resume.as_bool(), was_paused);
+    if state == 0 && paused {
+        if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
+            if !ps.contains(&id) {
+                ps.push(id);
+            }
+        }
+    }
     let mut speed_bps = 0u64;
     if state == 0 && !paused {
         let now = std::time::Instant::now();
@@ -856,16 +995,40 @@ pub fn has_active_downloads() -> bool {
         .unwrap_or(false)
 }
 
-/// Jeda unduhan yang sedang berjalan.
-pub fn pause_download(id: usize) {
-    if let Ok(ops) = DOWNLOAD_OPS.lock() {
-        if let Some((_, holder)) = ops.iter().find(|(did, _)| *did == id) {
-            unsafe {
-                if holder.0.Pause().is_ok() {
-                    if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
-                        if !ps.contains(&id) {
-                            ps.push(id);
-                        }
+/// Periksa status terbaru unduhan aktif secara berkala sebagai pengaman bila event
+/// `StateChanged` dari WebView2 terlewat atau digabung (mencegah macet di X / X MB).
+pub fn poll_active_downloads() {
+    let active: Vec<(usize, ICoreWebView2DownloadOperation, String)> = match DOWNLOAD_OPS.lock() {
+        Ok(ops) => ops
+            .iter()
+            .map(|(id, h)| (*id, h.op.clone(), h.path.clone()))
+            .collect(),
+        Err(_) => return,
+    };
+    if active.is_empty() {
+        return;
+    }
+    for (dl_id, op, path) in active {
+        let snap = snapshot_download(dl_id, &op, &path);
+        let done = snap.state != 0;
+        if let Ok(mut upd) = DOWNLOAD_UPDATES.lock() {
+            upd.push(snap);
+        }
+        if done {
+            let removed = if let Ok(mut ops) = DOWNLOAD_OPS.lock() {
+                ops.iter()
+                    .position(|(id, _)| *id == dl_id)
+                    .map(|idx| ops.remove(idx).1)
+            } else {
+                None
+            };
+            if let Some(holder) = removed {
+                unsafe {
+                    if holder.token_bytes != 0 {
+                        let _ = holder.op.remove_BytesReceivedChanged(holder.token_bytes);
+                    }
+                    if holder.token_state != 0 {
+                        let _ = holder.op.remove_StateChanged(holder.token_state);
                     }
                 }
             }
@@ -873,14 +1036,45 @@ pub fn pause_download(id: usize) {
     }
 }
 
-/// Lanjutkan unduhan yang dijeda.
+/// Jeda unduhan yang sedang berjalan (tandai paused dan lepas lock sebelum panggil COM).
+pub fn pause_download(id: usize) {
+    let op = DOWNLOAD_OPS.lock().ok().and_then(|ops| {
+        ops.iter()
+            .find(|(did, _)| *did == id)
+            .map(|(_, h)| h.op.clone())
+    });
+    if let Some(op) = op {
+        if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
+            if !ps.contains(&id) {
+                ps.push(id);
+            }
+        }
+        unsafe {
+            if op.Pause().is_err() {
+                if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
+                    ps.retain(|&x| x != id);
+                }
+            }
+        }
+    }
+}
+
+/// Lanjutkan unduhan yang dijeda (hapus flag paused dan lepas lock sebelum panggil COM).
 pub fn resume_download(id: usize) {
-    if let Ok(ops) = DOWNLOAD_OPS.lock() {
-        if let Some((_, holder)) = ops.iter().find(|(did, _)| *did == id) {
-            unsafe {
-                if holder.0.Resume().is_ok() {
-                    if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
-                        ps.retain(|&x| x != id);
+    let op = DOWNLOAD_OPS.lock().ok().and_then(|ops| {
+        ops.iter()
+            .find(|(did, _)| *did == id)
+            .map(|(_, h)| h.op.clone())
+    });
+    if let Some(op) = op {
+        if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
+            ps.retain(|&x| x != id);
+        }
+        unsafe {
+            if op.Resume().is_err() {
+                if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
+                    if !ps.contains(&id) {
+                        ps.push(id);
                     }
                 }
             }
@@ -889,12 +1083,39 @@ pub fn resume_download(id: usize) {
 }
 
 /// Batalkan unduhan yang sedang berjalan berdasarkan id.
+/// Penting: `ICoreWebView2DownloadOperation::Cancel()` memicu `StateChanged` secara sinkron
+/// di thread UI yang sama, sehingga `DOWNLOAD_OPS` wajib dilepas sebelum `Cancel()` dipanggil.
 pub fn cancel_download(id: usize) {
-    if let Ok(ops) = DOWNLOAD_OPS.lock() {
-        if let Some((_, holder)) = ops.iter().find(|(did, _)| *did == id) {
-            unsafe {
-                let _ = holder.0.Cancel();
+    let op = DOWNLOAD_OPS.lock().ok().and_then(|ops| {
+        ops.iter()
+            .find(|(did, _)| *did == id)
+            .map(|(_, h)| h.op.clone())
+    });
+    if let Ok(mut ps) = DOWNLOAD_PAUSED.lock() {
+        ps.retain(|&x| x != id);
+    }
+    if let Some(op) = op {
+        unsafe {
+            let _ = op.Cancel();
+        }
+    }
+}
+
+/// Batalkan semua unduhan aktif dan lepas event token COM sebelum proses keluar.
+pub fn cancel_all_downloads() {
+    let drained = match DOWNLOAD_OPS.lock() {
+        Ok(mut ops) => std::mem::take(&mut *ops),
+        Err(_) => Vec::new(),
+    };
+    for (_, holder) in drained {
+        unsafe {
+            if holder.token_bytes != 0 {
+                let _ = holder.op.remove_BytesReceivedChanged(holder.token_bytes);
             }
+            if holder.token_state != 0 {
+                let _ = holder.op.remove_StateChanged(holder.token_state);
+            }
+            let _ = holder.op.Cancel();
         }
     }
 }
@@ -923,10 +1144,25 @@ pub fn is_oauth_or_popup(uri: &str, has_pos: bool, has_size: bool) -> bool {
 pub struct PendingPopup {
     args: ICoreWebView2NewWindowRequestedEventArgs,
     deferral: ICoreWebView2Deferral,
+    pub tab_id: usize,
+    pub uri: String,
     pub width: i32,
     pub height: i32,
+    completed: bool,
 }
 unsafe impl Send for PendingPopup {}
+
+impl Drop for PendingPopup {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.completed = true;
+            unsafe {
+                let _ = self.args.SetHandled(true);
+                let _ = self.deferral.Complete();
+            }
+        }
+    }
+}
 
 static PENDING_POPUPS: std::sync::Mutex<Vec<PendingPopup>> = std::sync::Mutex::new(Vec::new());
 
@@ -941,12 +1177,7 @@ pub fn take_popup_requests() -> Vec<PendingPopup> {
 /// Lepas semua deferral popup yang masih menunggu saat aplikasi ditutup.
 pub fn complete_all_pending_popups() {
     let pending = take_popup_requests();
-    for p in pending {
-        unsafe {
-            let _ = p.args.SetHandled(true);
-            let _ = p.deferral.Complete();
-        }
-    }
+    drop(pending);
 }
 
 /// Controller WebView2 milik jendela popup OAuth (mempertahankan `window.opener`).
@@ -957,48 +1188,56 @@ pub struct PopupView {
     token_title: i64,
 }
 
-/// Pasang WebView2 baru ke jendela popup Win32 dan sambungkan `args.SetNewWindow`.
+/// Pasang WebView2 baru ke jendela popup Win32 dengan profil Ruang & status InPrivate
+/// yang sama persis dengan tab pembuka agar `args.SetNewWindow` mempertahankan `window.opener`.
 pub fn attach_popup_window(
     env: &ICoreWebView2Environment,
     popup_hwnd: HWND,
-    req: PendingPopup,
+    mut req: PendingPopup,
+    profile_name: Option<&str>,
+    is_private: bool,
 ) -> Result<PopupView, String> {
     let env = env.clone();
+    let profile_owned = profile_name.map(|s| s.to_string());
     let (tx, rx) = std::sync::mpsc::channel();
     let create_res = CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
         Box::new(move |handler| unsafe {
+            use windows::core::Interface;
+            if let Ok(env10) = env.cast::<ICoreWebView2Environment10>() {
+                if let Ok(opts) = env10.CreateCoreWebView2ControllerOptions() {
+                    if let Some(ref pname) = profile_owned {
+                        let wide = CoTaskMemPWSTR::from(pname.as_str());
+                        let _ = opts.SetProfileName(*wide.as_ref().as_pcwstr());
+                    }
+                    let _ = opts.SetIsInPrivateModeEnabled(is_private);
+                    return env10
+                        .CreateCoreWebView2ControllerWithOptions(popup_hwnd, &opts, &handler)
+                        .map_err(webview2_com::Error::WindowsError);
+                }
+            }
             env.CreateCoreWebView2Controller(popup_hwnd, &handler)
                 .map_err(webview2_com::Error::WindowsError)
         }),
         Box::new(move |error_code, controller| {
             error_code?;
             let controller = controller.ok_or_else(|| WinError::from(E_POINTER))?;
-            tx.send(controller).expect("kirim popup controller");
+            let _ = tx.send(controller);
             Ok(())
         }),
     );
-    let controller =
-        match create_res.and_then(|_| rx.recv().map_err(|_| webview2_com::Error::TaskCanceled)) {
-            Ok(c) => c,
-            Err(e) => {
-                unsafe {
-                    let _ = req.args.SetHandled(true);
-                    let _ = req.deferral.Complete();
-                }
-                return Err(format!("{e:?}"));
-            }
-        };
+    let controller = create_res
+        .and_then(|_| rx.recv().map_err(|_| webview2_com::Error::TaskCanceled))
+        .map_err(|e| format!("{e:?}"))?;
     let webview = match unsafe { controller.CoreWebView2() } {
         Ok(w) => w,
         Err(e) => {
             unsafe {
-                let _ = req.args.SetHandled(true);
-                let _ = req.deferral.Complete();
                 let _ = controller.Close();
             }
             return Err(format!("{e:?}"));
         }
     };
+    configure_webview_defaults(&webview);
     let mut token_close = 0i64;
     let mut token_title = 0i64;
     unsafe {
@@ -1034,9 +1273,14 @@ pub fn attach_popup_window(
             })),
             &mut token_title,
         );
-        let _ = req.args.SetNewWindow(&webview);
+        let linked = req.args.SetNewWindow(&webview).is_ok();
         let _ = req.args.SetHandled(true);
         let _ = req.deferral.Complete();
+        req.completed = true;
+        if !linked && !req.uri.is_empty() {
+            let wide_url = CoTaskMemPWSTR::from(req.uri.as_str());
+            let _ = webview.Navigate(*wide_url.as_ref().as_pcwstr());
+        }
     }
     Ok(PopupView {
         controller,
@@ -1079,14 +1323,23 @@ pub fn attach_url_popup_window(
         Box::new(move |error_code, controller| {
             error_code?;
             let controller = controller.ok_or_else(|| WinError::from(E_POINTER))?;
-            tx.send(controller).expect("kirim ext popup controller");
+            let _ = tx.send(controller);
             Ok(())
         }),
     );
     let controller = create_res
         .and_then(|_| rx.recv().map_err(|_| webview2_com::Error::TaskCanceled))
         .map_err(|e| format!("{e:?}"))?;
-    let webview = unsafe { controller.CoreWebView2() }.map_err(|e| format!("{e:?}"))?;
+    let webview = match unsafe { controller.CoreWebView2() } {
+        Ok(w) => w,
+        Err(e) => {
+            unsafe {
+                let _ = controller.Close();
+            }
+            return Err(format!("{e:?}"));
+        }
+    };
+    configure_webview_defaults(&webview);
     let mut token_close = 0i64;
     let mut token_title = 0i64;
     unsafe {
@@ -1133,6 +1386,21 @@ pub fn attach_url_popup_window(
 }
 
 impl PopupView {
+    pub fn set_default_bg(&self, bg_rgb: u32) {
+        use windows::core::Interface;
+        if let Ok(c2) = self.controller.cast::<ICoreWebView2Controller2>() {
+            let color = COREWEBVIEW2_COLOR {
+                A: 255,
+                R: ((bg_rgb >> 16) & 0xff) as u8,
+                G: ((bg_rgb >> 8) & 0xff) as u8,
+                B: (bg_rgb & 0xff) as u8,
+            };
+            unsafe {
+                let _ = c2.SetDefaultBackgroundColor(color);
+            }
+        }
+    }
+
     pub fn set_bounds(&self, bounds: RECT) {
         unsafe {
             let _ = self.controller.SetBounds(bounds);
@@ -1215,7 +1483,7 @@ pub fn create_environment(
         Box::new(move |error_code, environment| {
             error_code?;
             let env = environment.ok_or_else(|| WinError::from(E_POINTER))?;
-            tx.send(env).expect("kirim environment");
+            let _ = tx.send(env);
             Ok(())
         }),
     )
@@ -1270,7 +1538,7 @@ pub fn create_tab_view(
         Box::new(move |error_code, controller| {
             error_code?;
             let controller = controller.ok_or_else(|| WinError::from(E_POINTER))?;
-            tx.send(controller).expect("kirim controller");
+            let _ = tx.send(controller);
             Ok(())
         }),
     )
@@ -1279,7 +1547,15 @@ pub fn create_tab_view(
         .recv()
         .map_err(|_| "controller tidak terkirim".to_string())?;
 
-    let webview = unsafe { controller.CoreWebView2() }.map_err(|e| format!("{e:?}"))?;
+    let webview = match unsafe { controller.CoreWebView2() } {
+        Ok(w) => w,
+        Err(e) => {
+            unsafe {
+                let _ = controller.Close();
+            }
+            return Err(format!("{e:?}"));
+        }
+    };
 
     // Event diteruskan sebagai pesan ke jendela utama supaya seluruh
     // perubahan state terjadi di satu tempat (wndproc app.rs).
@@ -1324,8 +1600,8 @@ pub fn create_tab_view(
                         let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
                         let _ = args.IsSuccess(&mut ok);
                         let _ = args.WebErrorStatus(&mut status);
-                        // Abaikan pembatalan navigasi (9 = CONNECTION_ABORTED, 13 = OPERATION_CANCELED).
-                        if !ok.as_bool() && !matches!(status.0, 0 | 9 | 13) {
+                        // Abaikan pembatalan navigasi (9 = CONNECTION_ABORTED, 14 = OPERATION_CANCELED).
+                        if !ok.as_bool() && !is_ignorable_nav_error(status.0) {
                             if let Ok(mut q) = NAV_ERRORS.lock() {
                                 q.push((tab_id, status.0));
                             }
@@ -1388,8 +1664,11 @@ pub fn create_tab_view(
                                     q.push(PendingPopup {
                                         args,
                                         deferral,
+                                        tab_id,
+                                        uri,
                                         width: w.clamp(380, 960),
                                         height: h.clamp(420, 820),
+                                        completed: false,
                                     });
                                 }
                                 post(EVENT_POPUP_WINDOW);
@@ -1651,8 +1930,8 @@ pub fn create_tab_view(
                         // Opsi "Tanya lokasi simpan" via dialog Save As Windows.
                         if DOWNLOAD_ASK_PATH.load(std::sync::atomic::Ordering::Relaxed) {
                             use windows::Win32::UI::Controls::Dialogs::{
-                                GetSaveFileNameW, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
-                                OPENFILENAMEW,
+                                GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+                                OFN_PATHMUSTEXIST, OPENFILENAMEW,
                             };
                             let mut buf = vec![0u16; 520];
                             for (dst, src) in buf.iter_mut().zip(path.encode_utf16()) {
@@ -1666,7 +1945,7 @@ pub fn create_tab_view(
                                 lpstrFilter: PCWSTR(filter.as_ptr()),
                                 lpstrFile: PWSTR(buf.as_mut_ptr()),
                                 nMaxFile: buf.len() as u32,
-                                Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST,
+                                Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
                                 ..Default::default()
                             };
                             if GetSaveFileNameW(&mut ofn).as_bool() {
@@ -1683,13 +1962,9 @@ pub fn create_tab_view(
                             let dl_id =
                                 NEXT_DOWNLOAD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let snap = snapshot_download(dl_id, &op, &path);
-                            if let Ok(mut ops) = DOWNLOAD_OPS.lock() {
-                                ops.push((dl_id, DownloadOpHolder(op.clone())));
-                            }
                             if let Ok(mut upd) = DOWNLOAD_UPDATES.lock() {
                                 upd.push(snap);
                             }
-                            p(EVENT_DOWNLOAD);
 
                             let path_b = path.clone();
                             let mut tb = 0i64;
@@ -1708,7 +1983,7 @@ pub fn create_tab_view(
                                 )),
                                 &mut tb,
                             );
-                            let path_s = path;
+                            let path_s = path.clone();
                             let mut ts = 0i64;
                             let _ = op.add_StateChanged(
                                 &StateChangedEventHandler::create(Box::new(move |sender, _| {
@@ -1719,8 +1994,24 @@ pub fn create_tab_view(
                                             upd.push(snap);
                                         }
                                         if done {
-                                            if let Ok(mut ops) = DOWNLOAD_OPS.lock() {
-                                                ops.retain(|(id, _)| *id != dl_id);
+                                            let removed = if let Ok(mut ops) = DOWNLOAD_OPS.lock() {
+                                                ops.iter()
+                                                    .position(|(id, _)| *id == dl_id)
+                                                    .map(|idx| ops.remove(idx).1)
+                                            } else {
+                                                None
+                                            };
+                                            if let Some(holder) = removed {
+                                                if holder.token_bytes != 0 {
+                                                    let _ = holder.op.remove_BytesReceivedChanged(
+                                                        holder.token_bytes,
+                                                    );
+                                                }
+                                                if holder.token_state != 0 {
+                                                    let _ = holder
+                                                        .op
+                                                        .remove_StateChanged(holder.token_state);
+                                                }
                                             }
                                         }
                                         p(EVENT_DOWNLOAD);
@@ -1729,6 +2020,18 @@ pub fn create_tab_view(
                                 })),
                                 &mut ts,
                             );
+                            if let Ok(mut ops) = DOWNLOAD_OPS.lock() {
+                                ops.push((
+                                    dl_id,
+                                    DownloadOpHolder {
+                                        op: op.clone(),
+                                        path,
+                                        token_bytes: tb,
+                                        token_state: ts,
+                                    },
+                                ));
+                            }
+                            p(EVENT_DOWNLOAD);
                         }
                         Ok(())
                     })),
@@ -1886,8 +2189,15 @@ pub fn create_tab_view(
         );
         let p = post;
         let _ = webview.add_ProcessFailed(
-            &ProcessFailedEventHandler::create(Box::new(move |_, _| {
-                p(EVENT_PROCESS_FAILED);
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut fk = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
+                    if args.ProcessFailedKind(&mut fk).is_ok() {
+                        if let Some(ev) = classify_process_failed_kind(fk.0) {
+                            p(ev);
+                        }
+                    }
+                }
                 Ok(())
             })),
             &mut token_process_failed,
@@ -1950,26 +2260,31 @@ pub fn create_tab_view(
     Ok(view)
 }
 
-impl TabView {
-    /// Nonaktifkan halaman error bawaan Edge dan hapus token `Edg/` dari User-Agent.
-    fn configure_defaults(&self) {
-        use windows::core::Interface;
-        unsafe {
-            if let Ok(settings) = self.webview.Settings() {
-                let _ = settings.SetIsBuiltInErrorPageEnabled(false);
-                if let Ok(s2) = settings.cast::<ICoreWebView2Settings2>() {
-                    let mut pwstr = PWSTR::null();
-                    if s2.UserAgent(&mut pwstr).is_ok() {
-                        let ua = CoTaskMemPWSTR::from(pwstr).to_string();
-                        let clean = clean_user_agent(&ua);
-                        if clean != ua && !clean.is_empty() {
-                            let wide = CoTaskMemPWSTR::from(clean.as_str());
-                            let _ = s2.SetUserAgent(*wide.as_ref().as_pcwstr());
-                        }
+/// Nonaktifkan halaman error bawaan Edge dan hapus token `Edg/` dari User-Agent.
+fn configure_webview_defaults(webview: &ICoreWebView2) {
+    use windows::core::Interface;
+    unsafe {
+        if let Ok(settings) = webview.Settings() {
+            let _ = settings.SetIsBuiltInErrorPageEnabled(false);
+            if let Ok(s2) = settings.cast::<ICoreWebView2Settings2>() {
+                let mut pwstr = PWSTR::null();
+                if s2.UserAgent(&mut pwstr).is_ok() {
+                    let ua = CoTaskMemPWSTR::from(pwstr).to_string();
+                    let clean = clean_user_agent(&ua);
+                    if clean != ua && !clean.is_empty() {
+                        let wide = CoTaskMemPWSTR::from(clean.as_str());
+                        let _ = s2.SetUserAgent(*wide.as_ref().as_pcwstr());
                     }
                 }
             }
         }
+    }
+}
+
+impl TabView {
+    /// Nonaktifkan halaman error bawaan Edge dan hapus token `Edg/` dari User-Agent.
+    fn configure_defaults(&self) {
+        configure_webview_defaults(&self.webview);
     }
 
     /// Sinkronkan warna latar bawaan WebView2 (anti white flash) serta
@@ -2586,7 +2901,7 @@ pub fn create_panel_view_with_target(
         Box::new(move |error_code, controller| {
             error_code?;
             let controller = controller.ok_or_else(|| WinError::from(E_POINTER))?;
-            tx.send(controller).expect("kirim panel controller");
+            let _ = tx.send(controller);
             Ok(())
         }),
     )
@@ -2594,7 +2909,23 @@ pub fn create_panel_view_with_target(
     let controller = rx
         .recv()
         .map_err(|_| "panel controller tidak terkirim".to_string())?;
-    let webview = unsafe { controller.CoreWebView2() }.map_err(|e| format!("{e:?}"))?;
+    let webview = match unsafe { controller.CoreWebView2() } {
+        Ok(w) => w,
+        Err(e) => {
+            unsafe {
+                let _ = controller.Close();
+            }
+            return Err(format!("{e:?}"));
+        }
+    };
+    unsafe {
+        if let Ok(settings) = webview.Settings() {
+            let _ = settings.SetAreDefaultContextMenusEnabled(false);
+            let _ = settings.SetAreDevToolsEnabled(false);
+            let _ = settings.SetIsStatusBarEnabled(false);
+            let _ = settings.SetIsZoomControlEnabled(false);
+        }
+    }
 
     let mut token_msg = 0i64;
     unsafe {
@@ -2715,6 +3046,13 @@ mod tests {
         assert!(!is_browser_accelerator(true, false, false, 0x56)); // Ctrl+V
         assert!(!is_browser_accelerator(true, false, false, 0x41)); // Ctrl+A
         assert!(!is_browser_accelerator(false, false, false, 0x41)); // 'a'
+                                                                     // AltGr (Ctrl+Alt) dan pintasan milik web app / DevTools tidak boleh dicegat
+        assert!(!is_browser_accelerator(true, false, true, 0xBB)); // AltGr++ ('~' di layout DE)
+        assert!(!is_browser_accelerator(true, false, true, 0x30)); // AltGr+0 ('}' di layout DE)
+        assert!(!is_browser_accelerator(true, true, false, 0x46)); // Ctrl+Shift+F (web app search)
+        assert!(!is_browser_accelerator(true, true, false, 0x4A)); // Ctrl+Shift+J (DevTools Console)
+        assert!(is_browser_accelerator(true, true, false, 0x50)); // Ctrl+Shift+P (Command Palette)
+        assert!(is_browser_accelerator(true, true, false, 0x53)); // Ctrl+Shift+S (Split View)
     }
 
     #[test]
@@ -2753,5 +3091,140 @@ mod tests {
         let cleaned = super::clean_user_agent(ua);
         assert!(!cleaned.contains("Edg/"));
         assert!(cleaned.contains("Chrome/131.0.0.0"));
+    }
+
+    #[test]
+    fn nav_error_status_mapping_matches_webview2_enum() {
+        assert!(super::is_ignorable_nav_error(0));
+        assert!(super::is_ignorable_nav_error(9));
+        assert!(super::is_ignorable_nav_error(14));
+        assert!(!super::is_ignorable_nav_error(11));
+        assert!(!super::is_ignorable_nav_error(13));
+
+        let c = crate::theme::colors(0);
+        let offline = super::render_error_page(
+            super::COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED.0,
+            "https://example.com/test",
+            &c,
+            true,
+        );
+        assert!(offline.contains("No internet connection"));
+        // Retry button must navigate directly to the failed URL rather than reloading data: error page.
+        assert!(offline.contains(r#"<a class="pri" href="https://example.com/test">Try again</a>"#));
+        let dns = super::render_error_page(
+            super::COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED.0,
+            "https://example.com",
+            &c,
+            true,
+        );
+        assert!(dns.contains("Site cannot be reached"));
+    }
+
+    #[test]
+    fn process_failed_classification_only_reloads_on_real_main_crashes() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_SANDBOX_HELPER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED,
+        };
+        assert_eq!(
+            super::classify_process_failed_kind(
+                super::COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED.0
+            ),
+            Some(super::EVENT_BROWSER_PROCESS_EXITED)
+        );
+        assert_eq!(
+            super::classify_process_failed_kind(
+                super::COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED.0
+            ),
+            Some(super::EVENT_PROCESS_FAILED)
+        );
+        assert_eq!(
+            super::classify_process_failed_kind(
+                super::COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE.0
+            ),
+            Some(super::EVENT_PROCESS_FAILED)
+        );
+        // Subframe, GPU, Utility, and Sandbox exits must not force-reload user tabs.
+        assert_eq!(
+            super::classify_process_failed_kind(
+                COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED.0
+            ),
+            None
+        );
+        assert_eq!(
+            super::classify_process_failed_kind(
+                COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED.0
+            ),
+            None
+        );
+        assert_eq!(
+            super::classify_process_failed_kind(
+                COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED.0
+            ),
+            None
+        );
+        assert_eq!(
+            super::classify_process_failed_kind(
+                COREWEBVIEW2_PROCESS_FAILED_KIND_SANDBOX_HELPER_PROCESS_EXITED.0
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn download_pause_is_not_classified_as_cancel() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED,
+            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED,
+            COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+            COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
+        };
+        assert_eq!(
+            super::classify_download_state(
+                COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS.0,
+                0,
+                false,
+                false
+            ),
+            (0, false)
+        );
+        assert_eq!(
+            super::classify_download_state(
+                COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED.0,
+                COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED.0,
+                true,
+                true,
+            ),
+            (0, true)
+        );
+        assert_eq!(
+            super::classify_download_state(
+                COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED.0,
+                COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED.0,
+                true,
+                false,
+            ),
+            (0, true)
+        );
+        assert_eq!(
+            super::classify_download_state(
+                COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED.0,
+                COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED.0,
+                false,
+                false,
+            ),
+            (1, false)
+        );
+        assert_eq!(
+            super::classify_download_state(
+                COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED.0,
+                0,
+                false,
+                false
+            ),
+            (2, false)
+        );
     }
 }

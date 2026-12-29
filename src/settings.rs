@@ -580,9 +580,21 @@ fn is_tracker_param(name: &str) -> bool {
     name.starts_with("utm_") || TRACKER_PARAMS.contains(&name.as_str())
 }
 
-/// Buang parameter tracker dari URL, mempertahankan parameter lain
-/// dan fragment apa adanya. URL tanpa query dikembalikan utuh.
+/// Buang parameter tracker dari URL HTTP(S), mempertahankan parameter
+/// lain dan fragment apa adanya. URL non-HTTP(S) (`data:`, `javascript:`,
+/// `chrome-extension:`, `about:`, dll.) atau URL tanpa parameter tracker
+/// dikembalikan utuh tanpa perubahan.
 pub fn strip_trackers(url: &str) -> String {
+    let trimmed = url.trim_start();
+    let is_http = trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+    if !is_http {
+        return url.to_string();
+    }
     let (before_fragment, fragment) = match url.split_once('#') {
         Some((a, b)) => (a, Some(b)),
         None => (url, None),
@@ -590,13 +602,19 @@ pub fn strip_trackers(url: &str) -> String {
     let Some((base, query)) = before_fragment.split_once('?') else {
         return url.to_string();
     };
-    let kept: Vec<&str> = query
-        .split('&')
-        .filter(|pair| {
-            let name = pair.split('=').next().unwrap_or("");
-            !name.is_empty() && !is_tracker_param(name)
-        })
-        .collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut removed_any = false;
+    for pair in query.split('&') {
+        let name = pair.split('=').next().unwrap_or("");
+        if !name.is_empty() && is_tracker_param(name) {
+            removed_any = true;
+        } else if !pair.is_empty() {
+            kept.push(pair);
+        }
+    }
+    if !removed_any {
+        return url.to_string();
+    }
     let mut out = base.to_string();
     if !kept.is_empty() {
         out.push('?');
@@ -655,38 +673,156 @@ pub fn apply_url_privacy_flags(url: &str, force_https_on: bool, strip_trackers_o
     out
 }
 
+/// Template resolver DNS over HTTPS Cloudflare saat DoH diaktifkan.
+pub const DOH_CLOUDFLARE_TEMPLATE: &str = "https://cloudflare-dns.com/dns-query";
+
 /// Sinkronkan preferensi DNS over HTTPS (`dns_over_https.mode`) pada berkas
-/// `Local State` milik WebView2 (tanpa dependensi serde).
+/// `EBWebView\Local State` milik WebView2 (tanpa dependensi serde).
+/// WebView2 selalu menempatkan Chromium User Data Directory di bawah subfolder
+/// `EBWebView` di dalam `userDataFolder`.
 pub fn sync_doh_local_state(user_data_dir: &std::path::Path, enabled: bool) {
-    let _ = std::fs::create_dir_all(user_data_dir);
-    let path = user_data_dir.join("Local State");
-    let mode = if enabled { "automatic" } else { "off" };
+    let eb_dir = if user_data_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("EBWebView"))
+    {
+        user_data_dir.to_path_buf()
+    } else {
+        let legacy = user_data_dir.join("Local State");
+        if std::fs::metadata(&legacy).is_ok_and(|m| m.is_file() && m.len() <= 64) {
+            let _ = std::fs::remove_file(&legacy);
+        }
+        user_data_dir.join("EBWebView")
+    };
+    let _ = std::fs::create_dir_all(&eb_dir);
+    let path = eb_dir.join("Local State");
+    let mode = if enabled { "secure" } else { "off" };
     let existing = std::fs::read_to_string(&path).unwrap_or_default();
     let updated = patch_doh_json(&existing, mode);
-    let tmp = user_data_dir.join("Local State.tmp");
+    let tmp = eb_dir.join("Local State.tmp");
     if std::fs::write(&tmp, updated).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
     }
 }
 
+fn skip_json_string_bytes(b: &[u8], quote_idx: usize) -> Option<usize> {
+    if b.get(quote_idx) != Some(&b'"') {
+        return None;
+    }
+    let mut i = quote_idx + 1;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_json_value_bytes(b: &[u8], val_idx: usize) -> Option<usize> {
+    let first = *b.get(val_idx)?;
+    match first {
+        b'"' => skip_json_string_bytes(b, val_idx),
+        b'{' | b'[' => {
+            let (open, close) = if first == b'{' {
+                (b'{', b'}')
+            } else {
+                (b'[', b']')
+            };
+            let mut depth = 0i32;
+            let mut i = val_idx;
+            while i < b.len() {
+                let c = b[i];
+                if c == b'"' {
+                    i = skip_json_string_bytes(b, i)?;
+                    continue;
+                }
+                if c == open {
+                    depth += 1;
+                } else if c == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+                i += 1;
+            }
+            None
+        }
+        _ => {
+            let mut i = val_idx;
+            while i < b.len() && !matches!(b[i], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n')
+            {
+                i += 1;
+            }
+            (i > val_idx).then_some(i)
+        }
+    }
+}
+
+fn find_top_json_member_span(s: &str, target_key: &str) -> Option<(usize, usize)> {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0i32;
+    while i < b.len() {
+        match b[i] {
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                depth -= 1;
+                i += 1;
+            }
+            b'"' if depth == 1 => {
+                let str_end = skip_json_string_bytes(b, i)?;
+                let raw_key = &s[i + 1..str_end - 1];
+                let mut j = str_end;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if b.get(j) == Some(&b':') {
+                    j += 1;
+                    while j < b.len() && b[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let val_end = skip_json_value_bytes(b, j)?;
+                    if raw_key == target_key {
+                        return Some((i, val_end));
+                    }
+                    i = val_end;
+                } else {
+                    i = str_end;
+                }
+            }
+            b'"' => {
+                i = skip_json_string_bytes(b, i)?;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 fn patch_doh_json(raw: &str, mode: &str) -> String {
     let trimmed = raw.trim();
-    let snippet = format!("\"dns_over_https\":{{\"mode\":\"{mode}\"}}");
+    let snippet = if mode == "secure" {
+        format!(
+            "\"dns_over_https\":{{\"mode\":\"secure\",\"templates\":\"{DOH_CLOUDFLARE_TEMPLATE}\"}}"
+        )
+    } else {
+        format!("\"dns_over_https\":{{\"mode\":\"{mode}\"}}")
+    };
     if trimmed.is_empty() || !trimmed.starts_with('{') || !trimmed.ends_with('}') {
         return format!("{{{snippet}}}");
     }
-    if let Some(pos) = trimmed.find("\"dns_over_https\"") {
-        if let Some(brace_start_rel) = trimmed[pos..].find('{') {
-            let abs_start = pos + brace_start_rel;
-            if let Some(brace_end_rel) = trimmed[abs_start..].find('}') {
-                let abs_end = abs_start + brace_end_rel + 1;
-                let mut out = String::with_capacity(trimmed.len() + 32);
-                out.push_str(&trimmed[..pos]);
-                out.push_str(&snippet);
-                out.push_str(&trimmed[abs_end..]);
-                return out;
-            }
-        }
+    if let Some((start, end)) = find_top_json_member_span(trimmed, "dns_over_https") {
+        let mut out = String::with_capacity(trimmed.len() + 32);
+        out.push_str(&trimmed[..start]);
+        out.push_str(&snippet);
+        out.push_str(&trimmed[end..]);
+        return out;
     }
     let inner = trimmed[1..trimmed.len() - 1].trim();
     if inner.is_empty() {
@@ -945,9 +1081,11 @@ mod tests {
             "http://printer.local/"
         );
         assert_eq!(force_https("http://172.32.0.1/"), "https://172.32.0.1/");
-        assert!(patch_doh_json("{}", "automatic").contains("\"mode\":\"automatic\""));
+        let patched_secure = patch_doh_json("{}", "secure");
+        assert!(patched_secure.contains("\"mode\":\"secure\""));
+        assert!(patched_secure.contains(DOH_CLOUDFLARE_TEMPLATE));
         assert!(patch_doh_json(
-            "{\"a\":1,\"dns_over_https\":{\"mode\":\"automatic\"}}",
+            "{\"a\":1,\"dns_over_https\":{\"mode\":\"secure\",\"templates\":\"https://cloudflare-dns.com/dns-query\"}}",
             "off"
         )
         .contains("\"mode\":\"off\""));
@@ -1074,6 +1212,54 @@ mod tests {
             strip_trackers("https://example.com/?UTM_SOURCE=x&Q=1"),
             "https://example.com/?Q=1"
         );
+        // Non-HTTP(S) (data:, javascript:, chrome-extension:) & URL tanpa tracker wajib utuh.
+        let data_url = "data:text/html,<script>if(a?1:0&&b){}</script>";
+        assert_eq!(strip_trackers(data_url), data_url);
+        let ext_url = "chrome-extension://abc/popup.html?utm_source=keep";
+        assert_eq!(strip_trackers(ext_url), ext_url);
+        assert_eq!(
+            strip_trackers("https://example.com/login?"),
+            "https://example.com/login?"
+        );
+        assert_eq!(
+            strip_trackers("https://example.com/form?a=1&&b=2"),
+            "https://example.com/form?a=1&&b=2"
+        );
+    }
+
+    #[test]
+    fn patch_doh_json_handles_null_and_nested_objects_safely() {
+        let with_null = r#"{"dns_over_https":null,"extensions":{"settings":{"a":1}}}"#;
+        let patched = patch_doh_json(with_null, "secure");
+        assert_eq!(
+            patched,
+            r#"{"dns_over_https":{"mode":"secure","templates":"https://cloudflare-dns.com/dns-query"},"extensions":{"settings":{"a":1}}}"#
+        );
+
+        let with_nested = r#"{"a":1,"dns_over_https":{"mode":"secure","extra":{"x":"}"}},"b":2}"#;
+        let patched2 = patch_doh_json(with_nested, "off");
+        assert_eq!(patched2, r#"{"a":1,"dns_over_https":{"mode":"off"},"b":2}"#);
+
+        // WebView2 menyimpan Local State di bawah `<userDataFolder>\EBWebView\Local State`.
+        let temp_wv = std::env::temp_dir().join(format!("launara_doh_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_wv);
+        std::fs::create_dir_all(&temp_wv).unwrap();
+        std::fs::write(
+            temp_wv.join("Local State"),
+            r#"{"dns_over_https":{"mode":"automatic"}}"#,
+        )
+        .unwrap();
+        sync_doh_local_state(&temp_wv, true);
+        assert!(!temp_wv.join("Local State").exists());
+        let eb_local_state = temp_wv.join("EBWebView").join("Local State");
+        let saved = std::fs::read_to_string(&eb_local_state).unwrap();
+        assert!(saved.contains(
+            r#""dns_over_https":{"mode":"secure","templates":"https://cloudflare-dns.com/dns-query"}"#
+        ));
+        sync_doh_local_state(&temp_wv, false);
+        let saved_off = std::fs::read_to_string(&eb_local_state).unwrap();
+        assert!(saved_off.contains(r#""dns_over_https":{"mode":"off"}"#));
+        let _ = std::fs::remove_dir_all(&temp_wv);
     }
 
     #[test]

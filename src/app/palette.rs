@@ -31,13 +31,10 @@ fn hex(c: u32) -> String {
     format!("#{:06x}", c & 0x00ff_ffff)
 }
 
-/// Filter item palette berdasarkan kueri kata kunci (case-insensitive, multi-token).
+/// Filter item palette berdasarkan kueri kata kunci (case-insensitive Unicode, multi-token).
 #[cfg(test)]
 pub fn filter_palette_items<'a>(items: &'a [PaletteItem], query: &str) -> Vec<&'a PaletteItem> {
-    let tokens: Vec<String> = query
-        .split_whitespace()
-        .map(|t| t.to_ascii_lowercase())
-        .collect();
+    let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
     if tokens.is_empty() {
         return items.iter().collect();
     }
@@ -48,7 +45,7 @@ pub fn filter_palette_items<'a>(items: &'a [PaletteItem], query: &str) -> Vec<&'
                 "{} {} {} {}",
                 it.title, it.subtitle, it.category, it.shortcut
             )
-            .to_ascii_lowercase();
+            .to_lowercase();
             tokens.iter().all(|tok| hay.contains(tok))
         })
         .collect()
@@ -73,6 +70,18 @@ pub fn build_palette_items(app: &App) -> Vec<PaletteItem> {
             "Jendela Privat Baru",
             "New Private Window",
             "Ctrl+Shift+N",
+        ),
+        (
+            "act:reopen_tab",
+            "Buka Kembali Tab Tertutup",
+            "Reopen Closed Tab",
+            "Ctrl+Shift+T",
+        ),
+        (
+            "act:kapsul",
+            "Tangkap Kapsul Bukti",
+            "Capture Evidence Capsule",
+            "Ctrl+Shift+K",
         ),
         (
             "act:toggle_sidebar",
@@ -290,11 +299,13 @@ pub fn render_command_palette_html(app: &App) -> String {
     let items = build_palette_items(app);
     let mut rows_html = String::new();
     for (idx, it) in items.iter().enumerate() {
-        let search_blob = esc_html(&format!(
-            "{} {} {} {}",
-            it.title, it.subtitle, it.category, it.shortcut
-        ))
-        .to_ascii_lowercase();
+        let search_blob = esc_html(
+            &format!(
+                "{} {} {} {}",
+                it.title, it.subtitle, it.category, it.shortcut
+            )
+            .to_lowercase(),
+        );
         let sub_html = if it.subtitle.is_empty() {
             String::new()
         } else {
@@ -499,6 +510,8 @@ impl App {
             }
             "act:burn_tab" => self.new_burn_tab(),
             "act:private" => self.launch_private_window(),
+            "act:reopen_tab" => self.reopen_closed_tab(),
+            "act:kapsul" => self.buat_kapsul(),
             "act:toggle_sidebar" => {
                 self.sidebar_open = !self.sidebar_open;
                 self.layout_children();
@@ -557,11 +570,7 @@ impl App {
                     v.show_print_ui();
                 }
             }
-            "act:reload" => {
-                if let Some(v) = self.active_view() {
-                    v.reload();
-                }
-            }
+            "act:reload" => self.reload_active(),
             "act:zoom_in" => self.adjust_zoom(1),
             "act:zoom_out" => self.adjust_zoom(-1),
             "act:zoom_reset" => self.adjust_zoom(0),
@@ -599,6 +608,15 @@ mod tests {
         let hits2 = filter_palette_items(&items, "sakura");
         assert_eq!(hits2.len(), 1);
         assert_eq!(hits2[0].id, "theme:2");
+
+        let unicode_items = vec![PaletteItem {
+            id: "tab:0".into(),
+            title: "Übersicht — Документация".into(),
+            subtitle: "https://example.org".into(),
+            category: "Tab".into(),
+            shortcut: String::new(),
+        }];
+        assert_eq!(filter_palette_items(&unicode_items, "über док").len(), 1);
     }
 
     #[test]

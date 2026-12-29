@@ -56,20 +56,43 @@ impl App {
     /// Daftarkan ekstensi yang baru diekstrak/dipilih ke WebView2 Profile7 & registry.
     pub(super) fn finish_install_extension(&mut self, mut rec: crate::extensions::ExtensionRecord) {
         let mut reg_err: Option<String> = None;
-        if let Some(view) = self.active_view() {
-            match view.add_browser_extension(std::path::Path::new(&rec.path)) {
+        let data_dir = launara_data_dir();
+        let ext_folder = rec.resolved_path(data_dir.as_deref());
+        let mut seen_profiles = std::collections::HashSet::new();
+        // Daftarkan pada semua profil Ruang yang saat ini punya controller hidup.
+        for t in &self.tabs {
+            let Some(ref view) = t.view else {
+                continue;
+            };
+            let prof = webview::profile_name_for_ruang(t.ruang, self.is_private);
+            if !seen_profiles.insert(prof) {
+                continue;
+            }
+            match view.add_browser_extension(&ext_folder) {
                 Ok((wv_id, _)) => {
-                    rec.wv_id = wv_id;
+                    if !wv_id.is_empty() {
+                        rec.wv_id = wv_id;
+                    }
                 }
-                Err(e) => reg_err = Some(e),
+                Err(e) => {
+                    if reg_err.is_none() {
+                        reg_err = Some(e);
+                    }
+                }
             }
         }
+        if !rec.wv_id.is_empty() {
+            self.removed_ext_wv_ids
+                .retain(|id| !id.eq_ignore_ascii_case(&rec.wv_id));
+        }
+        // Tandai hanya profil Ruang yang hidup; Ruang tidur/discard akan sinkron saat bangun.
+        self.ext_synced_profiles = seen_profiles;
         if let Some(existing) = self.extensions.iter_mut().find(|e| e.id == rec.id) {
             *existing = rec.clone();
         } else {
             self.extensions.push(rec.clone());
         }
-        if let Some(dir) = launara_data_dir() {
+        if let Some(dir) = data_dir {
             crate::extensions::save_registry(&dir, &self.extensions);
         }
         let msg = if let Some(err) = reg_err {
@@ -89,7 +112,7 @@ impl App {
         self.refresh_ext_popover();
     }
 
-    /// Aktifkan/matikan ekstensi yang terpasang.
+    /// Aktifkan/matikan ekstensi yang terpasang di semua profil Ruang (hidup maupun tidur).
     pub(super) fn toggle_extension(&mut self, id: &str) {
         let Some(pos) = self.extensions.iter().position(|e| e.id == id) else {
             return;
@@ -97,21 +120,36 @@ impl App {
         let next = !self.extensions[pos].enabled;
         self.extensions[pos].enabled = next;
         let wv_id = self.extensions[pos].wv_id.clone();
-        let path = self.extensions[pos].path.clone();
+        let data_dir = launara_data_dir();
+        let ext_folder = self.extensions[pos].resolved_path(data_dir.as_deref());
+        let mut seen_profiles = std::collections::HashSet::new();
         if !wv_id.is_empty() {
             for t in &self.tabs {
-                if let Some(ref v) = t.view {
+                let Some(ref v) = t.view else {
+                    continue;
+                };
+                let prof = webview::profile_name_for_ruang(t.ruang, self.is_private);
+                if seen_profiles.insert(prof) {
                     v.set_browser_extension_enabled(&wv_id, next);
                 }
             }
         } else if next {
-            if let Some(view) = self.active_view() {
-                if let Ok((new_id, _)) = view.add_browser_extension(std::path::Path::new(&path)) {
-                    self.extensions[pos].wv_id = new_id;
+            for t in &self.tabs {
+                let Some(ref v) = t.view else {
+                    continue;
+                };
+                let prof = webview::profile_name_for_ruang(t.ruang, self.is_private);
+                if seen_profiles.insert(prof) {
+                    if let Ok((new_id, _)) = v.add_browser_extension(&ext_folder) {
+                        if !new_id.is_empty() {
+                            self.extensions[pos].wv_id = new_id;
+                        }
+                    }
                 }
             }
         }
-        if let Some(dir) = launara_data_dir() {
+        self.ext_synced_profiles = seen_profiles;
+        if let Some(dir) = data_dir {
             crate::extensions::save_registry(&dir, &self.extensions);
         }
         self.refresh_panel_ui();
@@ -230,6 +268,7 @@ impl App {
             if let Ok(view) =
                 webview::attach_url_popup_window(&env, popup_hwnd, &u, Some(&prof), self.is_private)
             {
+                view.set_default_bg(theme::colors(self.theme).bar);
                 view.set_bounds(rc);
                 let boxed = Box::into_raw(Box::new(view));
                 SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, boxed as isize);
@@ -241,19 +280,32 @@ impl App {
         }
     }
 
-    /// Hapus ekstensi dari WebView2, registry, dan hapus folder terkelola (khusus CWS).
+    /// Hapus ekstensi dari WebView2 (lintas Ruang hidup & tidur), registry, dan folder CWS.
     pub(super) fn remove_extension(&mut self, id: &str) {
         let Some(pos) = self.extensions.iter().position(|e| e.id == id) else {
             return;
         };
         let rec = self.extensions.remove(pos);
+        let mut seen_profiles = std::collections::HashSet::new();
         if !rec.wv_id.is_empty() {
             for t in &self.tabs {
-                if let Some(ref v) = t.view {
+                let Some(ref v) = t.view else {
+                    continue;
+                };
+                let prof = webview::profile_name_for_ruang(t.ruang, self.is_private);
+                if seen_profiles.insert(prof) {
                     v.remove_browser_extension(&rec.wv_id);
                 }
             }
+            if !self
+                .removed_ext_wv_ids
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(&rec.wv_id))
+            {
+                self.removed_ext_wv_ids.push(rec.wv_id.clone());
+            }
         }
+        self.ext_synced_profiles = seen_profiles;
         if let Some(dir) = launara_data_dir() {
             crate::extensions::remove_extension_files(&dir, &rec);
             crate::extensions::save_registry(&dir, &self.extensions);

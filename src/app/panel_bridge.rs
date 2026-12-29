@@ -326,6 +326,7 @@ impl App {
         }
         if msg == "dl:clear" {
             self.downloads.retain(|d| d.state == 0);
+            self.dirty = true;
             self.refresh_panel_ui();
             return;
         }
@@ -434,6 +435,15 @@ impl App {
                 "split" => self.toggle_split_view(),
                 "burn" => self.new_burn_tab(),
                 "private" => self.launch_private_window(),
+                "reopen" => self.reopen_closed_tab(),
+                "kapsul" => self.buat_kapsul(),
+                "ai" => {
+                    if self.panel_open && self.panel_tab == PanelTab::Ai {
+                        self.hide_panel();
+                    } else {
+                        self.show_panel(PanelTab::Ai);
+                    }
+                }
                 "reader" => {
                     if let Some(v) = self.active_view() {
                         v.run_script_fire_and_forget(webview::READER_MODE_JS);
@@ -545,8 +555,9 @@ impl App {
         }
         if msg == "hemat:discard_sleeping" {
             let mut count = 0usize;
+            let split_idx = self.split_index();
             for i in 0..self.tabs.len() {
-                if i == self.active {
+                if i == self.active || split_idx == Some(i) {
                     continue;
                 }
                 if self.tabs[i].state == TabState::Sleeping
@@ -583,6 +594,7 @@ impl App {
         {
             if idx < self.tabs.len()
                 && idx != self.active
+                && self.split_index() != Some(idx)
                 && !settings::is_whitelisted(&self.awake, &self.tabs[idx].url)
             {
                 if let Some(view) = self.tabs[idx].view.take() {

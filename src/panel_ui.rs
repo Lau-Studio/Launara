@@ -907,10 +907,12 @@ fn render_hemat(app: &App, en: bool) -> String {
         .unwrap_or_else(|| "…".into());
     let active_ruang = app.active_ruang_name();
     let visible = app.visible_tabs();
+    let split_idx = app.split_index();
     let can_sleep = visible
         .iter()
         .filter(|&&i| {
             i != app.active
+                && split_idx != Some(i)
                 && app.tabs[i].state == TabState::Awake
                 && !settings::is_whitelisted(&app.awake, &app.tabs[i].url)
         })
@@ -921,6 +923,7 @@ fn render_hemat(app: &App, en: bool) -> String {
         let idx = *idx;
         let t = &app.tabs[idx];
         let is_active = idx == app.active;
+        let is_split = split_idx == Some(idx);
         let wl = settings::is_whitelisted(&app.awake, &t.url);
         let init = bukti::domain_of(&t.url)
             .and_then(|d| d.chars().next())
@@ -928,6 +931,8 @@ fn render_hemat(app: &App, en: bool) -> String {
             .unwrap_or_else(|| "•".into());
         let (dimmed, bar_pct, right_txt) = if is_active {
             (false, 82, if en { "active" } else { "aktif" })
+        } else if is_split {
+            (false, 74, "split")
         } else {
             match t.state {
                 TabState::Awake => (false, 56, if wl || en { "awake" } else { "bangun" }),
@@ -1422,7 +1427,7 @@ fn render_ekstensi(app: &App, en: bool) -> String {
     let active_cws_btn = if let Some(ref cid) = active_cws {
         format!(
             r#"<button class="btn-primary" onclick="send('ext:install_cws:{}')">{}</button>"#,
-            esc(cid),
+            esc_js_attr(cid),
             if en {
                 "Install Extension from Active Tab"
             } else {
@@ -1543,7 +1548,7 @@ fn render_ekstensi(app: &App, en: bool) -> String {
             } else {
                 "Sematkan"
             },
-            id = esc(&ext.id),
+            id = esc_js_attr(&ext.id),
         );
         if ext.enabled && !ext.popup.is_empty() && !ext.wv_id.is_empty() {
             actions.push_str(&format!(
@@ -1554,13 +1559,13 @@ fn render_ekstensi(app: &App, en: bool) -> String {
         if ext.enabled && !ext.options.is_empty() && !ext.wv_id.is_empty() {
             actions.push_str(&format!(
                 r#"<button class="chip-btn" onclick="send('ext:options:{}')">{}</button>"#,
-                esc(&ext.id),
+                esc_js_attr(&ext.id),
                 if en { "Options" } else { "Opsi" }
             ));
         }
         actions.push_str(&format!(
             r#"<button class="chip-btn danger" onclick="send('ext:remove:{}')">{}</button>"#,
-            esc(&ext.id),
+            esc_js_attr(&ext.id),
             if en { "Remove" } else { "Hapus" }
         ));
         let desc_html = if ext.description.is_empty() {
@@ -1688,9 +1693,9 @@ pub fn render_ext_popover_html(app: &App) -> String {
 </div>"#,
                     esc(&ext.name),
                     esc(&ext.version),
-                    esc(&ext.id),
+                    esc_js_attr(&ext.id),
                     if en { "Disable" } else { "Matikan" },
-                    esc(&ext.id),
+                    esc_js_attr(&ext.id),
                 ));
             }
         }
@@ -1712,12 +1717,12 @@ pub fn render_ext_popover_html(app: &App) -> String {
     <button class="icon-btn" title="{}" onclick="event.stopPropagation();send('ext:toggle:{}')">○</button>
   </div>
 </div>"#,
-                    esc(&ext.id),
+                    esc_js_attr(&ext.id),
                     esc(&ext.name),
                     esc(&ext.version),
                     if en { "Disabled" } else { "Nonaktif" },
                     if en { "Enable" } else { "Aktifkan" },
-                    esc(&ext.id),
+                    esc_js_attr(&ext.id),
                 ));
             }
         }
@@ -1873,6 +1878,11 @@ pub fn render_quick_menu_html(app: &App) -> String {
     } else {
         ""
     };
+    let ai_chk = if app.panel_open && app.panel_tab == PanelTab::Ai {
+        r#"<span class="chk">✓</span>"#
+    } else {
+        ""
+    };
     let set_chk = if app.settings_open {
         r#"<span class="chk">✓</span>"#
     } else {
@@ -1889,6 +1899,7 @@ pub fn render_quick_menu_html(app: &App) -> String {
 <div class="sep"></div>
 <div class="mi" onclick="send('qm:burn')"><span>{}</span></div>
 <div class="mi" onclick="send('qm:private')"><span>{}</span></div>
+<div class="mi" onclick="send('qm:reopen')"><span>{}</span></div>
 <div class="sep"></div>
 <div class="grp-lbl">{}</div>
 {dots}
@@ -1898,6 +1909,8 @@ pub fn render_quick_menu_html(app: &App) -> String {
 <div class="mi" onclick="send('qm:fullscreen')"><span>{}</span>{fs_chk}</div>
 <div class="mi" onclick="send('qm:print')"><span>{}</span></div>
 <div class="sep"></div>
+<div class="mi" onclick="send('qm:kapsul')"><span>{}</span></div>
+<div class="mi" onclick="send('qm:ai')"><span>{}</span>{ai_chk}</div>
 <div class="mi" onclick="send('qm:extensions')"><span>{}</span>{ext_chk}</div>
 <div class="mi" onclick="send('qm:settings')"><span>{}</span>{set_chk}</div>"#,
         if en {
@@ -1919,6 +1932,11 @@ pub fn render_quick_menu_html(app: &App) -> String {
             "New Private Window"
         } else {
             "Jendela Privat Baru"
+        },
+        if en {
+            "Reopen Closed Tab"
+        } else {
+            "Buka Kembali Tab Tertutup"
         },
         if en {
             "Active Tab Group Color"
@@ -1945,6 +1963,12 @@ pub fn render_quick_menu_html(app: &App) -> String {
         } else {
             "Cetak Halaman..."
         },
+        if en {
+            "Capture Evidence Capsule"
+        } else {
+            "Tangkap Kapsul Bukti"
+        },
+        if en { "AI Panel" } else { "Panel AI" },
         if en { "Extensions" } else { "Ekstensi" },
         if en { "Settings" } else { "Pengaturan" },
     );
@@ -1960,6 +1984,7 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
     let pinned = tab.pinned;
     let muted = tab.muted;
     let is_active = index == app.active;
+    let is_split = app.split_index() == Some(index);
     let cur_group = tab.group_color;
     let cur_ruang = tab.ruang;
     let other_ruangs: Vec<(usize, String)> = app
@@ -1985,10 +2010,11 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
             (false, false) => "Pin tab",
             (false, true) => "Pin tab",
         },
-        if en {
-            "Open in Split View"
-        } else {
-            "Buka di Split View"
+        match (is_split, en) {
+            (true, true) => "Close Split View",
+            (true, false) => "Tutup Split View",
+            (false, true) => "Open in Split View",
+            (false, false) => "Buka di Split View",
         },
         if en { "Duplicate tab" } else { "Duplikat tab" },
         match (muted, en) {
@@ -2010,7 +2036,7 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
             "Buka Burn Tab (sementara)"
         },
         split_cls = if is_active { " dis" } else { "" },
-        sleep_cls = if is_active { " dis" } else { "" },
+        sleep_cls = if is_active || is_split { " dis" } else { "" },
     );
 
     if !other_ruangs.is_empty() {
@@ -2039,4 +2065,20 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
         if en { "Close tab" } else { "Tutup tab" },
     ));
     popover_shell_html(app, &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn esc_js_attr_prevents_single_quote_onclick_breakout() {
+        let payload = "ext');alert(\"xss\");//\\";
+        let safe = esc_js_attr(payload);
+        // Must escape single quote with backslash (NOT &#39;, which HTML attribute parser decodes back to ')
+        assert!(!safe.contains("&#39;"));
+        assert!(safe.contains("\\'"));
+        assert!(safe.contains("\\\\"));
+        assert!(safe.contains("&quot;"));
+    }
 }

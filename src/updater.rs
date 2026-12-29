@@ -59,8 +59,11 @@ fn extract_json_strings(json: &str, key: &str) -> Vec<String> {
     let mut rest = json;
     while let Some(pos) = rest.find(&needle) {
         let after = &rest[pos + needle.len()..];
-        let Some(colon) = after.find(':') else { break };
-        let after_colon = after[colon + 1..].trim_start();
+        let Some(after_colon) = after.trim_start().strip_prefix(':') else {
+            rest = after;
+            continue;
+        };
+        let after_colon = after_colon.trim_start();
         if let Some(after_q) = after_colon.strip_prefix('"') {
             let mut val = String::new();
             let mut esc = false;
@@ -111,9 +114,14 @@ pub fn extract_release_info(json: &str) -> Option<ReleaseInfo> {
 
 /// Parse hash hex 64-karakter pertama dari isi berkas `.sha256` / `SHA256SUMS.txt`.
 pub fn parse_sha256_from_text(text: &str) -> Option<String> {
-    for line in text.lines() {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    for line in &lines {
         let low = line.to_ascii_lowercase();
-        if text.lines().count() > 1 && !low.contains("launara-setup.exe") {
+        if lines.len() > 1 && !low.contains("launara-setup.exe") {
             continue;
         }
         for tok in line.split_whitespace() {
@@ -220,8 +228,10 @@ fn winhttp_get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
             let _ = WinHttpCloseHandle(session);
             return Err("WinHttpOpenRequest gagal".into());
         }
-        let hdr = w!("Accept: application/vnd.github+json\r\n");
-        let _ = WinHttpAddRequestHeaders(req, hdr.as_wide(), WINHTTP_ADDREQ_FLAG_ADD);
+        if host.eq_ignore_ascii_case("api.github.com") {
+            let hdr = w!("Accept: application/vnd.github+json\r\n");
+            let _ = WinHttpAddRequestHeaders(req, hdr.as_wide(), WINHTTP_ADDREQ_FLAG_ADD);
+        }
         let ok = WinHttpSendRequest(req, None, None, 0, 0, 0).is_ok()
             && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok();
         let mut status: u32 = 0;
@@ -353,6 +363,17 @@ mod tests {
             parse_sha256_from_text(sum).as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
+        // Single-hash .sha256 with trailing blank lines must still parse cleanly.
+        let single_with_blanks =
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n\n";
+        assert_eq!(
+            parse_sha256_from_text(single_with_blanks).as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+        // "tag_name" mentioned inside body text before a colon must not hijack actual tag_name.
+        let tricky = r#"{"body":"Note \"tag_name\" change","other":"wrong","tag_name":"v2.1.1","assets":[{"browser_download_url":"https://github.com/Lau-Studio/Launara/releases/download/v2.1.1/launara-setup.exe"}]}"#;
+        let info2 = extract_release_info(tricky).expect("tricky release info");
+        assert_eq!(info2.tag, "v2.1.1");
     }
 
     #[cfg(windows)]

@@ -144,7 +144,7 @@ pub fn render_home_html(
     let wallpaper_css = load_wallpaper_css(data_dir);
 
     format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>Launara</title><style>
+        r#"<!doctype html><!--launara-home--><html><head><meta charset="utf-8"><title>Launara</title><style>
 *{{box-sizing:border-box}}
 html,body{{margin:0;min-height:100vh;background:{bg};color:{text};font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;{wallpaper_css}}}
 .wrap{{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 20px;gap:26px}}

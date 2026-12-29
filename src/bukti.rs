@@ -318,24 +318,53 @@ pub fn decode_script_string(json: &str) -> String {
                 Some('\\') => out.push('\\'),
                 Some('"') => out.push('"'),
                 Some('u') => {
-                    let hex: String = chars.by_ref().take(4).collect();
+                    let mut look_hex = chars.clone();
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        if let Some(hc) = look_hex.next() {
+                            if hc.is_ascii_hexdigit() {
+                                hex.push(hc);
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if hex.len() != 4 {
+                        out.push('u');
+                        continue;
+                    }
+                    chars = look_hex;
                     if let Ok(code) = u32::from_str_radix(&hex, 16) {
                         // Pasangan surrogate UTF-16 digabung bila ada.
                         if (0xD800..0xDC00).contains(&code) {
                             let mut it = chars.clone();
                             if it.next() == Some('\\') && it.next() == Some('u') {
-                                let hex2: String = it.by_ref().take(4).collect();
-                                if let Ok(low) = u32::from_str_radix(&hex2, 16) {
-                                    if (0xDC00..0xE000).contains(&low) {
-                                        let c = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                                        if let Some(ch) = char::from_u32(c) {
-                                            out.push(ch);
-                                            chars = it;
-                                            continue;
+                                let mut hex2 = String::with_capacity(4);
+                                for _ in 0..4 {
+                                    if let Some(c2) = it.next() {
+                                        if c2.is_ascii_hexdigit() {
+                                            hex2.push(c2);
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                }
+                                if hex2.len() == 4 {
+                                    if let Ok(low) = u32::from_str_radix(&hex2, 16) {
+                                        if (0xDC00..0xE000).contains(&low) {
+                                            let c =
+                                                0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                            if let Some(ch) = char::from_u32(c) {
+                                                out.push(ch);
+                                                chars = it;
+                                                continue;
+                                            }
                                         }
                                     }
                                 }
                             }
+                            out.push('\u{FFFD}');
+                        } else if (0xDC00..0xE000).contains(&code) {
                             out.push('\u{FFFD}');
                         } else if let Some(ch) = char::from_u32(code) {
                             out.push(ch);
@@ -516,6 +545,7 @@ mod tests {
             decode_script_string("\"ada \\\"kutip\\\"\""),
             "ada \"kutip\""
         );
+        assert_eq!(decode_script_string("\"\\uD83D\\uDE80\\u12\""), "🚀u12");
     }
 
     #[test]
@@ -544,5 +574,79 @@ mod tests {
         assert!(md.contains("### Klaim uji (Lemah)"));
         assert!(md.contains("> Kutipan penting"));
         assert!(md.contains("<https://example.org/a>"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn permission_labels_match_webview2_enum_constants() {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+            COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ,
+            COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+            COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+            COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES,
+            COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS,
+            COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS,
+            COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION,
+            COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT,
+        };
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_MICROPHONE.0, true),
+            "Microphone"
+        );
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_CAMERA.0, true),
+            "Camera"
+        );
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION.0, true),
+            "Location"
+        );
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS.0, true),
+            "Notifications"
+        );
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS.0, true),
+            "Other sensors"
+        );
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ.0, true),
+            "Clipboard read"
+        );
+        assert_eq!(
+            permission_label(
+                COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS.0,
+                true
+            ),
+            "Multiple automatic downloads"
+        );
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_FILE_READ_WRITE.0, true),
+            "File read/write"
+        );
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY.0, true),
+            "Media autoplay"
+        );
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_LOCAL_FONTS.0, true),
+            "Local fonts"
+        );
+        assert_eq!(
+            permission_label(
+                COREWEBVIEW2_PERMISSION_KIND_MIDI_SYSTEM_EXCLUSIVE_MESSAGES.0,
+                true
+            ),
+            "MIDI system exclusive"
+        );
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_WINDOW_MANAGEMENT.0, true),
+            "Window management"
+        );
+        assert_eq!(
+            permission_label(COREWEBVIEW2_PERMISSION_KIND_UNKNOWN_PERMISSION.0, true),
+            "Other permission"
+        );
     }
 }

@@ -76,6 +76,25 @@ pub struct ExtensionRecord {
 }
 
 impl ExtensionRecord {
+    /// Folder efektif tempat `manifest.json` ekstensi berada.
+    /// Pada Mode Portable (mis. huruf drive USB berubah), ekstensi CWS otomatis
+    /// jatuh kembali ke `<data_dir>/extensions/<id>` bila `self.path` lama tidak ditemukan.
+    pub fn resolved_path(&self, data_dir: Option<&Path>) -> PathBuf {
+        let p = PathBuf::from(&self.path);
+        if p.exists() {
+            return p;
+        }
+        if self.source == ExtensionSource::Cws && is_valid_cws_id(&self.id) {
+            if let Some(dir) = data_dir {
+                let candidate = extensions_root(dir).join(&self.id);
+                if candidate.exists() {
+                    return candidate;
+                }
+            }
+        }
+        p
+    }
+
     /// URL `chrome-extension://` untuk membuka popup ekstensi, bila ada.
     pub fn popup_url(&self) -> Option<String> {
         let host = if !self.wv_id.is_empty() {
@@ -632,8 +651,29 @@ pub fn remove_extension_files(data_dir: &Path, rec: &ExtensionRecord) {
         return;
     }
     let root = extensions_root(data_dir);
+    if is_valid_cws_id(&rec.id) {
+        let managed = root.join(&rec.id);
+        if managed.exists() {
+            let _ = std::fs::remove_dir_all(&managed);
+        }
+    }
     let target = PathBuf::from(&rec.path);
-    if target.starts_with(&root) && target != root && target.exists() {
+    let root_norm = root
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let target_norm = target
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    if !root_norm.is_empty()
+        && target_norm.len() > root_norm.len() + 1
+        && target_norm.starts_with(&root_norm)
+        && target_norm.as_bytes().get(root_norm.len()) == Some(&b'\\')
+        && target.exists()
+    {
         let _ = std::fs::remove_dir_all(&target);
     }
 }
@@ -763,6 +803,23 @@ fn skip_ws(b: &[u8], mut i: usize) -> usize {
     i
 }
 
+fn parse_hex4_bytes(slice: &[u8]) -> Option<u16> {
+    if slice.len() != 4 {
+        return None;
+    }
+    let mut val = 0u16;
+    for &c in slice {
+        let d = match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            b'A'..=b'F' => c - b'A' + 10,
+            _ => return None,
+        };
+        val = (val << 4) | (d as u16);
+    }
+    Some(val)
+}
+
 fn read_json_string(s: &str, start: usize) -> Option<(String, usize)> {
     let b = s.as_bytes();
     if b.get(start) != Some(&b'"') {
@@ -782,37 +839,47 @@ fn read_json_string(s: &str, start: usize) -> Option<(String, usize)> {
                     b'"' => out.push('"'),
                     b'\\' => out.push('\\'),
                     b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000C}'),
                     b'n' => out.push('\n'),
                     b'r' => out.push('\r'),
                     b't' => out.push('\t'),
-                    b'u' if i + 4 < b.len() => {
-                        if let Ok(code) = u16::from_str_radix(&s[i + 1..i + 5], 16) {
-                            // Gabungkan UTF-16 surrogate pair bila ada (\uD800..\uDBFF + \uDC00..\uDFFF).
-                            if (0xD800..=0xDBFF).contains(&code)
-                                && i + 10 < b.len()
-                                && b[i + 5] == b'\\'
-                                && b[i + 6] == b'u'
-                            {
-                                if let Ok(low) = u16::from_str_radix(&s[i + 7..i + 11], 16) {
-                                    if (0xDC00..=0xDFFF).contains(&low) {
-                                        let cp = 0x10000
-                                            + (((code as u32 - 0xD800) << 10)
-                                                | (low as u32 - 0xDC00));
-                                        if let Some(ch) = char::from_u32(cp) {
-                                            out.push(ch);
+                    b'u' => {
+                        if let Some(code) = b.get(i + 1..i + 5).and_then(parse_hex4_bytes) {
+                            if (0xD800..=0xDBFF).contains(&code) {
+                                if b.get(i + 5..i + 7) == Some(b"\\u") {
+                                    if let Some(low) =
+                                        b.get(i + 7..i + 11).and_then(parse_hex4_bytes)
+                                    {
+                                        if (0xDC00..=0xDFFF).contains(&low) {
+                                            let cp = 0x10000
+                                                + (((code as u32 - 0xD800) << 10)
+                                                    | (low as u32 - 0xDC00));
+                                            if let Some(ch) = char::from_u32(cp) {
+                                                out.push(ch);
+                                            }
+                                            i += 11;
+                                            continue;
                                         }
-                                        i += 10;
                                     }
                                 }
+                                out.push('\u{FFFD}');
+                            } else if (0xDC00..=0xDFFF).contains(&code) {
+                                out.push('\u{FFFD}');
                             } else if let Some(ch) = char::from_u32(code as u32) {
                                 out.push(ch);
                             }
+                            i += 5;
+                            continue;
                         }
-                        if i + 4 < b.len() {
-                            i += 4;
-                        }
+                        out.push('u');
                     }
-                    other => out.push(other as char),
+                    _ => {
+                        let ch = s[i..].chars().next()?;
+                        out.push(ch);
+                        i += ch.len_utf8();
+                        continue;
+                    }
                 }
                 i += 1;
             }
@@ -1049,5 +1116,63 @@ mod tests {
             "https://example.com/docs/*",
             "http://example.com/docs/intro"
         ));
+    }
+
+    #[test]
+    fn json_string_surrogate_emoji_and_invalid_unicode_escape_never_panic() {
+        let manifest = r#"{
+            "manifest_version": 3,
+            "name": "Rocket \uD83D\uDE80",
+            "version": "1.0.4",
+            "description": "\uD83C\uDF1F Fast & clean",
+            "action": { "default_popup": "popup.html" }
+        }"#;
+        let info = parse_manifest_json(manifest).unwrap();
+        assert_eq!(info.name, "Rocket 🚀");
+        assert_eq!(info.version, "1.0.4");
+        assert_eq!(info.description, "🌟 Fast & clean");
+        assert_eq!(info.popup, "popup.html");
+
+        // Malformed \u escape immediately followed by multi-byte UTF-8 must never panic on char boundary.
+        let malformed = "{\"name\": \"bad \\u00é\", \"version\": \"2.1\"}";
+        let info_bad = parse_manifest_json(malformed).unwrap();
+        assert_eq!(info_bad.version, "2.1");
+        assert!(info_bad.name.contains("é"));
+
+        // Backslash directly preceding multi-byte UTF-8 ("\\é") must never land on a continuation byte.
+        let escaped_utf8 = "{\"name\": \"slash \\é 🚀\", \"version\": \"2.1.1\"}";
+        let info_utf8 = parse_manifest_json(escaped_utf8).unwrap();
+        assert_eq!(info_utf8.name, "slash é 🚀");
+        assert_eq!(info_utf8.version, "2.1.1");
+    }
+
+    #[test]
+    fn portable_cws_resolved_path_falls_back_to_active_data_dir_and_cleans_safely() {
+        let cws_id = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+        let tmp_data =
+            std::env::temp_dir().join(format!("launara_ext_portable_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_data);
+        let managed_dir = extensions_root(&tmp_data).join(cws_id);
+        std::fs::create_dir_all(&managed_dir).unwrap();
+        std::fs::write(managed_dir.join("manifest.json"), "{}").unwrap();
+
+        let rec = ExtensionRecord {
+            id: cws_id.to_string(),
+            wv_id: cws_id.to_string(),
+            name: "uBlock Origin".to_string(),
+            version: "1.61.0".to_string(),
+            description: String::new(),
+            path: r"Z:\OldPortableDrive\Launara\data\extensions\cjpalhdlnbpafiamejdnhcphjbkeiagm"
+                .to_string(),
+            enabled: true,
+            popup: String::new(),
+            options: String::new(),
+            source: ExtensionSource::Cws,
+            pinned: false,
+        };
+        assert_eq!(rec.resolved_path(Some(&tmp_data)), managed_dir);
+        remove_extension_files(&tmp_data, &rec);
+        assert!(!managed_dir.exists());
+        let _ = std::fs::remove_dir_all(&tmp_data);
     }
 }

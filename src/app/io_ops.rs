@@ -33,10 +33,15 @@ impl App {
         }
     }
 
-    /// Buka proses Launara baru dalam mode Privat (InPrivate).
+    /// Buka proses Launara baru dalam mode Privat (InPrivate), mempertahankan
+    /// isolasi `--data-dir` bila sedang dipakai agar tidak menyentuh `%APPDATA%\Launara`.
     pub(super) fn launch_private_window(&mut self) {
         if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).arg("--private").spawn();
+            let mut cmd = std::process::Command::new(exe);
+            if let Some(dir) = custom_data_dir() {
+                cmd.arg("--data-dir").arg(dir);
+            }
+            let _ = cmd.arg("--private").spawn();
         }
     }
 
@@ -155,7 +160,7 @@ impl App {
     /// Impor sandi CSV (Chrome/Edge/Firefox) ke Windows Credential Manager.
     pub(super) fn import_passwords_csv(&mut self) {
         use windows::Win32::UI::Controls::Dialogs::{
-            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
         };
         let mut file_buf = vec![0u16; 520];
         let filter: Vec<u16> = "CSV Passwords (*.csv)\0*.csv\0All Files (*.*)\0*.*\0\0"
@@ -167,7 +172,7 @@ impl App {
             lpstrFilter: PCWSTR(filter.as_ptr()),
             lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
             nMaxFile: file_buf.len() as u32,
-            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
             ..Default::default()
         };
         if !unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
@@ -243,7 +248,7 @@ impl App {
     /// Impor bookmark dari berkas HTML (ekspor Chrome/Edge/Firefox) via dialog Windows.
     pub(super) fn import_bookmarks_html(&mut self) {
         use windows::Win32::UI::Controls::Dialogs::{
-            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+            GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
         };
         let mut file_buf = vec![0u16; 520];
         let filter: Vec<u16> =
@@ -256,7 +261,7 @@ impl App {
             lpstrFilter: PCWSTR(filter.as_ptr()),
             lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
             nMaxFile: file_buf.len() as u32,
-            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST,
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
             ..Default::default()
         };
         let ok = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
@@ -328,17 +333,31 @@ impl App {
                 let res =
                     crate::updater::download_and_verify_update(&setup_url, sha_url.as_deref());
                 match res {
-                    Ok(path) => {
-                        let _ = std::process::Command::new(&path).arg("--update").spawn();
-                        unsafe {
+                    Ok(path) => match std::process::Command::new(&path).arg("--update").spawn() {
+                        Ok(_) => unsafe {
                             let _ = PostMessageW(
                                 Some(HWND(hwnd_val as *mut core::ffi::c_void)),
                                 WM_CLOSE,
                                 WPARAM(0),
                                 LPARAM(0),
                             );
+                        },
+                        Err(e) => {
+                            if let Ok(mut slot) = UPDATE_RESULT.lock() {
+                                *slot = Some(crate::updater::UpdateOutcome::Error(format!(
+                                    "Gagal menjalankan installer update: {e}"
+                                )));
+                            }
+                            unsafe {
+                                let _ = PostMessageW(
+                                    Some(HWND(hwnd_val as *mut core::ffi::c_void)),
+                                    WM_UPDATE_DONE,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
                         }
-                    }
+                    },
                     Err(err) => {
                         if let Ok(mut slot) = UPDATE_RESULT.lock() {
                             *slot = Some(crate::updater::UpdateOutcome::Error(err));

@@ -85,6 +85,7 @@ pub fn parse_startup_urls(args: &[String]) -> Vec<String> {
             || low.starts_with("https://")
             || low.starts_with("file://")
             || low.starts_with("about:")
+            || low.starts_with("launara://")
         {
             out.push(s.to_string());
             continue;
@@ -129,6 +130,7 @@ mod tests {
             "E:\\Workspace\\Launara-DevProfile".into(),
             "https://example.com/a".into(),
             "http://localhost:8080".into(),
+            "launara://home".into(),
         ];
         assert_eq!(
             parse_data_dir_arg(&args),
@@ -136,7 +138,11 @@ mod tests {
         );
         assert_eq!(
             parse_startup_urls(&args),
-            vec!["https://example.com/a", "http://localhost:8080"]
+            vec![
+                "https://example.com/a",
+                "http://localhost:8080",
+                "launara://home"
+            ]
         );
         assert_eq!(
             decode_copydata_urls(b"https://a.com\n\nhttps://b.com\n"),

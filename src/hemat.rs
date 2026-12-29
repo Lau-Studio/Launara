@@ -221,10 +221,14 @@ pub mod measure {
             if let Some(ws) = unsafe { private_bytes(pid) } {
                 out.total += ws;
                 out.proc_count += 1;
-                // COREWEBVIEW2_PROCESS_KIND: 1 = Renderer, 4 = GPU, sisanya Browser/Utility/Sandbox/Plugin.
+                const KIND_RENDERER: i32 =
+                    webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_KIND_RENDERER
+                        .0;
+                const KIND_GPU: i32 =
+                    webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_KIND_GPU.0;
                 match kind {
-                    1 => out.pages += ws,
-                    4 => out.gpu += ws,
+                    KIND_RENDERER => out.pages += ws,
+                    KIND_GPU => out.gpu += ws,
                     _ => out.utility += ws,
                 }
             }

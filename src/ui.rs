@@ -1328,7 +1328,7 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
         Hit::Home => Some(lay.home),
         Hit::KapsulButton => Some(lay.kapsul_button),
         Hit::PantauButton => Some(lay.pantau_button),
-        Hit::OpenIzinPanel => Some(lay.izin_button),
+        Hit::OpenIzinPanel if !app.settings_open => Some(lay.izin_button),
         Hit::SleepOthers => Some(lay.sleep_button),
         Hit::PanelButton => Some(lay.panel_button),
         Hit::ExtButton => Some(lay.ext_button),
@@ -1719,8 +1719,10 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     if lay.rail_rect.right > 0 {
         {
             let r = &lay.sleep_button;
+            let split_idx = app.split_index();
             let bisa = app.visible_tabs().iter().any(|&i| {
                 i != app.active
+                    && split_idx != Some(i)
                     && app.tabs[i].state == TabState::Awake
                     && !settings::is_whitelisted(&app.awake, &app.tabs[i].url)
             });

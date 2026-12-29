@@ -37,16 +37,7 @@ pub(super) fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsG
     let chip_h = s(32);
 
     let chips = |hits: &mut Vec<(Hit, RECT)>, y: i32, items: &[(Hit, i32)]| -> i32 {
-        let mut x = in_l;
-        for (hit, w_logis) in items {
-            let wdt = s(*w_logis);
-            if x + wdt > in_r {
-                break;
-            }
-            hits.push((*hit, rect(x, y, x + wdt, y + chip_h)));
-            x += wdt + s(8);
-        }
-        y + chip_h + s(12)
+        layout_wrapped_chips(hits, in_l, in_r, y, chip_h, s(8), s(12), s(48), items, &s)
     };
 
     // Semua tab Pengaturan menampilkan banner hero seragam dengan ilustrasi piksel minimalis.
@@ -1761,5 +1752,66 @@ pub(super) fn draw_firstrun(p: &mut Painter, app: &App, lay: &Layout, c: &Colors
             }
             _ => {}
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_wrapped_chips(
+    hits: &mut Vec<(Hit, RECT)>,
+    in_l: i32,
+    in_r: i32,
+    y: i32,
+    chip_h: i32,
+    gap: i32,
+    bottom_pad: i32,
+    min_w: i32,
+    items: &[(Hit, i32)],
+    scale_fn: &dyn Fn(i32) -> i32,
+) -> i32 {
+    let mut x = in_l;
+    let mut cur_y = y;
+    for (hit, w_logis) in items {
+        let wdt = scale_fn(*w_logis).min((in_r - in_l).max(min_w));
+        if x > in_l && x + wdt > in_r {
+            x = in_l;
+            cur_y += chip_h + gap;
+        }
+        hits.push((*hit, rect(x, cur_y, x + wdt, cur_y + chip_h)));
+        x += wdt + gap;
+    }
+    cur_y + chip_h + bottom_pad
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapped_chips_keep_all_zoom_options_visible_at_150pct_dpi_narrow_window() {
+        let scale = |v: i32| ((v as f32) * 1.5).round() as i32;
+        let items: Vec<(Hit, i32)> = (0..10)
+            .map(|i| (Hit::ZoomChoice(i), if i < 4 { 60 } else { 66 }))
+            .collect();
+        // Narrow Settings card inner width (410 logical px at 150% DPI = 615 physical px)
+        let in_l = scale(40);
+        let in_r = in_l + scale(410);
+        let mut hits = Vec::new();
+        let next_y = layout_wrapped_chips(
+            &mut hits,
+            in_l,
+            in_r,
+            scale(100),
+            scale(32),
+            scale(8),
+            scale(12),
+            scale(48),
+            &items,
+            &scale,
+        );
+        // All 10 zoom chips must remain present (none dropped via break) and wrap onto multiple rows.
+        assert_eq!(hits.len(), 10);
+        assert!(hits.iter().all(|(_, r)| r.left >= in_l && r.right <= in_r));
+        assert!(hits[9].1.top > hits[0].1.top);
+        assert!(next_y > hits[9].1.bottom);
     }
 }

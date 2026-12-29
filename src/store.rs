@@ -259,7 +259,11 @@ impl Data {
 /// Tambah entri riwayat bila URL berubah dari entri terakhir.
 /// Mengembalikan true bila ada perubahan.
 pub fn push_history(history: &mut Vec<HistEntry>, unix: u64, url: &str, title: &str) -> bool {
-    if url.is_empty() || url == "about:blank" {
+    if url.is_empty()
+        || url == "about:blank"
+        || url == crate::home_page::HOME_URL
+        || url.starts_with("data:")
+    {
         return false;
     }
     if let Some(last) = history.last_mut() {
@@ -293,7 +297,11 @@ pub fn push_global_history(
     title: &str,
 ) -> bool {
     let url = url.trim();
-    if url.is_empty() || url == "about:blank" || url.starts_with("data:") {
+    if url.is_empty()
+        || url == "about:blank"
+        || url == crate::home_page::HOME_URL
+        || url.starts_with("data:")
+    {
         return false;
     }
     let clean_title = title.trim();
@@ -957,9 +965,66 @@ fn parse_json_string_lit(s: &str) -> Option<(String, usize)> {
                 '"' => out.push('"'),
                 '\\' => out.push('\\'),
                 '/' => out.push('/'),
+                'b' => out.push('\u{0008}'),
+                'f' => out.push('\u{000C}'),
                 'n' => out.push('\n'),
                 'r' => out.push('\r'),
                 't' => out.push('\t'),
+                'u' => {
+                    let mut look_hex = iter.clone();
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        if let Some((_, hc)) = look_hex.next() {
+                            if hc.is_ascii_hexdigit() {
+                                hex.push(hc);
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    if hex.len() != 4 {
+                        out.push('u');
+                        continue;
+                    }
+                    iter = look_hex;
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if (0xD800..0xDC00).contains(&code) {
+                            let mut look = iter.clone();
+                            if matches!(look.next(), Some((_, '\\')))
+                                && matches!(look.next(), Some((_, 'u')))
+                            {
+                                let mut hex2 = String::with_capacity(4);
+                                for _ in 0..4 {
+                                    if let Some((_, c2)) = look.next() {
+                                        if c2.is_ascii_hexdigit() {
+                                            hex2.push(c2);
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                }
+                                if hex2.len() == 4 {
+                                    if let Ok(low) = u32::from_str_radix(&hex2, 16) {
+                                        if (0xDC00..0xE000).contains(&low) {
+                                            let cp =
+                                                0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+                                            if let Some(ch_u) = char::from_u32(cp) {
+                                                out.push(ch_u);
+                                                iter = look;
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            out.push('\u{FFFD}');
+                        } else if (0xDC00..0xE000).contains(&code) {
+                            out.push('\u{FFFD}');
+                        } else if let Some(ch_u) = char::from_u32(code) {
+                            out.push(ch_u);
+                        }
+                    }
+                }
                 other => out.push(other),
             },
             c => out.push(c),
@@ -1356,10 +1421,27 @@ mod tests {
         assert_eq!(b1[0].title, "Rust & Docs");
         assert_eq!(b1[0].url, "https://rust-lang.org/?a=1&b=2");
 
-        let json = r#"{"roots":{"bookmark_bar":{"children":[{"name":"GitHub","type":"url","url":"https://github.com/"},{"name":"Docs","type":"url","url":"https://docs.rs/"}]}}}"#;
+        let json = r#"{"roots":{"bookmark_bar":{"children":[{"name":"GitHub \uD83D\uDE80","type":"url","url":"https://github.com/?a=1\u0026b=2"},{"name":"Bad\u12","type":"url","url":"https://docs.rs/"}]}}}"#;
         let b2 = parse_chromium_bookmarks_json(json);
         assert_eq!(b2.len(), 2);
-        assert_eq!(b2[0].title, "GitHub");
+        assert_eq!(b2[0].title, "GitHub 🚀");
+        assert_eq!(b2[0].url, "https://github.com/?a=1&b=2");
+        assert_eq!(b2[1].title, "Badu12");
         assert_eq!(b2[1].url, "https://docs.rs/");
+
+        let mut h = Vec::new();
+        assert!(!push_history(&mut h, 10, "launara://home", "Launara"));
+        assert!(!push_history(
+            &mut h,
+            10,
+            "data:text/html,<h1>x</h1>",
+            "Err"
+        ));
+        assert!(!push_global_history(
+            &mut h,
+            10,
+            "launara://home",
+            "Launara"
+        ));
     }
 }
