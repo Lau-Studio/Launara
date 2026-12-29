@@ -1128,10 +1128,10 @@ pub fn is_oauth_or_popup(uri: &str, has_pos: bool, has_size: bool) -> bool {
     }
     let low = uri.to_ascii_lowercase();
     let patterns = [
-        "accounts.google.com/",
+        "accounts.google.com/o/oauth",
+        "accounts.google.com/gsi/",
         "github.com/login/oauth",
-        "login.microsoftonline.com/",
-        "appleid.apple.com/",
+        "appleid.apple.com/auth/authorize",
         "/oauth/",
         "/oauth2/",
         "authorize?",
@@ -3061,6 +3061,16 @@ mod tests {
         assert!(is_oauth_or_popup("https://example.com/x", true, false));
         assert!(is_oauth_or_popup(
             "https://accounts.google.com/o/oauth2/v2/auth?client_id=1",
+            false,
+            false
+        ));
+        assert!(is_oauth_or_popup(
+            "https://accounts.google.com/gsi/select",
+            false,
+            false
+        ));
+        assert!(!is_oauth_or_popup(
+            "https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com/",
             false,
             false
         ));
