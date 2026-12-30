@@ -6,7 +6,7 @@ use std::path::Path;
 
 use crate::settings::SearchEngine;
 use crate::store::Bookmark;
-use crate::theme::Colors;
+use crate::theme::{Colors, ThemeStyle};
 
 pub const HOME_URL: &str = "launara://home";
 
@@ -63,7 +63,7 @@ fn load_wallpaper_css(data_dir: Option<&Path>) -> String {
                 if let Ok(bytes) = std::fs::read(&p) {
                     let b64 = b64_encode(&bytes);
                     return format!(
-                        "background-image:linear-gradient(rgba(0,0,0,.42),rgba(0,0,0,.58)),url('data:{mime};base64,{b64}');background-size:cover;background-position:center;"
+                        "background-image:linear-gradient(rgba(0,0,0,.56),rgba(0,0,0,.66)),url('data:{mime};base64,{b64}');background-size:cover;background-position:center;"
                     );
                 }
             }
@@ -73,8 +73,10 @@ fn load_wallpaper_css(data_dir: Option<&Path>) -> String {
 }
 
 /// Render HTML halaman Beranda Speed Dial sinkron tema & bahasa.
+#[allow(clippy::too_many_arguments)]
 pub fn render_home_html(
     c: &Colors,
+    st: ThemeStyle,
     en: bool,
     search: SearchEngine,
     ruang_name: &str,
@@ -146,23 +148,23 @@ pub fn render_home_html(
     format!(
         r#"<!doctype html><!--launara-home--><html><head><meta charset="utf-8"><title>Launara</title><style>
 *{{box-sizing:border-box}}
-html,body{{margin:0;min-height:100vh;background:{bg};color:{text};font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;{wallpaper_css}}}
+html,body{{margin:0;min-height:100vh;background:{bg};color:{text};font-family:{font_ui};{wallpaper_css}}}
 .wrap{{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 20px;gap:26px}}
 .brand{{display:flex;align-items:center;gap:12px;letter-spacing:.02em}}
 .brand svg{{width:34px;height:34px}}
 .brand span{{font-size:26px;font-weight:700}}
-.search{{width:100%;max-width:560px;display:flex;background:{field};border:1px solid {hover};border-radius:14px;padding:6px 8px 6px 16px;align-items:center;gap:8px;box-shadow:0 8px 28px rgba(0,0,0,.18)}}
-.search input{{flex:1;background:transparent;border:0;outline:none;color:{text};font-size:15px;padding:8px 0}}
-.search button{{background:{deep};color:#fff;border:1px solid {hover};border-radius:10px;padding:9px 18px;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .12s}}
-.search button:hover{{background:{hover}}}
+.search{{width:100%;max-width:560px;display:flex;background:{field};border:{bw}px solid {border_control};border-radius:{r_search}px;padding:6px 8px 6px 16px;align-items:center;gap:8px;box-shadow:{shadow_card};clip-path:{clip_card}}}
+.search input{{flex:1;background:transparent;border:0;outline:none;color:{text};font-family:inherit;font-size:15px;padding:8px 0}}
+.search button{{background:{accent};color:{on_accent};border:none;border-radius:{r_btn}px;padding:9px 18px;font-family:inherit;font-size:13.5px;font-weight:600;cursor:pointer;transition:opacity .12s}}
+.search button:hover{{opacity:.88}}
 .grid{{width:100%;max-width:560px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}}
 @media (max-width:460px){{.grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
-.tile{{display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 10px;border-radius:12px;background:{field};border:1px solid {hover};text-decoration:none;color:{text};transition:transform .12s,border-color .12s}}
+.tile{{display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 10px;border-radius:{r_tile}px;background:{field};border:{bw}px solid {border_subtle};text-decoration:none;color:{text};box-shadow:{shadow_card};clip-path:{clip_card};transition:transform .12s,border-color .12s}}
 .tile:hover{{transform:translateY(-2px);border-color:{accent}}}
-.ico{{width:38px;height:38px;border-radius:10px;background:{bar};display:grid;place-items:center;font-weight:700;font-size:16px}}
+.ico{{width:38px;height:38px;border-radius:{r_btn}px;background:{bar};display:grid;place-items:center;font-weight:700;font-size:16px}}
 .lbl{{font-size:12.5px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:{dim}}}
 .meta{{font-size:12px;color:{dim};text-align:center}}
-code{{background:{field};padding:2px 6px;border-radius:5px;border:1px solid {hover};font-size:11px}}
+code{{background:{field};padding:2px 6px;border-radius:{r_sm}px;border:1px solid {border_subtle};font-size:11px}}
 </style></head><body><div class="wrap">
 <div class="brand">
   <svg viewBox="0 0 32 32" fill="none" stroke="{text}" stroke-width="2.1" stroke-linecap="round">
@@ -184,11 +186,24 @@ code{{background:{field};padding:2px 6px;border-radius:5px;border:1px solid {hov
         bg = hex(c.bar),
         bar = hex(c.bar),
         field = hex(c.field),
-        hover = hex(c.hover),
+        border_subtle = hex(c.border_subtle),
+        border_control = hex(c.border_control),
         text = hex(c.text),
         dim = hex(c.dim),
         accent = hex(c.accent),
-        deep = hex(c.deep),
+        on_accent = hex(c.on_accent),
+        font_ui = st.font_css,
+        bw = st.border_w,
+        r_search = st.r(14.0),
+        r_tile = st.r(12.0),
+        r_btn = st.r(10.0),
+        r_sm = st.r(5.0),
+        clip_card = st.css_clip(),
+        shadow_card = if st.is_pixel() || st.is_tactical() || st.is_terminal() || c.is_light {
+            st.css_shadow()
+        } else {
+            "0 8px 28px rgba(0,0,0,.18)"
+        },
         btn = if en { "Search" } else { "Cari" },
     )
 }
@@ -201,8 +216,10 @@ mod tests {
     fn b64_dan_home_html() {
         assert_eq!(b64_encode(b"Launara"), "TGF1bmFyYQ==");
         let c = crate::theme::colors(0);
+        let st = crate::theme::style(0);
         let html = render_home_html(
             &c,
+            st,
             true,
             SearchEngine::DuckDuckGo,
             "Personal",

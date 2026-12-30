@@ -83,6 +83,7 @@ pub fn render_html(app: &App) -> String {
         return crate::music::ui_html::render_music_html(app, false);
     }
     let c = theme::colors(app.theme);
+    let st = theme::style(app.theme);
     let en = app.language.is_en();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -116,11 +117,20 @@ pub fn render_html(app: &App) -> String {
   --text: {text};
   --dim: {dim};
   --accent: {accent};
+  --on-accent: {on_accent};
   --deep: {deep};
   --grad-a: {grad_a};
   --grad-b: {grad_b};
-  --border: rgba(255,255,255,0.08);
-  --border-strong: rgba(255,255,255,0.14);
+  --border: {border};
+  --border-strong: {border_strong};
+  --r: {rad}px;
+  --r-sm: {rad_sm}px;
+  --bw: {bw}px;
+  --font-ui: {font_ui};
+  --shadow-card: {shadow_card};
+  --clip-card: {clip_card};
+  --scroll-thumb: {scroll_thumb};
+  --scroll-thumb-hover: {scroll_thumb_hover};
   --green: #22c55e;
   --amber: #f59e0b;
   --red: #ef4444;
@@ -129,7 +139,7 @@ pub fn render_html(app: &App) -> String {
 html, body {{
   background: var(--page);
   color: var(--text);
-  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--font-ui);
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
@@ -138,21 +148,21 @@ html, body {{
 }}
 ::-webkit-scrollbar {{ width: 6px; }}
 ::-webkit-scrollbar-track {{ background: transparent; }}
-::-webkit-scrollbar-thumb {{ background: rgba(255,255,255,0.14); border-radius: 99px; }}
-::-webkit-scrollbar-thumb:hover {{ background: rgba(255,255,255,0.24); }}
+::-webkit-scrollbar-thumb {{ background: var(--scroll-thumb); border-radius: 99px; }}
+::-webkit-scrollbar-thumb:hover {{ background: var(--scroll-thumb-hover); }}
 
 .wrap {{ padding: 12px 14px 28px; display: flex; flex-direction: column; gap: 12px; }}
 
 /* Segmented switcher (Catatan: Kapsul | Klaim) */
 .seg {{
   display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
-  background: var(--bar); border: 1px solid var(--border);
-  border-radius: 9px; padding: 3px;
+  background: var(--bar); border: var(--bw) solid var(--border);
+  border-radius: var(--r); padding: 3px;
 }}
 .seg button {{
   border: 0; background: transparent; color: var(--dim);
   font: inherit; font-size: 12.5px; font-weight: 600;
-  padding: 6px 8px; border-radius: 6px; cursor: pointer;
+  padding: 6px 8px; border-radius: var(--r-sm); cursor: pointer;
   transition: background .15s, color .15s;
 }}
 .seg button:hover {{ color: var(--text); }}
@@ -205,9 +215,11 @@ textarea {{ resize: vertical; min-height: 70px; }}
 
 /* Cards (Linear aesthetic) */
 .card {{
-  background: var(--field); border: 1px solid var(--border);
-  border-radius: 10px; padding: 10px 12px;
+  background: var(--field); border: var(--bw) solid var(--border);
+  border-radius: var(--r); padding: 10px 12px;
   display: flex; flex-direction: column; gap: 6px;
+  box-shadow: var(--shadow-card);
+  clip-path: var(--clip-card);
   transition: border-color .15s, background .15s;
 }}
 .card:hover {{ border-color: var(--border-strong); }}
@@ -426,9 +438,28 @@ function filterHistory(q) {{
         text = hex(c.text),
         dim = hex(c.dim),
         accent = hex(c.accent),
+        on_accent = hex(c.on_accent),
         deep = hex(c.deep),
         grad_a = hex(c.grad_a),
         grad_b = hex(c.grad_b),
+        border = hex(c.border_subtle),
+        border_strong = hex(c.border_control),
+        rad = st.r(st.radius),
+        rad_sm = st.r(st.radius_sm),
+        bw = st.border_w,
+        font_ui = st.font_css,
+        shadow_card = st.css_shadow(),
+        clip_card = st.css_clip(),
+        scroll_thumb = if c.is_light {
+            "rgba(22,30,43,0.22)"
+        } else {
+            "rgba(255,255,255,0.14)"
+        },
+        scroll_thumb_hover = if c.is_light {
+            "rgba(22,30,43,0.36)"
+        } else {
+            "rgba(255,255,255,0.24)"
+        },
         body = body,
     )
 }
@@ -1953,6 +1984,12 @@ fn render_ekstensi(app: &App, en: bool) -> String {
 pub fn render_ext_popover_html(app: &App) -> String {
     let en = app.language.is_en();
     let c = theme::colors(app.theme);
+    let st = theme::style(app.theme);
+    let rad = st.r(12.0);
+    let rad_sm = st.r(8.0);
+    let bw = st.border_w;
+    let font_ui = st.font_css;
+    let shadow_card = st.css_shadow();
     let bg = hex(c.bar);
     let card = hex(c.field);
     let hover = hex(c.hover);
@@ -2089,32 +2126,32 @@ pub fn render_ext_popover_html(app: &App) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><style>
 *{{box-sizing:border-box;margin:0;padding:0;user-select:none}}
-html,body{{height:100%;background:{bg};color:{text};font:13px/1.4 'Segoe UI',system-ui,sans-serif;overflow:hidden}}
-.shell{{display:flex;flex-direction:column;height:100%;border:1px solid {border};border-radius:12px;overflow:hidden;background:{bg}}}
+html,body{{height:100%;background:{bg};color:{text};font:13px/1.4 {font_ui};overflow:hidden}}
+.shell{{display:flex;flex-direction:column;height:100%;border:{bw}px solid {border};border-radius:{rad}px;overflow:hidden;background:{bg};box-shadow:{shadow_card}}}
 .hdr{{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 10px;border-bottom:1px solid {border}}}
 .hdr h1{{font-size:14.5px;font-weight:600;letter-spacing:.1px}}
-.xbtn{{background:transparent;border:none;color:{muted};width:24px;height:24px;border-radius:6px;cursor:pointer;font-size:15px;display:flex;align-items:center;justify-content:center}}
+.xbtn{{background:transparent;border:none;color:{muted};width:24px;height:24px;border-radius:{rad_sm}px;cursor:pointer;font-size:15px;display:flex;align-items:center;justify-content:center}}
 .xbtn:hover{{background:{hover};color:{text}}}
 .body{{flex:1;overflow-y:auto;padding:10px 10px 8px}}
 .sec{{font-size:12px;font-weight:600;color:{text};padding:2px 6px}}
 .sec-sub{{font-size:11px;color:{muted};padding:0 6px 8px}}
-.row{{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:8px;cursor:pointer;transition:background .12s}}
+.row{{display:flex;align-items:center;gap:10px;padding:7px 8px;border-radius:{rad_sm}px;cursor:pointer;transition:background .12s}}
 .row:hover{{background:{hover}}}
 .row.off{{opacity:.62}}
-.ava{{width:28px;height:28px;border-radius:7px;background:{card};border:1px solid {border};color:{accent};font-weight:700;font-size:11.5px;display:flex;align-items:center;justify-content:center;flex:none}}
+.ava{{width:28px;height:28px;border-radius:{rad_sm}px;background:{card};border:{bw}px solid {border};color:{accent};font-weight:700;font-size:11.5px;display:flex;align-items:center;justify-content:center;flex:none}}
 .ava.off{{color:{muted}}}
 .info{{flex:1;min-width:0}}
 .name{{font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
 .ver{{font-size:10.5px;color:{muted}}}
 .acts{{display:flex;align-items:center;gap:3px;flex:none}}
-.icon-btn{{width:26px;height:26px;border-radius:6px;border:none;background:transparent;color:{muted};cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:12px}}
+.icon-btn{{width:26px;height:26px;border-radius:{rad_sm}px;border:none;background:transparent;color:{muted};cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:12px}}
 .icon-btn:hover{{background:{card};color:{text}}}
 .icon-btn.pinned{{color:{accent};background:{card}}}
 .icon-btn.on{{color:#22c55e}}
 .empty{{padding:22px 14px;text-align:center;color:{muted};font-size:12px}}
 .empty b{{display:block;color:{text};margin-bottom:4px;font-size:13px}}
 .ftr{{display:flex;gap:6px;padding:10px 12px;border-top:1px solid {border};background:{card}}}
-.fbtn{{flex:1;padding:8px 10px;border-radius:8px;border:1px solid {border};background:{bg};color:{text};font:500 12px/1 'Segoe UI',system-ui,sans-serif;cursor:pointer;transition:background .12s}}
+.fbtn{{flex:1;padding:8px 10px;border-radius:{rad_sm}px;border:{bw}px solid {border};background:{bg};color:{text};font:500 12px/1 {font_ui};cursor:pointer;transition:background .12s}}
 .fbtn:hover{{background:{hover}}}
 </style></head><body>
 <div class="shell">
@@ -2159,6 +2196,12 @@ pub fn ext_monogram(name: &str) -> String {
 
 fn popover_shell_html(app: &App, body_html: &str) -> String {
     let c = theme::colors(app.theme);
+    let st = theme::style(app.theme);
+    let rad = st.r(12.0);
+    let rad_sm = st.r(7.0);
+    let bw = st.border_w;
+    let font_ui = st.font_css;
+    let shadow_card = st.css_shadow();
     let bg = hex(c.bar);
     let card = hex(c.field);
     let hover = hex(c.hover);
@@ -2174,9 +2217,9 @@ fn popover_shell_html(app: &App, body_html: &str) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><style>
 *{{box-sizing:border-box;margin:0;padding:0;user-select:none}}
-html,body{{height:100%;background:{bg};color:{text};font:12.5px/1.35 'Segoe UI',system-ui,sans-serif;overflow:hidden}}
-.menu{{display:flex;flex-direction:column;height:100%;padding:6px;border:1px solid {border};border-radius:12px;background:{bg};overflow-y:auto}}
-.mi{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:7px;cursor:pointer;color:{text};transition:background .1s}}
+html,body{{height:100%;background:{bg};color:{text};font:12.5px/1.35 {font_ui};overflow:hidden}}
+.menu{{display:flex;flex-direction:column;height:100%;padding:6px;border:{bw}px solid {border};border-radius:{rad}px;background:{bg};overflow-y:auto;box-shadow:{shadow_card}}}
+.mi{{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:{rad_sm}px;cursor:pointer;color:{text};transition:background .1s}}
 .mi:hover{{background:{hover}}}
 .mi.dis{{opacity:.42;pointer-events:none}}
 .mi.danger{{color:#f87171}}

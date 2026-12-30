@@ -173,6 +173,7 @@ fn render_track_card(app: &App, t: &Track) -> String {
 pub fn render_music_html(app: &App, full: bool) -> String {
     let en = app.language.is_en();
     let c = theme::colors(app.theme);
+    let st = theme::style(app.theme);
     let m = &app.music;
     let ambient = m.current.as_ref().map(|t| t.accent_rgb).unwrap_or(c.accent);
     let amb_hex = hex(ambient);
@@ -716,16 +717,17 @@ pub fn render_music_html(app: &App, full: bool) -> String {
 <style>
 :root {{
   --page: {page}; --bar: {bar}; --field: {field}; --hover: {hover};
-  --text: {text}; --dim: {dim}; --accent: {accent};
+  --text: {text}; --dim: {dim}; --accent: {accent}; --on-accent: {on_accent};
   --grad-a: {ga}; --grad-b: {gb}; --amb: {amb_hex};
-  --border: rgba(255,255,255,0.08);
+  --border: {border}; --scroll-thumb: {scroll_thumb};
+  --r: {rad}px; --r-sm: {rad_sm}px; --bw: {bw}px; --font-ui: {font_ui};
 }}
 * {{ box-sizing:border-box; margin:0; padding:0; }}
-html,body {{ height:100%; width:100%; background:var(--page); color:var(--text); font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; font-size:12.5px; overflow:hidden; }}
+html,body {{ height:100%; width:100%; background:var(--page); color:var(--text); font-family:var(--font-ui); font-size:12.5px; overflow:hidden; }}
 button {{ font-family:inherit; color:inherit; background:transparent; border:none; cursor:pointer; }}
 input {{ font-family:inherit; color:inherit; outline:none; }}
 ::-webkit-scrollbar {{ width:5px; height:5px; }}
-::-webkit-scrollbar-thumb {{ background:rgba(255,255,255,0.14); border-radius:99px; }}
+::-webkit-scrollbar-thumb {{ background:var(--scroll-thumb); border-radius:99px; }}
 .shell {{ display:flex; flex-direction:column; height:100%; width:100%; overflow:hidden; background:radial-gradient(ellipse 75% 32% at 50% 0%, {amb_hex}1d, transparent 70%), var(--page); }}
 .hdr {{ display:flex; align-items:center; justify-content:space-between; gap:6px; padding:10px 14px; border-bottom:1px solid var(--border); background:var(--bar); flex-shrink:0; }}
 .hdr.compact {{ padding:6px 8px; gap:4px; }}
@@ -735,7 +737,7 @@ input {{ font-family:inherit; color:inherit; outline:none; }}
 .pill-btn {{ height:26px; padding:0 10px; border-radius:8px; background:var(--field); border:1px solid var(--border); font-size:11.5px; font-weight:600; transition:background .14s; white-space:nowrap; }}
 .pill-btn.icon-only {{ width:24px; height:24px; padding:0; display:grid; place-items:center; font-size:12px; border-radius:7px; }}
 .pill-btn:hover {{ background:var(--hover); }}
-.pill-btn.primary {{ background:linear-gradient(135deg,var(--grad-a),var(--grad-b)); border-color:transparent; color:#fff; }}
+.pill-btn.primary {{ background:var(--accent); border-color:transparent; color:var(--on-accent); }}
 .body {{ flex:1; display:flex; flex-direction:{body_dir}; min-height:0; min-width:0; overflow:hidden; }}
 .nav-inline {{ display:flex; align-items:center; gap:1px; overflow-x:auto; min-width:0; flex:1; }}
 .nav-inline::-webkit-scrollbar {{ display:none; }}
@@ -1062,6 +1064,17 @@ window.__lmUiTick = (pos, dur) => {{
         ),
         lbl_close = tr(en, "Tutup", "Close"),
         lbl_resume = tr(en, "Lanjutkan", "Resume"),
+        rad = st.r(st.radius),
+        rad_sm = st.r(st.radius_sm),
+        bw = st.border_w,
+        font_ui = st.font_css,
+        on_accent = hex(c.on_accent),
+        border = hex(c.border_subtle),
+        scroll_thumb = if c.is_light {
+            "rgba(22,30,43,0.22)"
+        } else {
+            "rgba(255,255,255,0.14)"
+        },
     )
 }
 
@@ -1069,6 +1082,7 @@ window.__lmUiTick = (pos, dur) => {{
 pub fn render_island_popover_html(app: &App) -> String {
     let en = app.language.is_en();
     let c = theme::colors(app.theme);
+    let st = theme::style(app.theme);
     let m = &app.music;
     let ambient = m.current.as_ref().map(|t| t.accent_rgb).unwrap_or(c.accent);
     let amb_hex = hex(ambient);
@@ -1111,10 +1125,10 @@ pub fn render_island_popover_html(app: &App) -> String {
         r#"<!DOCTYPE html>
 <html lang="{lang}"><head><meta charset="utf-8">
 <style>
-:root {{ --bar:{bar}; --field:{field}; --text:{text}; --dim:{dim}; --accent:{accent}; --ga:{ga}; --gb:{gb}; }}
+:root {{ --bar:{bar}; --field:{field}; --text:{text}; --dim:{dim}; --accent:{accent}; --ga:{ga}; --gb:{gb}; --r:{rad}px; --bw:{bw}px; --font-ui:{font_ui}; }}
 * {{ box-sizing:border-box; margin:0; padding:0; }}
-html,body {{ height:100%; background:var(--bar); color:var(--text); font-family:"Segoe UI Variable","Segoe UI",sans-serif; font-size:12px; overflow:hidden; }}
-.card {{ height:100%; padding:12px 14px; display:flex; flex-direction:column; justify-content:space-between; border:1px solid {amb_hex}66; border-radius:12px; background:radial-gradient(ellipse at top left,{amb_hex}2b,transparent 65%), var(--bar); }}
+html,body {{ height:100%; background:var(--bar); color:var(--text); font-family:var(--font-ui); font-size:12px; overflow:hidden; }}
+.card {{ height:100%; padding:12px 14px; display:flex; flex-direction:column; justify-content:space-between; border:var(--bw) solid {amb_hex}66; border-radius:var(--r); background:radial-gradient(ellipse at top left,{amb_hex}2b,transparent 65%), var(--bar); box-shadow:{shadow_card}; }}
 .top {{ display:flex; align-items:center; gap:10px; min-width:0; }}
 .meta {{ flex:1; min-width:0; overflow:hidden; }}
 .title {{ font-weight:700; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
@@ -1220,6 +1234,10 @@ window.__lmUiTick = (pos, d) => {{
         ttl_panel = tr(en, "Buka Side Panel", "Open Side Panel"),
         ttl_full = tr(en, "Buka Tab Penuh", "Open Full Tab"),
         lbl_full = tr(en, "Penuh", "Full"),
+        rad = st.r(12.0),
+        bw = st.border_w,
+        font_ui = st.font_css,
+        shadow_card = st.css_shadow(),
     )
 }
 

@@ -77,20 +77,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, GetWindowTextW, IsIconic, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
     MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
     SetCursor, SetForegroundWindow, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CW_USEDEFAULT,
-    EN_KILLFOCUS, EN_SETFOCUS, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
-    HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW,
-    IDC_HAND, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SIZE_MAXIMIZED,
-    SIZE_MINIMIZED, SIZE_RESTORED, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
-    WS_VISIBLE,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow,
+    CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT,
+    HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+    HWND_TOP, IDC_ARROW, IDC_HAND, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, NCCALCSIZE_PARAMS,
+    SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME,
+    SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_CTLCOLOREDIT,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 /// Tag `COPYDATASTRUCT.dwData` untuk meneruskan URL `%1` antar-proses Launara.
@@ -483,6 +484,11 @@ pub struct App {
     /// Popover sedang tampil; transisi tampil/sembunyi diatur
     /// `sync_popup` dari `layout_children`.
     popup_shown: bool,
+    /// True saat jendela utama aktif/fokus; dipakai untuk warna `frame_inactive`.
+    pub window_active: bool,
+    /// True saat OS mematikan animasi area klien (`SPI_GETCLIENTAREAANIMATION`).
+    #[allow(dead_code)]
+    pub reduced_motion: bool,
     /// Jendela overlay sidebar peek transparan + DWM Acrylic blur di mode FullScreen
     /// (melayang di atas halaman WebView2 tanpa menggeser halaman web).
     peek_hwnd: HWND,
@@ -754,13 +760,18 @@ impl App {
     /// diperluas 1px supaya bayangan jendela tetap ada.
     fn apply_dwm(&self) {
         let c = theme::colors(self.theme);
-        let lum = (0.2126 * ((c.bar >> 16) & 0xff) as f32
-            + 0.7152 * ((c.bar >> 8) & 0xff) as f32
-            + 0.0722 * (c.bar & 0xff) as f32)
-            / 255.0;
-        let dark: i32 = if lum < 0.5 { 1 } else { 0 };
-        let corner: i32 = DWMWCP_ROUND.0;
-        let corner_small: i32 = DWMWCP_ROUNDSMALL.0;
+        let st = theme::style(self.theme);
+        let dark: i32 = if !c.is_light { 1 } else { 0 };
+        let corner: i32 = if st.dwm_square {
+            DWMWCP_DONOTROUND.0
+        } else {
+            DWMWCP_ROUND.0
+        };
+        let corner_small: i32 = if st.dwm_square {
+            DWMWCP_DONOTROUND.0
+        } else {
+            DWMWCP_ROUNDSMALL.0
+        };
         unsafe {
             let _ = DwmSetWindowAttribute(
                 self.hwnd,
@@ -840,7 +851,8 @@ impl App {
             return;
         }
         let lay = ui::layout(self);
-        let show = !self.firstrun_open
+        let show = !theme::style(self.theme).dwm_square
+            && !self.firstrun_open
             && !self.settings_open
             && !self.zen_mode
             && !self.is_fullscreen()
@@ -1418,6 +1430,7 @@ impl App {
         self.settings_open = false;
         self.find_open = true;
         self.edit_mode = EditMode::Find;
+        self.sync_address_cue_banner();
         self.layout_children();
         let q = self.find_query.clone();
         self.set_address_text(&q);
@@ -1439,6 +1452,7 @@ impl App {
         self.find_status.clear();
         if self.edit_mode == EditMode::Find {
             self.edit_mode = EditMode::Address;
+            self.sync_address_cue_banner();
             let url = self
                 .tabs
                 .get(self.active)
@@ -1924,6 +1938,7 @@ return window.__lnrFindIdx+"/"+count;
     /// Batalkan keadaan menyunting apa pun tanpa menyimpan.
     fn cancel_edit_state(&mut self) {
         self.edit_mode = EditMode::Address;
+        self.sync_address_cue_banner();
         self.editing_prompt = None;
         self.viewing_version = None;
         self.ai_result_ctx = None;
@@ -1983,21 +1998,26 @@ return window.__lnrFindIdx+"/"+count;
     }
 
     fn theme_is_dark(&self) -> bool {
-        let c = theme::colors(self.theme);
-        let lum = (0.2126 * ((c.bar >> 16) & 0xff) as f32
-            + 0.7152 * ((c.bar >> 8) & 0xff) as f32
-            + 0.0722 * (c.bar & 0xff) as f32)
-            / 255.0;
-        lum < 0.5
+        !theme::colors(self.theme).is_light
     }
 
     fn sync_webview_themes(&self) {
         let c = theme::colors(self.theme);
         let dark = self.theme_is_dark();
+        let home_html = self
+            .tabs
+            .iter()
+            .any(|t| t.view.is_some() && t.url == crate::home_page::HOME_URL)
+            .then(|| self.render_home_html());
         for tab in &self.tabs {
             if let Some(view) = &tab.view {
                 view.apply_theme_bg(c.bar, dark);
                 view.set_force_dark(self.force_dark);
+                if tab.url == crate::home_page::HOME_URL {
+                    if let Some(ref html) = home_html {
+                        view.navigate_to_string(html);
+                    }
+                }
             }
         }
         if let Some(view) = &self.ai_view {
@@ -3243,9 +3263,11 @@ return window.__lnrFindIdx+"/"+count;
 
     fn render_home_html(&self) -> String {
         let c = theme::colors(self.theme);
+        let st = theme::style(self.theme);
         let dir = launara_data_dir();
         crate::home_page::render_home_html(
             &c,
+            st,
             self.language.is_en(),
             self.search,
             self.active_ruang_name(),
@@ -4911,6 +4933,72 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
+    /// Perbarui placeholder (`EM_SETCUEBANNER`) kontrol EDIT mengikuti bahasa & mode aktif.
+    fn sync_address_cue_banner(&self) {
+        let en = self.language.is_en();
+        let text = match self.edit_mode {
+            EditMode::Address => {
+                if en {
+                    "Search or enter URL..."
+                } else {
+                    "Cari atau ketik alamat..."
+                }
+            }
+            EditMode::Purpose => {
+                if en {
+                    "Tab purpose..."
+                } else {
+                    "Tujuan tab..."
+                }
+            }
+            EditMode::NewRuang | EditMode::RenameRuang(_) => {
+                if en {
+                    "Space name..."
+                } else {
+                    "Nama ruang..."
+                }
+            }
+            EditMode::AwakeDomain => {
+                if en {
+                    "Domain (e.g. web.whatsapp.com)"
+                } else {
+                    "Domain (mis. web.whatsapp.com)"
+                }
+            }
+            EditMode::NewKlaim => {
+                if en {
+                    "Claim text..."
+                } else {
+                    "Tulis klaim..."
+                }
+            }
+            EditMode::AiCustomUrl => "https://...",
+            EditMode::Find => {
+                if en {
+                    "Find in page..."
+                } else {
+                    "Cari di halaman..."
+                }
+            }
+            _ => {
+                if en {
+                    "Type here..."
+                } else {
+                    "Ketik di sini..."
+                }
+            }
+        };
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            SendMessageW(
+                self.edit,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(wide.as_ptr() as isize)),
+            );
+        }
+    }
+
     fn set_theme(&mut self, index: usize) {
         self.theme = index.min(theme::THEMES.len() - 1);
         // Selama first-run pilihan belum disimpan; tombol Mulai
@@ -4938,6 +5026,7 @@ return window.__lnrFindIdx+"/"+count;
     /// isian Pengaturan), isi teks awal, fokuskan, pilih semua.
     fn start_edit(&mut self, mode: EditMode, initial: &str, entry: usize) {
         self.edit_mode = mode;
+        self.sync_address_cue_banner();
         self.edit_entry = entry;
         self.layout_children();
         self.set_address_text(initial);
@@ -5430,7 +5519,9 @@ return window.__lnrFindIdx+"/"+count;
                 } else {
                     Language::Indonesia
                 };
+                self.sync_address_cue_banner();
                 webview::set_context_menu_en(en);
+                self.sync_webview_themes();
                 if !self.firstrun_open {
                     self.save_config();
                 }
@@ -6145,6 +6236,19 @@ return window.__lnrFindIdx+"/"+count;
         }
         self.invalidate();
     }
+}
+
+fn query_reduced_motion() -> bool {
+    let mut anim: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut anim as *mut i32 as *mut core::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_ok() && anim == 0
 }
 
 fn colorref(c: u32) -> windows::Win32::Foundation::COLORREF {
@@ -7105,6 +7209,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         let app = &mut *app_ptr;
 
         match msg {
+            WM_ACTIVATE => {
+                app.window_active = (wparam.0 & 0xFFFF) != 0;
+                app.invalidate();
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_SETTINGCHANGE => {
+                app.reduced_motion = query_reduced_motion();
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             // Frameless: client mengisi seluruh jendela. Saat
             // maximized, client di-inset setebal frame sistem
             // supaya chrome tidak terpotong tepi layar/taskbar.
@@ -8214,13 +8327,6 @@ pub fn run() -> Result<(), String> {
         )
         .map_err(|e| format!("{e:?}"))?;
         let _ = SetWindowSubclass(edit, Some(edit_proc), 1, hwnd.0 as usize);
-        // Placeholder address pill: "Tujuan" saat EDIT kosong.
-        SendMessageW(
-            edit,
-            EM_SETCUEBANNER,
-            Some(WPARAM(1)),
-            Some(LPARAM(w!("Tujuan").0 as isize)),
-        );
         // EDIT multiline kedua (isi prompt / hasil AI), tersembunyi
         // sampai panel Prompt/AI memakainya.
         let edit_multi = CreateWindowExW(
@@ -8241,6 +8347,18 @@ pub fn run() -> Result<(), String> {
         let _ = SetWindowSubclass(edit_multi, Some(multi_edit_proc), 2, hwnd.0 as usize);
 
         let cfg = load_config();
+        // Placeholder address pill bilingual awal (ComCtl32 v6 RT_MANIFEST).
+        let init_cue = if cfg.language.is_en() {
+            w!("Search or enter URL...")
+        } else {
+            w!("Cari atau ketik alamat...")
+        };
+        SendMessageW(
+            edit,
+            EM_SETCUEBANNER,
+            Some(WPARAM(1)),
+            Some(LPARAM(init_cue.0 as isize)),
+        );
         let theme_index = cfg.theme;
         // First-run hanya bila config.txt belum ada sama sekali (tidak di mode Privat).
         let firstrun = !is_private
@@ -8307,6 +8425,8 @@ pub fn run() -> Result<(), String> {
             hwnd,
             popup,
             popup_shown: false,
+            window_active: true,
+            reduced_motion: query_reduced_motion(),
             peek_hwnd,
             peek_shown: false,
             edit_in_peek: false,

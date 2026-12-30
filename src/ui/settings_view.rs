@@ -55,8 +55,8 @@ pub(super) fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsG
                 rect(in_l, y, in_r, y + s(26)),
             ));
             y += s(34);
-            let cols = 4;
-            let gap_x = s(14);
+            let cols = if in_r - in_l >= s(580) { 5 } else { 3 };
+            let gap_x = s(12);
             let gap_y = s(14);
             let card_w = (in_r - in_l - gap_x * (cols - 1)) / cols;
             let cell_h = s(108);
@@ -518,7 +518,7 @@ pub(super) fn firstrun_geometry(app: &App, card: RECT) -> Vec<(Hit, RECT)> {
     let mut hits = Vec::new();
     let left = card.left + s(24);
     let right = card.right - s(24);
-    let cols = 4;
+    let cols = 5;
     let gap = s(8);
     let card_w = (right - left - gap * (cols - 1)) / cols;
     let grid_top = card.top + s(92);
@@ -527,7 +527,7 @@ pub(super) fn firstrun_geometry(app: &App, card: RECT) -> Vec<(Hit, RECT)> {
         let cy = grid_top + (i as i32 / cols) * (s(44) + gap);
         hits.push((Hit::ThemeCard(i), rect(cx, cy, cx + card_w, cy + s(44))));
     }
-    let mut y = grid_top + 2 * s(44) + gap + s(14);
+    let mut y = grid_top + s(44) + gap + s(14);
     let mut x = left;
     for (i, w_logis) in [130, 100, 90, 110].iter().enumerate() {
         hits.push((Hit::SearchEngine(i), rect(x, y, x + s(*w_logis), y + s(30))));
@@ -588,7 +588,7 @@ fn setting_row(
         r.bottom - 1,
         r.right - s(10),
         r.bottom - 1,
-        c.hover,
+        c.border_subtle,
         1.0,
     );
 }
@@ -630,20 +630,21 @@ fn setting_toggle(
         p.gradient_round(&sw, 999.0, c.grad_a, c.grad_b);
     } else {
         p.round_fill(&sw, 999.0, c.bar);
-        p.round_outline(&sw, 999.0, c.hover, 1.0);
+        p.round_outline(&sw, 999.0, c.border_control, 1.0);
     }
     let knob_x = if on {
         sw.right - s(11)
     } else {
         sw.left + s(11)
     };
-    p.ellipse_fill(knob_x, cy, 7.0, 7.0, 0xffffff);
+    p.ellipse_fill(knob_x, cy, 7.0, 7.0, if on { 0xffffff } else { c.dim });
 }
 
 /// Miniatur jendela satu tema (bingkai miniatur + nama terpusat di bawah).
 fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_below: bool) {
     let s = |v: i32| app.scale(v);
     let tc = theme::colors(i);
+    let tst = theme::style(i);
     if name_below {
         let preview = rect(r.left, r.top, r.right, r.bottom - s(24));
         if i == app.theme {
@@ -654,7 +655,7 @@ fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_b
                     preview.right + s(2),
                     preview.bottom + s(2),
                 ),
-                12.0,
+                tst.r(12.0),
                 c.accent,
                 2.0,
             );
@@ -666,13 +667,22 @@ fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_b
                     preview.right + s(2),
                     preview.bottom + s(2),
                 ),
-                12.0,
+                tst.r(12.0),
                 c.hover,
                 1.5,
             );
         }
-        p.round_fill(&preview, 10.0, tc.page);
-        p.round_outline(&preview, 10.0, tc.hover, 1.0);
+        p.themed_card(
+            &preview,
+            tst,
+            10.0,
+            tc.page,
+            if tst.is_terminal() {
+                tc.accent
+            } else {
+                tc.border_subtle
+            },
+        );
 
         // Baris atas miniatur: dot aksen + pil alamat
         let dot = rect(
@@ -681,14 +691,14 @@ fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_b
             preview.left + s(15),
             preview.top + s(15),
         );
-        p.gradient_round(&dot, 999.0, tc.grad_a, tc.grad_b);
+        p.gradient_round(&dot, tst.r(999.0), tc.grad_a, tc.grad_b);
         let addr = rect(
             preview.left + s(21),
             preview.top + s(7),
             preview.right - s(8),
             preview.top + s(17),
         );
-        p.round_fill(&addr, 999.0, tc.field);
+        p.round_fill(&addr, tst.r(999.0), tc.field);
 
         // Bar gradien utama tengah (ciri khas picker tema)
         let block = rect(
@@ -697,7 +707,7 @@ fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_b
             preview.right - s(8),
             preview.top + s(44),
         );
-        p.gradient_round(&block, 7.0, tc.grad_a, tc.grad_b);
+        p.gradient_round(&block, tst.r(7.0), tc.grad_a, tc.grad_b);
 
         // Dua kartu kecil di bawah bar gradien
         let mid = (preview.left + preview.right) / 2;
@@ -713,8 +723,8 @@ fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_b
             preview.right - s(8),
             preview.bottom - s(10),
         );
-        p.round_fill(&cell_l, 5.0, tc.field);
-        p.round_fill(&cell_r, 5.0, tc.field);
+        p.round_fill(&cell_l, tst.r(5.0), tc.field);
+        p.round_fill(&cell_r, tst.r(5.0), tc.field);
 
         // Nama tema terpusat di bawah kartu miniatur
         let name = rect(r.left, preview.bottom + s(4), r.right, r.bottom);
@@ -741,31 +751,31 @@ fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_b
     if i == app.theme {
         p.round_outline(
             &rect(r.left - s(2), r.top - s(2), r.right + s(2), r.bottom + s(2)),
-            12.0,
+            tst.r(12.0),
             c.accent,
             2.0,
         );
     } else if app.hover == Hit::ThemeCard(i) {
         p.round_outline(
             &rect(r.left - s(2), r.top - s(2), r.right + s(2), r.bottom + s(2)),
-            12.0,
+            tst.r(12.0),
             c.hover,
             1.0,
         );
     }
-    p.round_fill(r, 10.0, tc.page);
+    p.round_fill(r, tst.r(10.0), tc.page);
     let bar = rect(r.left, r.top, r.right, r.top + s(13));
-    p.round_fill(&bar, 10.0, tc.bar);
+    p.round_fill(&bar, tst.r(10.0), tc.bar);
     p.fill(
         &rect(bar.left, bar.bottom - s(6), bar.right, bar.bottom),
         tc.bar,
     );
     let dot = rect(r.left + s(6), r.top + s(4), r.left + s(12), r.top + s(10));
-    p.gradient_round(&dot, 3.0, tc.grad_a, tc.grad_b);
+    p.gradient_round(&dot, tst.r(3.0), tc.grad_a, tc.grad_b);
     let addr = rect(r.left + s(16), r.top + s(3), r.right - s(6), r.top + s(11));
-    p.round_fill(&addr, 4.0, tc.field);
+    p.round_fill(&addr, tst.r(4.0), tc.field);
     let block = rect(r.left + s(6), r.top + s(18), r.right - s(6), r.top + s(27));
-    p.gradient_round(&block, 4.0, tc.grad_a, tc.grad_b);
+    p.gradient_round(&block, tst.r(4.0), tc.grad_a, tc.grad_b);
     let name = rect(
         r.left + s(6),
         r.top + s(29),

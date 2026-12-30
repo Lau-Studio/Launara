@@ -4,6 +4,7 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/launara.rc");
+    println!("cargo:rerun-if-changed=assets/launara.manifest");
     println!("cargo:rerun-if-changed=assets/brand/launara-logo/exports/icons/favicon.ico");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

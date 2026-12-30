@@ -1661,6 +1661,19 @@ pub fn draw_peek(p: &mut Painter, app: &App) {
 
 fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     let c: Colors = theme::colors(app.theme);
+    let st = theme::style(app.theme);
+    let chrome_bg = if app.is_private {
+        if app.window_active {
+            0x1b1726
+        } else {
+            0x231f30
+        }
+    } else if app.window_active {
+        c.bar
+    } else {
+        c.frame_inactive
+    };
+    p.set_theme_shape(st.shape);
     let lay = if force_peek {
         layout_peek(app)
     } else {
@@ -1671,16 +1684,16 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     if force_peek {
         p.clear_transparent();
     } else {
-        // Latar utama memakai c.bar agar sudut kiri atas WebView2 yang membulat
-        // menyatu mulus ke bingkai rel + baris atas (tanpa celah).
-        p.clear(c.bar);
+        // Latar utama memakai chrome_bg (c.bar / c.frame_inactive) agar sudut
+        // kiri atas WebView2 yang membulat menyatu mulus ke bingkai rel + baris atas.
+        p.clear(chrome_bg);
     }
 
     // --- 1. Rel Ikon Paling Kiri (46px, gaya Linear) ---
     if lay.rail_rect.right > 0 {
         let peek = force_peek || (app.zen_mode && app.zen_peek);
         if !peek {
-            p.fill(&lay.rail_rect, c.bar);
+            p.fill(&lay.rail_rect, chrome_bg);
         }
         // Garis pemisah rel kiri: saat top strip aktif (chrome_h > 0), mulai setelah
         // radius lengkung sudut 10px supaya menyambung mulus ke busur sudut anti-aliased.
@@ -1717,19 +1730,18 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             let r = &lay.toggle_sidebar;
             let active = app.sidebar_open && !app.settings_open && !app.zen_mode;
             if active {
-                p.round_fill(r, 8.0, c.field);
-                p.round_outline(r, 8.0, c.hover, 1.0);
+                p.round_fill(r, st.r(8.0), c.field);
+                p.round_outline(r, st.r(8.0), c.hover, st.border_w);
             } else if app.hover == Hit::ToggleSidebar {
-                p.round_fill_alpha(r, 8.0, c.hover, 0.55);
+                p.round_fill_alpha(r, st.r(8.0), c.hover, 0.55);
             }
             let (cx, cy) = center(r);
-            p.icon(
-                Icon::Panel,
-                cx,
-                cy,
-                15.0,
-                if active { c.text } else { c.dim },
-            );
+            let fg = if active { c.text } else { c.dim };
+            if st.is_high_key() && active {
+                p.icon_filled(Icon::Panel, cx, cy, 16.0, fg);
+            } else {
+                p.icon(Icon::Panel, cx, cy, 16.0, fg);
+            }
         }
         // Tombol khusus toggle mode FullScreen (Ctrl+Shift+B)
         {
@@ -1737,19 +1749,19 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             let active = app.zen_mode;
             let hover = app.hover == Hit::ToggleFullScreen;
             if active {
-                p.round_fill(r, 8.0, c.field);
-                p.round_outline(r, 8.0, c.accent, 1.0);
+                p.round_fill(r, st.r(8.0), c.field);
+                p.round_outline(r, st.r(8.0), c.accent, st.border_w);
                 let ind = rect(r.left - s(5), r.top + s(8), r.left - s(2), r.bottom - s(8));
-                p.gradient_round(&ind, 2.0, c.grad_a, c.grad_b);
+                p.gradient_round(&ind, st.r(2.0), c.grad_a, c.grad_b);
             } else if hover {
-                p.round_fill_alpha(r, 8.0, c.hover, 0.55);
+                p.round_fill_alpha(r, st.r(8.0), c.hover, 0.55);
             }
             let (cx, cy) = center(r);
             p.icon(
                 Icon::Focus,
                 cx,
                 cy,
-                14.0,
+                16.0,
                 if active || hover { c.text } else { c.dim },
             );
         }
@@ -1782,13 +1794,25 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             _ => Icon::Panel,
         };
         let (cx, cy) = center(r);
-        p.icon(
-            icon,
-            cx,
-            cy,
-            15.0,
-            if active || hover { c.text } else { c.dim },
-        );
+        let fg = if active || hover { c.text } else { c.dim };
+        if st.is_high_key()
+            && active
+            && matches!(
+                icon,
+                Icon::Panel
+                    | Icon::Kapsul
+                    | Icon::Eye
+                    | Icon::Shield
+                    | Icon::Clock
+                    | Icon::Music
+                    | Icon::Extensions
+                    | Icon::Gear
+            )
+        {
+            p.icon_filled(icon, cx, cy, 16.0, fg);
+        } else {
+            p.icon(icon, cx, cy, 16.0, fg);
+        }
         if tab == PanelTab::Pantau && app.pantau_changed_unread() {
             p.ellipse_fill(r.right - s(6), r.top + s(6), 3.5, 3.5, 0x22c55e);
         }
@@ -1820,29 +1844,28 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         {
             let r = &lay.theme_button;
             if app.hover == Hit::ThemeButton || (app.settings_open && app.settings_tab == 0) {
-                p.round_fill_alpha(r, 8.0, c.hover, 0.65);
+                p.round_fill_alpha(r, st.r(8.0), c.hover, 0.65);
             }
             let (cx, cy) = center(r);
             let swatch = rect(cx - s(8), cy - s(8), cx + s(8), cy + s(8));
-            p.gradient_round(&swatch, 5.0, c.grad_a, c.grad_b);
-            p.round_outline(&swatch, 5.0, c.accent, 1.0);
+            p.gradient_round(&swatch, st.r(5.0), c.grad_a, c.grad_b);
+            p.round_outline(&swatch, st.r(5.0), c.accent, st.border_w);
         }
         {
             let r = &lay.settings_button;
             if app.settings_open {
-                p.round_fill(r, 8.0, c.field);
-                p.round_outline(r, 8.0, c.hover, 1.0);
+                p.round_fill(r, st.r(8.0), c.field);
+                p.round_outline(r, st.r(8.0), c.hover, st.border_w);
             } else if app.hover == Hit::SettingsButton {
-                p.round_fill_alpha(r, 8.0, c.hover, 0.55);
+                p.round_fill_alpha(r, st.r(8.0), c.hover, 0.55);
             }
             let (cx, cy) = center(r);
-            p.icon(
-                Icon::Gear,
-                cx,
-                cy,
-                15.0,
-                if app.settings_open { c.accent } else { c.dim },
-            );
+            let fg = if app.settings_open { c.accent } else { c.dim };
+            if st.is_high_key() && app.settings_open {
+                p.icon_filled(Icon::Gear, cx, cy, 16.0, fg);
+            } else {
+                p.icon(Icon::Gear, cx, cy, 16.0, fg);
+            }
         }
         // Jika sidebar ditutup, gambar tombol + tab baru di rel kiri
         if lay.sidebar_rect.is_none() {
@@ -1856,7 +1879,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         // Warna latar sidebar sama persis dengan rel kiri (`c.bar`) agar menyatu & senada;
         // saat peek, biarkan alpha=0 supaya DWM Acrylic gelap transparan 40% tampil bersih.
         if !peek {
-            p.fill(&sb, c.bar);
+            p.fill(&sb, chrome_bg);
         }
         let sb_line_y0 = if !peek
             && !app.zen_mode
@@ -1908,7 +1931,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 let r = &lay.new_tab;
                 p.round_fill(
                     r,
-                    999.0,
+                    st.r(999.0),
                     if app.hover == Hit::NewTab {
                         c.hover
                     } else {
@@ -2009,7 +2032,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 Align::Left,
             );
         }
-        for (i, r) in &lay.tabs {
+        for (vis_idx, (i, r)) in lay.tabs.iter().enumerate() {
             let i = *i;
             let tab = &app.tabs[i];
             let active = i == app.active;
@@ -2017,8 +2040,17 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 || app.hover == Hit::CloseTab(i)
                 || app.hover == Hit::MuteTab(i);
             if active {
-                p.round_fill(r, 7.0, c.field);
-                p.round_outline(r, 7.0, c.hover, 1.0);
+                p.themed_card(
+                    r,
+                    st,
+                    7.0,
+                    c.field,
+                    if st.is_terminal() {
+                        c.accent
+                    } else {
+                        c.border_subtle
+                    },
+                );
                 let accent = rect(r.left + s(2), r.top + s(6), r.left + s(5), r.bottom - s(6));
                 if tab.group_color > 0 {
                     let gc = match tab.group_color {
@@ -2028,26 +2060,26 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                         4 => 0xF43F5E,
                         _ => 0x06B6D4,
                     };
-                    p.round_fill(&accent, 2.0, gc);
+                    p.round_fill(&accent, st.r(2.0), gc);
                 } else if tab.burn {
-                    p.round_fill(&accent, 2.0, 0xF97316);
+                    p.round_fill(&accent, st.r(2.0), 0xF97316);
                 } else {
-                    p.gradient_round(&accent, 2.0, c.grad_a, c.grad_b);
+                    p.gradient_round(&accent, st.r(2.0), c.grad_a, c.grad_b);
                 }
             } else {
                 let is_split = app.split_index() == Some(i);
                 if is_split {
-                    p.round_fill_alpha(r, 7.0, c.field, 0.7);
-                    p.round_outline(r, 7.0, c.accent, 1.0);
+                    p.round_fill_alpha(r, st.r(7.0), c.field, 0.7);
+                    p.round_outline(r, st.r(7.0), c.accent, st.border_w);
                     let r_acc = rect(
                         r.right - s(5),
                         r.top + s(6),
                         r.right - s(2),
                         r.bottom - s(6),
                     );
-                    p.round_fill(&r_acc, 2.0, c.accent);
+                    p.round_fill(&r_acc, st.r(2.0), c.accent);
                 } else if hover {
-                    p.round_fill_alpha(r, 7.0, c.hover, 0.45);
+                    p.round_fill_alpha(r, st.r(7.0), c.hover, 0.45);
                 }
                 if tab.group_color > 0 || tab.burn {
                     let accent = rect(r.left + s(2), r.top + s(8), r.left + s(5), r.bottom - s(8));
@@ -2062,7 +2094,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                             _ => 0x06B6D4,
                         }
                     };
-                    p.round_fill(&accent, 2.0, gc);
+                    p.round_fill(&accent, st.r(2.0), gc);
                 }
             }
             let fav = rect(r.left + s(9), r.top + s(6), r.left + s(27), r.top + s(24));
@@ -2117,8 +2149,22 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             } else {
                 s(16)
             };
+            let title_left = if st.is_tactical() {
+                let idx_r = rect(fav.right + s(6), r.top, fav.right + s(24), r.bottom);
+                p.text(
+                    &format!("{:02}", vis_idx + 1),
+                    &idx_r,
+                    if active { c.accent } else { c.dim },
+                    10.0,
+                    Weight::SemiBold,
+                    Align::Left,
+                );
+                fav.right + s(26)
+            } else {
+                fav.right + s(8)
+            };
             let title_rect = rect(
-                fav.right + s(8),
+                title_left,
                 r.top,
                 r.right - if active || hover { s(24) } else { s(8) } - pin_w - audio_w - mark_w,
                 r.bottom,
@@ -2367,21 +2413,31 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
 
     // Address pill (di dalam sidebar saat Opsi B aktif, atau di strip atas saat collapse)
     let addr_radius = if lay.sidebar_rect.is_some() {
-        8.0
+        st.r(8.0)
     } else {
-        999.0
+        st.r(999.0)
     };
-    p.round_fill(&lay.address, addr_radius, c.field);
-    p.round_outline(
+    let addr_border = if app.address_focused || st.is_terminal() {
+        c.accent
+    } else {
+        c.border_control
+    };
+    let mut addr_st = st;
+    if app.address_focused {
+        addr_st.border_w = st.border_w.max(2.0);
+    }
+    p.themed_card(
         &lay.address,
-        addr_radius,
-        if app.address_focused {
-            c.accent
+        addr_st,
+        if lay.sidebar_rect.is_some() {
+            8.0
         } else {
-            c.hover
+            999.0
         },
-        if app.address_focused { 1.5 } else { 1.0 },
+        c.field,
+        addr_border,
     );
+    let _ = addr_radius;
     {
         let url = app
             .tabs
@@ -2451,30 +2507,39 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         }
     }
 
-    // Tombol Buat Kapsul ramping
+    // Tombol Buat Kapsul ramping (tenang saat diam, sorot saat hover/klik)
     {
         let r = &lay.kapsul_button;
-        p.gradient_round(r, 999.0, c.deep, c.grad_a);
-        p.round_outline(r, 999.0, c.grad_b, 1.0);
-        if app.pressed == Hit::KapsulButton {
-            p.round_fill_alpha(r, 999.0, 0x000000, 0.18);
-        } else if app.hover == Hit::KapsulButton {
-            p.round_fill_alpha(r, 999.0, 0xffffff, 0.10);
-        }
+        let kr = st.r(999.0);
+        let is_hover = app.hover == Hit::KapsulButton;
+        let is_press = app.pressed == Hit::KapsulButton;
+        let bg = if is_press || is_hover {
+            c.hover
+        } else {
+            c.field
+        };
+        p.round_fill(r, kr, bg);
+        p.round_outline(
+            r,
+            kr,
+            if is_hover { c.accent } else { c.hover },
+            st.border_w,
+        );
+        let fg = if is_hover || is_press { c.text } else { c.dim };
         let cy = (r.top + r.bottom) / 2;
         if r.right - r.left > s(54) {
-            p.icon(Icon::Kapsul, r.left + s(15), cy, 13.5, 0xffffff);
+            p.icon(Icon::Kapsul, r.left + s(15), cy, 13.5, fg);
             let label = rect(r.left + s(26), r.top, r.right - s(6), r.bottom);
             p.text(
                 tr(app, "Buat Kapsul", "Capsule"),
                 &label,
-                0xffffff,
+                fg,
                 12.0,
                 Weight::SemiBold,
                 Align::Left,
             );
         } else {
-            p.icon(Icon::Kapsul, (r.left + r.right) / 2, cy, 14.0, 0xffffff);
+            p.icon(Icon::Kapsul, (r.left + r.right) / 2, cy, 14.0, fg);
         }
     }
 

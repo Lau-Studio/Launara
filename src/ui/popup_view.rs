@@ -31,6 +31,8 @@ pub fn popup_hit_test(app: &App, x: i32, y: i32) -> Hit {
 
 pub fn draw_popup(p: &mut Painter, app: &App) {
     let c: Colors = theme::colors(app.theme);
+    let st = theme::style(app.theme);
+    p.set_theme_shape(st.shape);
     let lay = layout(app);
     let s = |v: i32| app.scale(v);
     if !app.ruang_menu_open && app.suggestions.is_empty() {
@@ -38,8 +40,13 @@ pub fn draw_popup(p: &mut Painter, app: &App) {
             let (tw, th) = tooltip_size(app, text);
             let box_r = rect(0, 0, tw, th);
             p.clear(c.field);
-            p.round_fill(&box_r, 6.0, c.field);
-            p.round_outline(&rect(0, 0, tw - 1, th - 1), 6.0, c.hover, 1.0);
+            p.round_fill(&box_r, st.r(6.0), c.field);
+            p.round_outline(
+                &rect(0, 0, tw - 1, th - 1),
+                st.r(6.0),
+                c.border_subtle,
+                st.border_w,
+            );
             p.text(text, &box_r, c.text, 12.5, Weight::Normal, Align::Center);
             return;
         }
@@ -49,12 +56,12 @@ pub fn draw_popup(p: &mut Painter, app: &App) {
             return;
         };
         p.clear(c.bar);
-        p.round_fill(&menu, 8.0, c.bar);
+        p.round_fill(&menu, st.r(8.0), c.bar);
         p.round_outline(
             &rect(menu.left, menu.top, menu.right - 1, menu.bottom - 1),
-            8.0,
-            c.hover,
-            1.0,
+            st.r(8.0),
+            c.border_subtle,
+            st.border_w,
         );
         for (i, row) in &lay.suggest_items {
             let Some(item) = app.suggestions.get(*i) else {
@@ -105,12 +112,12 @@ pub fn draw_popup(p: &mut Painter, app: &App) {
         return;
     };
     p.clear(c.bar);
-    p.round_fill(&menu, 6.0, c.bar);
+    p.round_fill(&menu, st.r(6.0), c.bar);
     p.round_outline(
         &rect(menu.left, menu.top, menu.right - 1, menu.bottom - 1),
-        6.0,
-        c.hover,
-        1.0,
+        st.r(6.0),
+        c.border_subtle,
+        st.border_w,
     );
     for (id, row, del) in &lay.ruang_items {
         let aktif = *id == app.active_ruang;

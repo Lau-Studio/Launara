@@ -36,17 +36,18 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory,
     ID2D1Factory1, ID2D1GeometrySink, ID2D1HwndRenderTarget, ID2D1PathGeometry, ID2D1RenderTarget,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
-    D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
+    D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_TEXT_ANTIALIAS_MODE_ALIASED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -56,10 +57,11 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWriteCreateFactory, IDWriteFactory, IDWriteRenderingParams, IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PIXEL_GEOMETRY_FLAT,
+    DWRITE_RENDERING_MODE_ALIASED, DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
@@ -77,6 +79,8 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+use crate::theme::{ThemeShape, ThemeStyle};
 
 /// HRESULT D2DERR_RECREATE_TARGET: target harus dibuat ulang.
 const D2DERR_RECREATE_TARGET: i32 = 0x8899_000Cu32 as i32;
@@ -332,17 +336,20 @@ impl PeekDCompTarget {
 pub struct Renderer {
     factory: ID2D1Factory,
     dwrite: IDWriteFactory,
-    /// Keluarga font terpilih: Segoe UI Variable Text bila ada di
-    /// sistem, selain itu Segoe UI.
-    family: String,
-    /// Format teks per (ukuran logis x10, bobot, perataan, skala
+    dwrite_default: Option<IDWriteRenderingParams>,
+    dwrite_aliased: Option<IDWriteRenderingParams>,
+    /// Keluarga font terpilih per `ThemeShape` (`Studio`, `PixelArt`, `AnimeTactical`, `AnimeHighKey`, `RetroTerminal`).
+    font_families: [String; 5],
+    active_shape: ThemeShape,
+    /// Format teks per (bentuk tema, ukuran logis x10, bobot, perataan, skala
     /// DPI x100). Dibersihkan saat DPI berubah jauh tidak perlu:
     /// kunci memuat skala.
-    formats: HashMap<(i32, Weight, Align, i32), IDWriteTextFormat>,
+    formats: HashMap<(ThemeShape, i32, Weight, Align, i32), IDWriteTextFormat>,
     stroke_round: Option<ID2D1StrokeStyle>,
-    /// Geometri ikon per (ikon, ukuran piksel). Geometri milik
+    stroke_square: Option<ID2D1StrokeStyle>,
+    /// Geometri ikon per (bentuk tema, ikon, ukuran piksel). Geometri milik
     /// factory, tetap sah sesudah target dibuat ulang.
-    icons: HashMap<(Icon, i32), ID2D1PathGeometry>,
+    icons: HashMap<(ThemeShape, Icon, i32), ID2D1PathGeometry>,
     /// Brush solid per (slot target, warna, alpha x255). Brush milik
     /// target; dibersihkan setiap target dibuat ulang.
     brushes: HashMap<(u8, u32, u8), ID2D1SolidColorBrush>,
@@ -367,7 +374,46 @@ impl Renderer {
             let factory: ID2D1Factory =
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
-            let family = pick_family(&dwrite);
+            let font_families = [
+                pick_family_among(&dwrite, &["Segoe UI Variable Text", "Segoe UI"]),
+                pick_family_among(
+                    &dwrite,
+                    &[
+                        "Terminess Nerd Font Mono",
+                        "Terminus (TTF)",
+                        "Cascadia Mono",
+                        "Consolas",
+                    ],
+                ),
+                pick_family_among(
+                    &dwrite,
+                    &["Segoe UI Variable Display", "Yu Gothic UI", "Segoe UI"],
+                ),
+                pick_family_among(
+                    &dwrite,
+                    &["Segoe UI Variable Text", "Yu Gothic UI", "Segoe UI"],
+                ),
+                pick_family_among(
+                    &dwrite,
+                    &[
+                        "JetBrainsMono Nerd Font Mono",
+                        "Iosevka Nerd Font Mono",
+                        "Hack Nerd Font Mono",
+                        "Cascadia Mono",
+                        "Consolas",
+                    ],
+                ),
+            ];
+            let dwrite_default = dwrite.CreateRenderingParams().ok();
+            let dwrite_aliased = dwrite
+                .CreateCustomRenderingParams(
+                    1.8,
+                    0.0,
+                    0.0,
+                    DWRITE_PIXEL_GEOMETRY_FLAT,
+                    DWRITE_RENDERING_MODE_ALIASED,
+                )
+                .ok();
             let stroke_round = factory
                 .CreateStrokeStyle(
                     &D2D1_STROKE_STYLE_PROPERTIES {
@@ -382,14 +428,32 @@ impl Renderer {
                     None,
                 )
                 .ok();
+            let stroke_square = factory
+                .CreateStrokeStyle(
+                    &D2D1_STROKE_STYLE_PROPERTIES {
+                        startCap: D2D1_CAP_STYLE_FLAT,
+                        endCap: D2D1_CAP_STYLE_FLAT,
+                        dashCap: D2D1_CAP_STYLE_FLAT,
+                        lineJoin: D2D1_LINE_JOIN_MITER,
+                        miterLimit: 10.0,
+                        dashStyle: D2D1_DASH_STYLE_SOLID,
+                        dashOffset: 0.0,
+                    },
+                    None,
+                )
+                .ok();
             let wic: Option<IWICImagingFactory> =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok();
             Some(Renderer {
                 factory,
                 dwrite,
-                family,
+                dwrite_default,
+                dwrite_aliased,
+                font_families,
+                active_shape: ThemeShape::Studio,
                 formats: HashMap::new(),
                 stroke_round,
+                stroke_square,
                 icons: HashMap::new(),
                 brushes: HashMap::new(),
                 wic,
@@ -408,7 +472,25 @@ impl Renderer {
     }
 
     pub fn family(&self) -> &str {
-        &self.family
+        &self.font_families[self.active_shape.index()]
+    }
+
+    pub fn set_theme_shape(&mut self, shape: ThemeShape) {
+        self.active_shape = shape;
+    }
+
+    #[allow(dead_code)]
+    pub fn theme_shape(&self) -> ThemeShape {
+        self.active_shape
+    }
+
+    fn active_stroke(&self) -> Option<&ID2D1StrokeStyle> {
+        match self.active_shape {
+            ThemeShape::PixelArt | ThemeShape::RetroTerminal | ThemeShape::AnimeTactical => {
+                self.stroke_square.as_ref().or(self.stroke_round.as_ref())
+            }
+            ThemeShape::Studio | ThemeShape::AnimeHighKey => self.stroke_round.as_ref(),
+        }
     }
 
     /// Buat (atau pakai ulang) target untuk HWND dan mulai frame.
@@ -635,7 +717,9 @@ impl Renderer {
         align: Align,
         scale: f32,
     ) -> Option<IDWriteTextFormat> {
+        let shape = self.active_shape;
         let key = (
+            shape,
             (size_logis * 10.0).round() as i32,
             weight,
             align,
@@ -644,8 +728,8 @@ impl Renderer {
         if let Some(f) = self.formats.get(&key) {
             return Some(f.clone());
         }
-        let wide: Vec<u16> = self
-            .family
+        let family_name = &self.font_families[shape.index()];
+        let wide: Vec<u16> = family_name
             .encode_utf16()
             .chain(std::iter::once(0))
             .collect();
@@ -682,20 +766,20 @@ impl Renderer {
     }
 
     fn icon_geometry(&mut self, icon: Icon, size_px: i32) -> Option<ID2D1PathGeometry> {
-        let key = (icon, size_px);
+        let shape = self.active_shape;
+        let key = (shape, icon, size_px);
         if let Some(g) = self.icons.get(&key) {
             return Some(g.clone());
         }
-        let geometry = build_icon(&self.factory, icon, size_px as f32)?;
+        let angular = matches!(shape, ThemeShape::RetroTerminal | ThemeShape::AnimeTactical);
+        let geometry = build_icon(&self.factory, icon, size_px as f32, angular)?;
         self.icons.insert(key, geometry.clone());
         Some(geometry)
     }
 }
 
-/// Segoe UI Variable Text bila keluarga itu ada di sistem, selain
-/// itu Segoe UI. Pemeriksaan lewat koleksi font sistem DirectWrite
-/// supaya fallback-nya nyata, bukan tebakan.
-fn pick_family(dwrite: &IDWriteFactory) -> String {
+/// Pilih keluarga font pertama yang tersedia di koleksi font sistem DirectWrite.
+fn pick_family_among(dwrite: &IDWriteFactory, candidates: &[&str]) -> String {
     unsafe {
         let mut collection = None;
         if dwrite
@@ -703,19 +787,22 @@ fn pick_family(dwrite: &IDWriteFactory) -> String {
             .is_ok()
         {
             if let Some(collection) = collection {
-                let mut index = 0u32;
-                let mut exists = windows::core::BOOL(0);
-                if collection
-                    .FindFamilyName(w!("Segoe UI Variable Text"), &mut index, &mut exists)
-                    .is_ok()
-                    && exists.as_bool()
-                {
-                    return "Segoe UI Variable Text".to_string();
+                for &name in candidates {
+                    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+                    let mut index = 0u32;
+                    let mut exists = windows::core::BOOL(0);
+                    if collection
+                        .FindFamilyName(PCWSTR(wide.as_ptr()), &mut index, &mut exists)
+                        .is_ok()
+                        && exists.as_bool()
+                    {
+                        return name.to_string();
+                    }
                 }
             }
         }
     }
-    "Segoe UI".to_string()
+    candidates.last().copied().unwrap_or("Segoe UI").to_string()
 }
 
 /// Alat gambar satu frame. Rect dalam piksel fisik; radius, lebar
@@ -828,6 +915,10 @@ impl Painter<'_> {
         self.s(radius).min(max_r)
     }
 
+    pub fn set_theme_shape(&mut self, shape: ThemeShape) {
+        self.r.set_theme_shape(shape);
+    }
+
     pub fn round_fill(&mut self, rect: &RECT, radius: f32, c: u32) {
         self.round_fill_alpha(rect, radius, c, 1.0);
     }
@@ -836,19 +927,40 @@ impl Painter<'_> {
         if let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) {
             let rf = rect_f(rect);
             let r = self.clamp_radius(&rf, radius);
-            let rr = D2D1_ROUNDED_RECT {
-                rect: rf,
-                radiusX: r,
-                radiusY: r,
-            };
             unsafe {
-                self.rt.FillRoundedRectangle(&rr, &brush);
+                if r <= 0.5
+                    || matches!(
+                        self.r.active_shape,
+                        ThemeShape::PixelArt | ThemeShape::RetroTerminal
+                    )
+                {
+                    self.rt.FillRectangle(&rf, &brush);
+                } else {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: rf,
+                        radiusX: r,
+                        radiusY: r,
+                    };
+                    self.rt.FillRoundedRectangle(&rr, &brush);
+                }
             }
         }
     }
 
     pub fn round_outline(&mut self, rect: &RECT, radius: f32, c: u32, width: f32) {
-        if let Some(brush) = self.r.brush(&self.rt, self.popup, c, 1.0) {
+        self.round_outline_alpha(rect, radius, c, width, 1.0);
+    }
+
+    pub fn round_outline_alpha(
+        &mut self,
+        rect: &RECT,
+        radius: f32,
+        c: u32,
+        width: f32,
+        alpha: f32,
+    ) {
+        let stroke = self.r.active_stroke().cloned();
+        if let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) {
             // Garis 1px digeser setengah piksel supaya tajam.
             let inset = width * self.scale / 2.0;
             let mut rf = rect_f(rect);
@@ -857,19 +969,104 @@ impl Painter<'_> {
             rf.right -= inset;
             rf.bottom -= inset;
             let r = self.clamp_radius(&rf, radius);
-            let rr = D2D1_ROUNDED_RECT {
-                rect: rf,
-                radiusX: r,
-                radiusY: r,
-            };
             unsafe {
-                self.rt.DrawRoundedRectangle(
-                    &rr,
+                if r <= 0.5
+                    || matches!(
+                        self.r.active_shape,
+                        ThemeShape::PixelArt | ThemeShape::RetroTerminal
+                    )
+                {
+                    self.rt
+                        .DrawRectangle(&rf, &brush, self.s(width), stroke.as_ref());
+                } else {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: rf,
+                        radiusX: r,
+                        radiusY: r,
+                    };
+                    self.rt
+                        .DrawRoundedRectangle(&rr, &brush, self.s(width), stroke.as_ref());
+                }
+            }
+        }
+    }
+
+    /// Gambar isi persegi panjang dengan potongan sudut chamfer 45° (kiri atas & kanan bawah).
+    pub fn chamfer_fill(&mut self, r: &RECT, cut: f32, c: u32, alpha: f32) {
+        let Some(geom) = build_chamfer_rect(&self.r.factory, rect_f(r), self.s(cut)) else {
+            self.fill_alpha(r, c, alpha);
+            return;
+        };
+        if let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) {
+            unsafe {
+                self.rt.FillGeometry(
+                    &geom,
                     &brush,
-                    self.s(width),
-                    self.r.stroke_round.as_ref(),
+                    None::<&windows::Win32::Graphics::Direct2D::ID2D1Brush>,
                 );
             }
+        }
+    }
+
+    /// Gambar garis luar persegi panjang chamfer 45° (kiri atas & kanan bawah).
+    pub fn chamfer_outline(&mut self, r: &RECT, cut: f32, c: u32, width: f32, alpha: f32) {
+        let inset = width * self.scale / 2.0;
+        let mut rf = rect_f(r);
+        rf.left += inset;
+        rf.top += inset;
+        rf.right -= inset;
+        rf.bottom -= inset;
+        let Some(geom) = build_chamfer_rect(&self.r.factory, rf, self.s(cut)) else {
+            self.round_outline_alpha(r, 0.0, c, width, alpha);
+            return;
+        };
+        let stroke = self.r.active_stroke().cloned();
+        if let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) {
+            unsafe {
+                self.rt
+                    .DrawGeometry(&geom, &brush, self.s(width), stroke.as_ref());
+            }
+        }
+    }
+
+    /// Kartu adaptif sesuai `ThemeStyle`: hard pixel shadow + bevel 2-tone (Pixel Art),
+    /// chamfer 45° (Anime Tactical), siku tajam (Retro Terminal), atau rounded (Studio/High-Key).
+    pub fn themed_card(&mut self, r: &RECT, st: ThemeStyle, base_r: f32, fill: u32, border: u32) {
+        if st.bevel {
+            let off = self.s(st.shadow_offset).round().max(1.0) as i32;
+            if st.shadow_offset > 0.0 {
+                let sh = RECT {
+                    left: r.left + off,
+                    top: r.top + off,
+                    right: r.right + off,
+                    bottom: r.bottom + off,
+                };
+                self.fill(&sh, 0x05050a);
+            }
+            self.fill(r, fill);
+            // Bevel 2-tone 16-bit di dalam border.
+            let bw = self.s(st.border_w).round().max(1.0) as i32;
+            let il = r.left + bw;
+            let it = r.top + bw;
+            let ir = r.right - bw;
+            let ib = r.bottom - bw;
+            if ir > il + 2 && ib > it + 2 {
+                self.line_alpha((il, it), (ir - 1, it), 0xffffff, 1.0, 0.14);
+                self.line_alpha((il, it), (il, ib - 1), 0xffffff, 1.0, 0.14);
+                self.line_alpha((il, ib - 1), (ir - 1, ib - 1), 0x000000, 1.0, 0.28);
+                self.line_alpha((ir - 1, it), (ir - 1, ib - 1), 0x000000, 1.0, 0.28);
+            }
+            self.round_outline(r, 0.0, border, st.border_w);
+        } else if st.chamfer > 0.0 {
+            self.chamfer_fill(r, st.chamfer, fill, 1.0);
+            self.chamfer_outline(r, st.chamfer, border, st.border_w, 1.0);
+        } else if st.is_terminal() {
+            self.fill(r, fill);
+            self.round_outline(r, 0.0, border, st.border_w);
+        } else {
+            let rad = st.r(base_r);
+            self.round_fill(r, rad, fill);
+            self.round_outline(r, rad, border, st.border_w);
         }
     }
 
@@ -880,6 +1077,7 @@ impl Painter<'_> {
     pub fn line_alpha(&mut self, from: (i32, i32), to: (i32, i32), c: u32, width: f32, alpha: f32) {
         let (x1, y1) = from;
         let (x2, y2) = to;
+        let stroke = self.r.active_stroke().cloned();
         if let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) {
             unsafe {
                 self.rt.DrawLine(
@@ -887,7 +1085,7 @@ impl Painter<'_> {
                     pt(x2 as f32, y2 as f32),
                     &brush,
                     self.s(width),
-                    self.r.stroke_round.as_ref(),
+                    stroke.as_ref(),
                 );
             }
         }
@@ -940,7 +1138,13 @@ impl Painter<'_> {
                 return;
             };
             match radius {
-                Some(radius) => {
+                Some(radius)
+                    if radius > 0.5
+                        && !matches!(
+                            self.r.active_shape,
+                            ThemeShape::PixelArt | ThemeShape::RetroTerminal
+                        ) =>
+                {
                     let rf = rect_f(rect);
                     let r = self.clamp_radius(&rf, radius);
                     let rr = D2D1_ROUNDED_RECT {
@@ -950,7 +1154,7 @@ impl Painter<'_> {
                     };
                     self.rt.FillRoundedRectangle(&rr, &brush);
                 }
-                None => {
+                _ => {
                     self.rt.FillRectangle(&rect_f(rect), &brush);
                 }
             }
@@ -960,11 +1164,30 @@ impl Painter<'_> {
     /// Teks satu baris, vertikal di tengah rect, ellipsis bila
     /// kepanjangan. Ukuran dalam piksel logis.
     pub fn text(&mut self, s: &str, rect: &RECT, c: u32, size: f32, weight: Weight, align: Align) {
-        let alpha = 1.0;
+        self.text_alpha(s, rect, c, size, weight, align, 1.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_alpha(
+        &mut self,
+        s: &str,
+        rect: &RECT,
+        c: u32,
+        size: f32,
+        weight: Weight,
+        align: Align,
+        alpha: f32,
+    ) {
         if s.is_empty() || rect.right <= rect.left {
             return;
         }
-        let Some(format) = self.r.format(size, weight, align, self.scale) else {
+        let aliased = self.r.active_shape == ThemeShape::PixelArt;
+        let draw_size = if aliased {
+            size.round().clamp(10.0, 24.0)
+        } else {
+            size
+        };
+        let Some(format) = self.r.format(draw_size, weight, align, self.scale) else {
             return;
         };
         let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) else {
@@ -972,6 +1195,13 @@ impl Painter<'_> {
         };
         let wide: Vec<u16> = s.encode_utf16().collect();
         unsafe {
+            if aliased {
+                self.rt
+                    .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_ALIASED);
+                if let Some(rp) = self.r.dwrite_aliased.as_ref() {
+                    self.rt.SetTextRenderingParams(rp);
+                }
+            }
             // DrawText dengan format yang sudah dipasang trimming
             // ellipsis + perataan; opsi CLIP menjaga teks di rect.
             self.rt.DrawText(
@@ -982,56 +1212,157 @@ impl Painter<'_> {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 Default::default(), // DWRITE_MEASURING_MODE_NATURAL
             );
+            if aliased {
+                self.rt
+                    .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                if let Some(rp) = self.r.dwrite_default.as_ref() {
+                    self.rt.SetTextRenderingParams(rp);
+                }
+            }
         }
     }
 
     /// Ikon garis 16px di tengah (cx, cy) piksel fisik. `size`
-    /// logis (16 bawaan prototipe), stroke 1.8 logis.
+    /// logis (16 bawaan prototipe), stroke berjenjang per ukuran.
     pub fn icon(&mut self, icon: Icon, cx: i32, cy: i32, size: f32, c: u32) {
         self.icon_alpha(icon, cx, cy, size, c, 1.0);
     }
 
+    fn draw_pixel_icon(&mut self, icon: Icon, cx: i32, cy: i32, size: f32, c: u32, alpha: f32) {
+        let rows = pixel_icon_rows_16(icon);
+        let cell = (self.s(size) / 16.0).round().max(1.0);
+        let total = cell * 16.0;
+        let ox = (cx as f32 - total * 0.5).round();
+        let oy = (cy as f32 - total * 0.5).round();
+        let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) else {
+            return;
+        };
+        unsafe {
+            self.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            for (ry, &mask) in rows.iter().enumerate() {
+                for rx in 0..16 {
+                    if (mask & (0x8000u16 >> rx)) != 0 {
+                        let x0 = ox + rx as f32 * cell;
+                        let y0 = oy + ry as f32 * cell;
+                        let r = D2D_RECT_F {
+                            left: x0,
+                            top: y0,
+                            right: x0 + cell,
+                            bottom: y0 + cell,
+                        };
+                        self.rt.FillRectangle(&r, &brush);
+                    }
+                }
+            }
+            self.rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+    }
+
+    fn draw_terminal_glyph(&mut self, icon: Icon, cx: i32, cy: i32, size: f32, c: u32, alpha: f32) {
+        let g = terminal_icon_glyph(icon);
+        let hw = (self.s(size) * 0.85).ceil().max(10.0) as i32;
+        let hh = (self.s(size) * 0.70).ceil().max(10.0) as i32;
+        let r = RECT {
+            left: cx - hw,
+            top: cy - hh,
+            right: cx + hw,
+            bottom: cy + hh,
+        };
+        self.text_alpha(
+            g,
+            &r,
+            c,
+            (size * 0.88).clamp(10.0, 18.0),
+            Weight::SemiBold,
+            Align::Center,
+            alpha,
+        );
+    }
+
     pub fn icon_alpha(&mut self, icon: Icon, cx: i32, cy: i32, size: f32, c: u32, alpha: f32) {
+        let shape = self.r.active_shape;
+        if shape == ThemeShape::PixelArt {
+            self.draw_pixel_icon(icon, cx, cy, size, c, alpha);
+            return;
+        }
+        if shape == ThemeShape::RetroTerminal {
+            self.draw_terminal_glyph(icon, cx, cy, size, c, alpha);
+            return;
+        }
         let size_px = self.s(size).round().max(1.0) as i32;
         let Some(geometry) = self.r.icon_geometry(icon, size_px) else {
             return;
+        };
+        let stroke = self.r.active_stroke().cloned();
+        let stroke_w = tiered_stroke(shape, size);
+        let opt_x = optical_offset_x(icon, size_px as f32);
+        let duotone = shape == ThemeShape::AnimeTactical && icon_has_duotone_fill(icon);
+        let fill_brush = if duotone {
+            self.r.brush(&self.rt, self.popup, c, alpha * 0.22)
+        } else {
+            None
         };
         let Some(brush) = self.r.brush(&self.rt, self.popup, c, alpha) else {
             return;
         };
         unsafe {
             // Geometri dibangun di kotak (0,0)-(size,size); geser
-            // ke posisi tengah yang diminta.
+            // ke posisi tengah + kompensasi pusat massa optik.
             let half = size_px as f32 / 2.0;
-            let transform: [f32; 6] = [1.0, 0.0, 0.0, 1.0, cx as f32 - half, cy as f32 - half];
+            let transform: [f32; 6] = [
+                1.0,
+                0.0,
+                0.0,
+                1.0,
+                cx as f32 - half + opt_x,
+                cy as f32 - half,
+            ];
             self.rt
                 .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&transform));
-            // Bintang terisi digambar terpisah lewat icon_filled;
-            // di sini semua ikon adalah garis.
-            self.rt.DrawGeometry(
-                &geometry,
-                &brush,
-                self.s(1.45),
-                self.r.stroke_round.as_ref(),
-            );
+            if let Some(fb) = fill_brush.as_ref() {
+                self.rt.FillGeometry(
+                    &geometry,
+                    fb,
+                    None::<&windows::Win32::Graphics::Direct2D::ID2D1Brush>,
+                );
+            }
+            self.rt
+                .DrawGeometry(&geometry, &brush, self.s(stroke_w), stroke.as_ref());
             let identity: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
             self.rt
                 .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&identity));
         }
     }
 
-    /// Ikon terisi (bintang bookmark aktif, bulan tab tidur).
+    /// Ikon terisi (bintang bookmark aktif, bulan tab tidur, Fluent Filled aktif).
     pub fn icon_filled(&mut self, icon: Icon, cx: i32, cy: i32, size: f32, c: u32) {
+        let shape = self.r.active_shape;
+        if shape == ThemeShape::PixelArt {
+            self.draw_pixel_icon(icon, cx, cy, size, c, 1.0);
+            return;
+        }
+        if shape == ThemeShape::RetroTerminal {
+            self.draw_terminal_glyph(icon, cx, cy, size, c, 1.0);
+            return;
+        }
         let size_px = self.s(size).round().max(1.0) as i32;
         let Some(geometry) = self.r.icon_geometry(icon, size_px) else {
             return;
         };
+        let opt_x = optical_offset_x(icon, size_px as f32);
         let Some(brush) = self.r.brush(&self.rt, self.popup, c, 1.0) else {
             return;
         };
         unsafe {
             let half = size_px as f32 / 2.0;
-            let transform: [f32; 6] = [1.0, 0.0, 0.0, 1.0, cx as f32 - half, cy as f32 - half];
+            let transform: [f32; 6] = [
+                1.0,
+                0.0,
+                0.0,
+                1.0,
+                cx as f32 - half + opt_x,
+                cy as f32 - half,
+            ];
             self.rt
                 .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&transform));
             self.rt.FillGeometry(
@@ -1245,6 +1576,7 @@ impl Painter<'_> {
 struct Path {
     sink: ID2D1GeometrySink,
     k: f32,
+    angular: bool,
 }
 
 impl Path {
@@ -1271,6 +1603,10 @@ impl Path {
         }
     }
     fn arc(&self, x: f32, y: f32, rx: f32, ry: f32, large: bool, clockwise: bool) {
+        if self.angular {
+            self.line(x, y);
+            return;
+        }
         let (x, y) = self.p(x, y);
         unsafe {
             self.sink.AddArc(&D2D1_ARC_SEGMENT {
@@ -1294,6 +1630,10 @@ impl Path {
         }
     }
     fn bezier(&self, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32) {
+        if self.angular {
+            self.line(x3, y3);
+            return;
+        }
         let (x1, y1) = self.p(x1, y1);
         let (x2, y2) = self.p(x2, y2);
         let (x3, y3) = self.p(x3, y3);
@@ -1306,12 +1646,28 @@ impl Path {
         }
     }
     fn circle(&self, cx: f32, cy: f32, r: f32, filled: bool) {
+        if self.angular {
+            self.begin(cx - r, cy - r, filled);
+            self.line(cx + r, cy - r);
+            self.line(cx + r, cy + r);
+            self.line(cx - r, cy + r);
+            self.end(true);
+            return;
+        }
         self.begin(cx - r, cy, filled);
         self.arc(cx + r, cy, r, r, false, true);
         self.arc(cx - r, cy, r, r, false, true);
         self.end(true);
     }
     fn round_rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, filled: bool) {
+        if self.angular {
+            self.begin(x, y, filled);
+            self.line(x + w, y);
+            self.line(x + w, y + h);
+            self.line(x, y + h);
+            self.end(true);
+            return;
+        }
         let r = r.min(w * 0.5).min(h * 0.5);
         self.begin(x + r, y, filled);
         self.line(x + w - r, y);
@@ -1335,15 +1691,49 @@ impl Path {
     }
 }
 
+/// Buat geometri persegi panjang dengan potongan sudut chamfer 45°
+/// pada sudut kiri atas dan kanan bawah.
+fn build_chamfer_rect(
+    factory: &ID2D1Factory,
+    rf: D2D_RECT_F,
+    cut: f32,
+) -> Option<ID2D1PathGeometry> {
+    let w = (rf.right - rf.left).max(0.0);
+    let h = (rf.bottom - rf.top).max(0.0);
+    let c = cut.min(w * 0.35).min(h * 0.35).max(0.0);
+    if c < 0.5 {
+        return None;
+    }
+    unsafe {
+        let geometry = factory.CreatePathGeometry().ok()?;
+        let sink = geometry.Open().ok()?;
+        sink.BeginFigure(pt(rf.left + c, rf.top), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLine(pt(rf.right, rf.top));
+        sink.AddLine(pt(rf.right, rf.bottom - c));
+        sink.AddLine(pt(rf.right - c, rf.bottom));
+        sink.AddLine(pt(rf.left, rf.bottom));
+        sink.AddLine(pt(rf.left, rf.top + c));
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close().ok()?;
+        Some(geometry)
+    }
+}
+
 /// Definisikan geometri satu ikon. Semua koordinat grid 16x16,
 /// garis tengah stroke 1.8, margin aman sekitar 1.5.
-fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1PathGeometry> {
+fn build_icon(
+    factory: &ID2D1Factory,
+    icon: Icon,
+    size: f32,
+    angular: bool,
+) -> Option<ID2D1PathGeometry> {
     unsafe {
         let geometry = factory.CreatePathGeometry().ok()?;
         let sink = geometry.Open().ok()?;
         let p = Path {
             sink,
             k: size / 16.0,
+            angular,
         };
         match icon {
             Icon::Back => {
@@ -1654,5 +2044,304 @@ fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1Path
         }
         p.sink.Close().ok()?;
         Some(geometry)
+    }
+}
+
+/// Ketebalan stroke berjenjang per ukuran ikon (mengikuti panduan riset Fluent/Material).
+fn tiered_stroke(shape: ThemeShape, size: f32) -> f32 {
+    if size <= 13.5 {
+        if shape == ThemeShape::AnimeTactical {
+            1.15
+        } else {
+            1.05
+        }
+    } else if size <= 20.5 {
+        if shape == ThemeShape::AnimeTactical {
+            1.55
+        } else {
+            1.45
+        }
+    } else {
+        1.95
+    }
+}
+
+/// Pergeseran pusat massa optik horizontal untuk ikon asimetris.
+fn optical_offset_x(icon: Icon, size_px: f32) -> f32 {
+    match icon {
+        Icon::Play => size_px * 0.06,
+        Icon::Back => -size_px * 0.03,
+        Icon::Forward => size_px * 0.03,
+        _ => 0.0,
+    }
+}
+
+/// Ikon siluet tertutup yang mendapat bidang isi Duotone 22% di tema Anime Tactical.
+fn icon_has_duotone_fill(icon: Icon) -> bool {
+    matches!(
+        icon,
+        Icon::Home
+            | Icon::Lock
+            | Icon::Kapsul
+            | Icon::Eye
+            | Icon::Shield
+            | Icon::Moon
+            | Icon::Leaf
+            | Icon::Panel
+            | Icon::Star
+            | Icon::Gear
+            | Icon::Pin
+            | Icon::Extensions
+            | Icon::Music
+            | Icon::Play
+            | Icon::Clock
+            | Icon::Sparkle
+    )
+}
+
+/// Glyph Monospace / ASCII TUI untuk tema `Retro Terminal`.
+fn terminal_icon_glyph(icon: Icon) -> &'static str {
+    match icon {
+        Icon::Back => "<",
+        Icon::Forward => ">",
+        Icon::Home => "~",
+        Icon::Reload => "@",
+        Icon::Search => "/",
+        Icon::Lock => "#",
+        Icon::Kapsul => "¶",
+        Icon::Eye => "o",
+        Icon::Shield => "S",
+        Icon::Moon => "z",
+        Icon::Leaf => "%",
+        Icon::Panel => "[|",
+        Icon::Star => "★",
+        Icon::Gear => "≡",
+        Icon::Minimize => "_",
+        Icon::Maximize => "[]",
+        Icon::Restore => "=",
+        Icon::Close => "x",
+        Icon::Plus => "+",
+        Icon::ChevronDown => "v",
+        Icon::Check => "✓",
+        Icon::Volume => "♪",
+        Icon::VolumeMuted => "×",
+        Icon::Pin => "!",
+        Icon::Download => "↓",
+        Icon::Extensions => "{}",
+        Icon::Music => "♪",
+        Icon::Play => ">",
+        Icon::Pause => "||",
+        Icon::Sparkle => "*",
+        Icon::Clock => "t",
+        Icon::Focus => "<>",
+    }
+}
+
+/// Bitmap piksel 16×16 asli (margin 1–2 px, outline 1 art-pixel seragam)
+/// untuk tema `Pixel Art` (bit `0x8000` = kolom paling kiri).
+fn pixel_icon_rows_16(icon: Icon) -> [u16; 16] {
+    match icon {
+        Icon::Back => [
+            0x0000, 0x0000, 0x00C0, 0x0180, 0x0300, 0x0600, 0x0C00, 0x1800, 0x1800, 0x0C00, 0x0600,
+            0x0300, 0x0180, 0x00C0, 0x0000, 0x0000,
+        ],
+        Icon::Forward => [
+            0x0000, 0x0000, 0x0300, 0x0180, 0x00C0, 0x0060, 0x0030, 0x0018, 0x0018, 0x0030, 0x0060,
+            0x00C0, 0x0180, 0x0300, 0x0000, 0x0000,
+        ],
+        Icon::ChevronDown => [
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x300C, 0x1818, 0x0C30, 0x0660, 0x03C0, 0x0180,
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+        ],
+        Icon::Home => [
+            0x0000, 0x0180, 0x03C0, 0x0660, 0x0C30, 0x1818, 0x300C, 0x7FFE, 0x1008, 0x1008, 0x13C8,
+            0x1248, 0x1248, 0x1FF8, 0x0000, 0x0000,
+        ],
+        Icon::Reload => [
+            0x0000, 0x03C0, 0x0C30, 0x1008, 0x200E, 0x2006, 0x400E, 0x4000, 0x4002, 0x4002, 0x2004,
+            0x2004, 0x1008, 0x0C30, 0x03C0, 0x0000,
+        ],
+        Icon::Search => [
+            0x0000, 0x0780, 0x1860, 0x2010, 0x2010, 0x4008, 0x4008, 0x4008, 0x2010, 0x2010, 0x1878,
+            0x079C, 0x000E, 0x0007, 0x0002, 0x0000,
+        ],
+        Icon::Lock => [
+            0x0000, 0x03C0, 0x0420, 0x0810, 0x0810, 0x0810, 0x3FFC, 0x2004, 0x2004, 0x2184, 0x2184,
+            0x2004, 0x2004, 0x3FFC, 0x0000, 0x0000,
+        ],
+        Icon::Kapsul => [
+            0x0000, 0x0038, 0x0044, 0x0082, 0x0102, 0x0204, 0x04F8, 0x0910, 0x1220, 0x2440, 0x4880,
+            0x4100, 0x4200, 0x3C00, 0x0000, 0x0000,
+        ],
+        Icon::Eye => [
+            0x0000, 0x0000, 0x0000, 0x07E0, 0x1818, 0x2004, 0x43C2, 0x8241, 0x8241, 0x43C2, 0x2004,
+            0x1818, 0x07E0, 0x0000, 0x0000, 0x0000,
+        ],
+        Icon::Shield => [
+            0x0000, 0x0180, 0x0E70, 0x300C, 0x2004, 0x2004, 0x2004, 0x2004, 0x1008, 0x1008, 0x0810,
+            0x0420, 0x0240, 0x0180, 0x0000, 0x0000,
+        ],
+        Icon::Moon => [
+            0x0000, 0x01C0, 0x0600, 0x0C00, 0x1800, 0x1800, 0x3000, 0x3000, 0x3000, 0x3008, 0x1818,
+            0x1830, 0x0CE0, 0x07C0, 0x0000, 0x0000,
+        ],
+        Icon::Leaf => [
+            0x0000, 0x003C, 0x00C4, 0x0304, 0x0408, 0x0808, 0x1010, 0x1020, 0x2040, 0x2180, 0x2600,
+            0x3800, 0x4000, 0x8000, 0x0000, 0x0000,
+        ],
+        Icon::Panel => [
+            0x0000, 0x7FFE, 0x4202, 0x4202, 0x4202, 0x4202, 0x4202, 0x4202, 0x4202, 0x4202, 0x4202,
+            0x4202, 0x4202, 0x7FFE, 0x0000, 0x0000,
+        ],
+        Icon::Star => [
+            0x0000, 0x0180, 0x0180, 0x0240, 0x0240, 0x7FFE, 0x2004, 0x1008, 0x0810, 0x0810, 0x1428,
+            0x1248, 0x2184, 0x4002, 0x0000, 0x0000,
+        ],
+        Icon::Gear => [
+            0x0000, 0x03C0, 0x0240, 0x1C38, 0x1008, 0x23C4, 0x6426, 0x4422, 0x4422, 0x6426, 0x23C4,
+            0x1008, 0x1C38, 0x0240, 0x03C0, 0x0000,
+        ],
+        Icon::Minimize => [
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x3FFC, 0x3FFC, 0x0000, 0x0000,
+            0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+        ],
+        Icon::Maximize => [
+            0x0000, 0x0000, 0x3FFC, 0x2004, 0x2004, 0x2004, 0x2004, 0x2004, 0x2004, 0x2004, 0x2004,
+            0x2004, 0x2004, 0x3FFC, 0x0000, 0x0000,
+        ],
+        Icon::Restore => [
+            0x0000, 0x0FFC, 0x0804, 0x0804, 0x3FF4, 0x2014, 0x2014, 0x2014, 0x201C, 0x2010, 0x2010,
+            0x2010, 0x3FF0, 0x0000, 0x0000, 0x0000,
+        ],
+        Icon::Close => [
+            0x0000, 0x0000, 0x4002, 0x2004, 0x1008, 0x0810, 0x0420, 0x03C0, 0x03C0, 0x0420, 0x0810,
+            0x1008, 0x2004, 0x4002, 0x0000, 0x0000,
+        ],
+        Icon::Plus => [
+            0x0000, 0x0000, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x3FFC, 0x3FFC, 0x0180, 0x0180,
+            0x0180, 0x0180, 0x0180, 0x0000, 0x0000,
+        ],
+        Icon::Check => [
+            0x0000, 0x0000, 0x0000, 0x0002, 0x0006, 0x000C, 0x0018, 0x0030, 0x4060, 0x60C0, 0x3180,
+            0x1B00, 0x0E00, 0x0400, 0x0000, 0x0000,
+        ],
+        Icon::Volume => [
+            0x0000, 0x0080, 0x0180, 0x0280, 0x04A0, 0x3890, 0x2090, 0x2090, 0x2090, 0x2090, 0x3890,
+            0x04A0, 0x0280, 0x0180, 0x0080, 0x0000,
+        ],
+        Icon::VolumeMuted => [
+            0x0000, 0x0080, 0x0180, 0x0280, 0x0480, 0x3882, 0x2084, 0x2088, 0x2090, 0x2088, 0x3884,
+            0x0482, 0x0280, 0x0180, 0x0080, 0x0000,
+        ],
+        Icon::Pin => [
+            0x0000, 0x0030, 0x0048, 0x0084, 0x0102, 0x0204, 0x0408, 0x0BF0, 0x0C40, 0x0880, 0x1100,
+            0x2200, 0x4400, 0x8000, 0x0000, 0x0000,
+        ],
+        Icon::Download => [
+            0x0000, 0x0180, 0x0180, 0x0180, 0x0180, 0x0180, 0x0990, 0x0DB0, 0x07E0, 0x03C0, 0x2184,
+            0x2004, 0x3FFC, 0x0000, 0x0000, 0x0000,
+        ],
+        Icon::Extensions => [
+            0x0000, 0x03C0, 0x0240, 0x3FFC, 0x2004, 0x2004, 0x2006, 0x2002, 0x2006, 0x2004, 0x2004,
+            0x3FFC, 0x0000, 0x0000, 0x0000, 0x0000,
+        ],
+        Icon::Music => [
+            0x0000, 0x003C, 0x01FC, 0x0604, 0x0404, 0x0404, 0x0404, 0x0404, 0x0404, 0x041C, 0x1C24,
+            0x2424, 0x2418, 0x1800, 0x0000, 0x0000,
+        ],
+        Icon::Play => [
+            0x0000, 0x0000, 0x1800, 0x1C00, 0x1600, 0x1300, 0x1180, 0x10C0, 0x10C0, 0x1180, 0x1300,
+            0x1600, 0x1C00, 0x1800, 0x0000, 0x0000,
+        ],
+        Icon::Pause => [
+            0x0000, 0x0000, 0x1C38, 0x1428, 0x1428, 0x1428, 0x1428, 0x1428, 0x1428, 0x1428, 0x1428,
+            0x1428, 0x1428, 0x1C38, 0x0000, 0x0000,
+        ],
+        Icon::Sparkle => [
+            0x0000, 0x0180, 0x0180, 0x0240, 0x0240, 0x0420, 0x0810, 0x3FFC, 0x3FFC, 0x0810, 0x0420,
+            0x0240, 0x0240, 0x0180, 0x0180, 0x0000,
+        ],
+        Icon::Clock => [
+            0x0000, 0x07E0, 0x1818, 0x2004, 0x2104, 0x4102, 0x4102, 0x4182, 0x40C2, 0x4042, 0x2004,
+            0x2004, 0x1818, 0x07E0, 0x0000, 0x0000,
+        ],
+        Icon::Focus => [
+            0x0000, 0x3C3C, 0x2004, 0x2004, 0x2004, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+            0x2004, 0x2004, 0x2004, 0x3C3C, 0x0000,
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixel_icons_not_empty() {
+        let all = [
+            Icon::Back,
+            Icon::Forward,
+            Icon::Home,
+            Icon::Reload,
+            Icon::Search,
+            Icon::Lock,
+            Icon::Kapsul,
+            Icon::Eye,
+            Icon::Shield,
+            Icon::Moon,
+            Icon::Leaf,
+            Icon::Panel,
+            Icon::Star,
+            Icon::Gear,
+            Icon::Minimize,
+            Icon::Maximize,
+            Icon::Restore,
+            Icon::Close,
+            Icon::Plus,
+            Icon::ChevronDown,
+            Icon::Check,
+            Icon::Volume,
+            Icon::VolumeMuted,
+            Icon::Pin,
+            Icon::Download,
+            Icon::Extensions,
+            Icon::Music,
+            Icon::Play,
+            Icon::Pause,
+            Icon::Sparkle,
+            Icon::Clock,
+            Icon::Focus,
+        ];
+        for ic in all {
+            let rows = pixel_icon_rows_16(ic);
+            assert!(rows.iter().any(|&r| r != 0), "empty pixel icon: {ic:?}");
+            assert!(
+                !terminal_icon_glyph(ic).is_empty(),
+                "empty terminal glyph: {ic:?}"
+            );
+        }
+        let rail = [
+            Icon::Panel,
+            Icon::Focus,
+            Icon::Sparkle,
+            Icon::Kapsul,
+            Icon::Clock,
+            Icon::Eye,
+            Icon::Shield,
+            Icon::Download,
+            Icon::Music,
+            Icon::Extensions,
+            Icon::Moon,
+            Icon::Gear,
+        ];
+        for (i, a) in rail.iter().enumerate() {
+            for b in rail.iter().skip(i + 1) {
+                assert_ne!(
+                    terminal_icon_glyph(*a),
+                    terminal_icon_glyph(*b),
+                    "duplicate terminal rail glyph between {a:?} and {b:?}"
+                );
+            }
+        }
     }
 }
