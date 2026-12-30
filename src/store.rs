@@ -180,7 +180,7 @@ pub struct Data {
 
 pub const ARSIP_MAKS: usize = 200;
 pub const RIWAYAT_MAKS: usize = 50;
-pub const GLOBAL_HISTORY_MAKS: usize = 500;
+pub const GLOBAL_HISTORY_MAKS: usize = 2000;
 
 impl Default for Data {
     fn default() -> Self {
@@ -1411,6 +1411,7 @@ mod tests {
 
         let parsed = parse(&render(&data));
         assert_eq!(parsed.global_history, data.global_history);
+        assert_eq!(GLOBAL_HISTORY_MAKS, 2000);
     }
 
     #[test]

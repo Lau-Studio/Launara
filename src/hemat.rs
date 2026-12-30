@@ -61,6 +61,18 @@ pub fn render_config(cfg: &Config) -> String {
     crate::settings::render_config(cfg)
 }
 
+/// True bila tab dilindungi dari tidur/discard otomatis (aktif/split,
+/// memutar audio, disematkan/pinned, masuk whitelist, atau sedang unduh).
+pub fn is_sleep_protected(
+    is_visible_pane: bool,
+    playing_audio: bool,
+    pinned: bool,
+    whitelisted: bool,
+    downloading: bool,
+) -> bool {
+    is_visible_pane || playing_audio || pinned || whitelisted || downloading
+}
+
 /// Apakah tab ini layak ditidurkan otomatis sekarang?
 /// Tab aktif tidak pernah ditidurkan; tab yang sudah tidur/hemat
 /// tidak ditidurkan ulang; ambang 0 berarti tidur otomatis mati.
@@ -401,5 +413,15 @@ mod tests {
         assert!(!exceeds_mem_limit(false, 512, 2048 * mb));
         assert!(!exceeds_mem_limit(true, 1024, 1024 * mb));
         assert!(exceeds_mem_limit(true, 1024, 1025 * mb));
+    }
+
+    #[test]
+    fn proteksi_anti_tidur_audio_dan_pinned() {
+        assert!(!is_sleep_protected(false, false, false, false, false));
+        assert!(is_sleep_protected(true, false, false, false, false));
+        assert!(is_sleep_protected(false, true, false, false, false));
+        assert!(is_sleep_protected(false, false, true, false, false));
+        assert!(is_sleep_protected(false, false, false, true, false));
+        assert!(is_sleep_protected(false, false, false, false, true));
     }
 }

@@ -5,6 +5,10 @@ use super::*;
 impl App {
     /// Tangani pesan aksi dari panel samping HTML/CSS modern.
     pub(super) fn on_panel_msg(&mut self, msg: &str) {
+        if msg.starts_with("music:") {
+            self.on_music_msg(msg);
+            return;
+        }
         if let Some(rest) = msg.strip_prefix("tab:") {
             match rest {
                 "kapsul" => self.show_panel(PanelTab::Kapsul),
@@ -260,9 +264,67 @@ impl App {
             self.refresh_panel_ui();
             return;
         }
+        if msg == "hemat:zap_start" {
+            self.hide_panel();
+            self.start_element_picker();
+            return;
+        }
+        if let Some(payload) = msg.strip_prefix("adblock:zap:") {
+            if let Some((dom_raw, sel_raw)) = payload.split_once('\t') {
+                let dom = dom_raw.trim().to_ascii_lowercase();
+                if !dom.is_empty() {
+                    if let Some(sel) = settings::sanitize_css_selector(sel_raw) {
+                        if !self
+                            .adblock_rules
+                            .iter()
+                            .any(|(d, s)| d == &dom && s == &sel)
+                        {
+                            self.adblock_rules.push((dom, sel.clone()));
+                            let active_is_burn =
+                                self.tabs.get(self.active).map(|t| t.burn).unwrap_or(false);
+                            if !self.is_private && !active_is_burn {
+                                self.save_adblock_rules();
+                            }
+                        }
+                        self.toast(format!(
+                            "{} {sel}",
+                            self.tr("Disembunyikan di situs ini:", "Hidden on this site:")
+                        ));
+                        if self.panel_open && self.panel_tab == PanelTab::Hemat {
+                            self.refresh_panel_ui();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(dom) = msg.strip_prefix("hemat:zap_clear:") {
+            let before = self.adblock_rules.len();
+            self.adblock_rules
+                .retain(|(d, _)| !d.eq_ignore_ascii_case(dom));
+            if self.adblock_rules.len() != before {
+                self.save_adblock_rules();
+                self.toast(
+                    self.tr("Aturan Zap direset", "Zap rules cleared")
+                        .to_string(),
+                );
+                self.reload_active();
+            }
+            self.refresh_panel_ui();
+            return;
+        }
         if msg == "jejak:clear_history" {
             self.global_history.clear();
             self.dirty = true;
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(url) = msg.strip_prefix("jejak:del_history:") {
+            let before = self.global_history.len();
+            self.global_history.retain(|h| h.url != url);
+            if self.global_history.len() != before {
+                self.dirty = true;
+            }
             self.refresh_panel_ui();
             return;
         }
@@ -436,6 +498,7 @@ impl App {
                 "burn" => self.new_burn_tab(),
                 "private" => self.launch_private_window(),
                 "reopen" => self.reopen_closed_tab(),
+                "history" => self.show_panel(PanelTab::Jejak),
                 "kapsul" => self.buat_kapsul(),
                 "ai" => {
                     if self.panel_open && self.panel_tab == PanelTab::Ai {
@@ -555,18 +618,12 @@ impl App {
         }
         if msg == "hemat:discard_sleeping" {
             let mut count = 0usize;
-            let split_idx = self.split_index();
             for i in 0..self.tabs.len() {
-                if i == self.active || split_idx == Some(i) {
+                if self.is_tab_sleep_protected(i) {
                     continue;
                 }
-                if self.tabs[i].state == TabState::Sleeping
-                    && !settings::is_whitelisted(&self.awake, &self.tabs[i].url)
-                {
-                    if let Some(view) = self.tabs[i].view.take() {
-                        view.close();
-                    }
-                    self.tabs[i].state = TabState::Discarded;
+                if self.tabs[i].state == TabState::Sleeping {
+                    self.discard_tab(i);
                     count += 1;
                 }
             }
@@ -589,21 +646,60 @@ impl App {
             return;
         }
         if let Some(idx) = msg
-            .strip_prefix("hemat:discard_tab:")
+            .strip_prefix("hemat:sleep_tab:")
             .and_then(|s| s.parse::<usize>().ok())
         {
-            if idx < self.tabs.len()
-                && idx != self.active
-                && self.split_index() != Some(idx)
-                && !settings::is_whitelisted(&self.awake, &self.tabs[idx].url)
-            {
-                if let Some(view) = self.tabs[idx].view.take() {
-                    view.close();
-                }
-                self.tabs[idx].state = TabState::Discarded;
+            if idx < self.tabs.len() && !self.is_tab_sleep_protected(idx) {
+                self.sleep_tab(idx);
                 self.invalidate_chrome();
                 self.refresh_panel_ui();
             }
+            return;
+        }
+        if let Some(idx) = msg
+            .strip_prefix("hemat:discard_tab:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if idx < self.tabs.len() && !self.is_tab_sleep_protected(idx) {
+                self.discard_tab(idx);
+                self.invalidate_chrome();
+                self.refresh_panel_ui();
+            }
+            return;
+        }
+        if let Some(idx) = msg
+            .strip_prefix("hemat:close_tab:")
+            .and_then(|s| s.parse::<usize>().ok())
+        {
+            if self.tabs.len() > 1 && idx < self.tabs.len() {
+                self.close_tab(idx);
+                self.refresh_panel_ui();
+            }
+            return;
+        }
+        if let Some(raw) = msg.strip_prefix("hemat:awake_add:") {
+            if let Some(domain) = settings::normalize_domain(raw) {
+                if !self.awake.iter().any(|d| d.eq_ignore_ascii_case(&domain)) {
+                    self.awake.push(domain.clone());
+                    self.dirty = true;
+                    self.toast(format!(
+                        "{} {domain}",
+                        self.tr("Anti-tidur:", "Never sleep:")
+                    ));
+                }
+            }
+            self.invalidate_chrome();
+            self.refresh_panel_ui();
+            return;
+        }
+        if let Some(dom) = msg.strip_prefix("hemat:awake_del:") {
+            let before = self.awake.len();
+            self.awake.retain(|d| !d.eq_ignore_ascii_case(dom));
+            if self.awake.len() != before {
+                self.dirty = true;
+            }
+            self.invalidate_chrome();
+            self.refresh_panel_ui();
             return;
         }
         if let Some(idx) = msg

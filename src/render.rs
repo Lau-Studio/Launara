@@ -46,7 +46,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -150,6 +150,12 @@ pub enum Icon {
     Pin,
     Download,
     Extensions,
+    Music,
+    Play,
+    Pause,
+    Sparkle,
+    Clock,
+    Focus,
 }
 
 /// Warna tema `0xRRGGBB` + alpha 0..1 menjadi D2D1_COLOR_F.
@@ -502,7 +508,8 @@ impl Renderer {
         let rt: ID2D1RenderTarget = target.rt.clone().into();
         unsafe {
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+            // Grayscale AA menghindari fringing warna ClearType di latar gelap.
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             rt.BeginDraw();
         }
         Some(Painter {
@@ -1001,8 +1008,12 @@ impl Painter<'_> {
                 .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&transform));
             // Bintang terisi digambar terpisah lewat icon_filled;
             // di sini semua ikon adalah garis.
-            self.rt
-                .DrawGeometry(&geometry, &brush, self.s(1.8), self.r.stroke_round.as_ref());
+            self.rt.DrawGeometry(
+                &geometry,
+                &brush,
+                self.s(1.45),
+                self.r.stroke_round.as_ref(),
+            );
             let identity: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
             self.rt
                 .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&identity));
@@ -1300,11 +1311,17 @@ impl Path {
         self.arc(cx - r, cy, r, r, false, true);
         self.end(true);
     }
-    fn rect(&self, x: f32, y: f32, w: f32, h: f32, filled: bool) {
-        self.begin(x, y, filled);
-        self.line(x + w, y);
-        self.line(x + w, y + h);
-        self.line(x, y + h);
+    fn round_rect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, filled: bool) {
+        let r = r.min(w * 0.5).min(h * 0.5);
+        self.begin(x + r, y, filled);
+        self.line(x + w - r, y);
+        self.arc(x + w, y + r, r, r, false, true);
+        self.line(x + w, y + h - r);
+        self.arc(x + w - r, y + h, r, r, false, true);
+        self.line(x + r, y + h);
+        self.arc(x, y + h - r, r, r, false, true);
+        self.line(x, y + r);
+        self.arc(x + r, y, r, r, false, true);
         self.end(true);
     }
     fn end(&self, closed: bool) {
@@ -1330,15 +1347,15 @@ fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1Path
         };
         match icon {
             Icon::Back => {
-                p.begin(10.5, 2.5, false);
-                p.line(5.0, 8.0);
-                p.line(10.5, 13.5);
+                p.begin(10.0, 3.2, false);
+                p.line(5.4, 8.0);
+                p.line(10.0, 12.8);
                 p.end(false);
             }
             Icon::Forward => {
-                p.begin(5.5, 2.5, false);
-                p.line(11.0, 8.0);
-                p.line(5.5, 13.5);
+                p.begin(6.0, 3.2, false);
+                p.line(10.6, 8.0);
+                p.line(6.0, 12.8);
                 p.end(false);
             }
             Icon::ChevronDown => {
@@ -1348,41 +1365,44 @@ fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1Path
                 p.end(false);
             }
             Icon::Home => {
-                p.begin(2.5, 7.5, false);
-                p.line(8.0, 2.8);
-                p.line(13.5, 7.5);
+                p.begin(2.4, 7.6, false);
+                p.line(8.0, 2.6);
+                p.line(13.6, 7.6);
                 p.end(false);
-                p.begin(4.2, 6.2, false);
-                p.line(4.2, 13.2);
-                p.line(11.8, 13.2);
-                p.line(11.8, 6.2);
+                p.begin(4.0, 6.4, false);
+                p.line(4.0, 13.2);
+                p.line(12.0, 13.2);
+                p.line(12.0, 6.4);
+                p.end(false);
+                p.begin(6.5, 13.2, false);
+                p.line(6.5, 9.6);
+                p.line(9.5, 9.6);
+                p.line(9.5, 13.2);
                 p.end(false);
             }
             Icon::Reload => {
-                // Busur 300 derajat + kepala panah di ujung atas.
-                p.begin(13.2, 5.2, false);
-                p.arc(8.0, 13.4, 5.4, 5.4, false, true);
-                p.arc(3.4, 4.6, 5.4, 5.4, true, true);
+                // Busur 290 derajat tepat di pusat (8,8) r=5.0 (+30° ke -40° CW).
+                p.begin(12.33, 10.50, false);
+                p.arc(11.83, 4.79, 5.0, 5.0, true, true);
                 p.end(false);
-                p.begin(13.6, 1.8, false);
-                p.line(13.4, 5.6);
-                p.line(9.8, 5.2);
+                p.begin(11.83, 2.0, false);
+                p.line(11.83, 4.79);
+                p.line(9.0, 4.79);
                 p.end(false);
             }
             Icon::Search => {
-                p.circle(7.0, 7.0, 4.6, false);
-                p.begin(10.4, 10.4, false);
-                p.line(13.8, 13.8);
+                p.circle(7.0, 7.0, 4.4, false);
+                p.begin(10.2, 10.2, false);
+                p.line(13.6, 13.6);
                 p.end(false);
             }
             Icon::Lock => {
-                p.rect(3.6, 7.2, 8.8, 6.4, false);
-                p.begin(5.6, 7.2, false);
-                p.line(5.6, 5.4);
-                p.arc(10.4, 5.4, 2.4, 2.4, false, true);
-                p.line(10.4, 7.2);
+                p.round_rect(3.4, 7.2, 9.2, 6.4, 1.4, false);
+                p.begin(5.5, 7.2, false);
+                p.line(5.5, 5.2);
+                p.arc(10.5, 5.2, 2.5, 2.5, false, true);
+                p.line(10.5, 7.2);
                 p.end(false);
-                p.circle(8.0, 10.4, 0.9, true);
             }
             Icon::Kapsul => {
                 // Kapsul diagonal: dua busur ujung + garis sisi.
@@ -1397,11 +1417,11 @@ fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1Path
                 p.end(false);
             }
             Icon::Eye => {
-                p.begin(1.8, 8.0, false);
-                p.bezier(4.2, 4.4, 11.8, 4.4, 14.2, 8.0);
-                p.bezier(11.8, 11.6, 4.2, 11.6, 1.8, 8.0);
+                p.begin(1.6, 8.0, false);
+                p.bezier(4.2, 3.6, 11.8, 3.6, 14.4, 8.0);
+                p.bezier(11.8, 12.4, 4.2, 12.4, 1.6, 8.0);
                 p.end(true);
-                p.circle(8.0, 8.0, 2.4, false);
+                p.circle(8.0, 8.0, 2.1, false);
             }
             Icon::Shield => {
                 p.begin(8.0, 1.8, false);
@@ -1433,22 +1453,17 @@ fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1Path
                 p.end(false);
             }
             Icon::Panel => {
-                p.rect(2.4, 3.0, 11.2, 10.0, false);
-                p.begin(9.8, 3.0, false);
-                p.line(9.8, 13.0);
+                p.round_rect(2.2, 2.8, 11.6, 10.4, 1.8, false);
+                p.begin(6.2, 2.8, false);
+                p.line(6.2, 13.2);
                 p.end(false);
             }
             Icon::Extensions => {
-                // Ikon puzzle ekstensi (16x16): kotak dengan kenop di atas & kanan.
-                p.begin(3.0, 5.2, false);
-                p.line(6.4, 5.2);
-                p.bezier(6.4, 3.0, 9.6, 3.0, 9.6, 5.2);
-                p.line(11.6, 5.2);
-                p.line(11.6, 7.6);
-                p.bezier(13.8, 7.6, 13.8, 10.8, 11.6, 10.8);
-                p.line(11.6, 13.0);
-                p.line(3.0, 13.0);
-                p.end(true);
+                // Ikon 4 blok ekstensi (gaya Blocks, tajam di 16x16).
+                p.round_rect(2.4, 2.4, 4.6, 4.6, 1.0, false);
+                p.round_rect(2.4, 9.0, 4.6, 4.6, 1.0, false);
+                p.round_rect(9.0, 9.0, 4.6, 4.6, 1.0, false);
+                p.round_rect(9.4, 2.0, 4.4, 4.4, 1.0, false);
             }
             Icon::Star => {
                 // Bintang lima sudut dari pusat (8,8) r luar 6.2.
@@ -1483,14 +1498,17 @@ fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1Path
                 p.end(false);
             }
             Icon::Maximize => {
-                p.rect(3.6, 3.6, 8.8, 8.8, false);
+                p.round_rect(3.6, 3.6, 8.8, 8.8, 1.2, false);
             }
             Icon::Restore => {
-                p.rect(3.2, 5.6, 8.4, 8.4, false);
+                p.round_rect(3.2, 5.6, 8.4, 8.4, 1.2, false);
                 p.begin(5.6, 5.6, false);
-                p.line(5.6, 3.2);
-                p.line(13.2, 3.2);
-                p.line(13.2, 10.8);
+                p.line(5.6, 4.4);
+                p.arc(6.8, 3.2, 1.2, 1.2, false, true);
+                p.line(12.0, 3.2);
+                p.arc(13.2, 4.4, 1.2, 1.2, false, true);
+                p.line(13.2, 9.6);
+                p.arc(12.0, 10.8, 1.2, 1.2, false, true);
                 p.line(11.6, 10.8);
                 p.end(false);
             }
@@ -1562,16 +1580,75 @@ fn build_icon(factory: &ID2D1Factory, icon: Icon, size: f32) -> Option<ID2D1Path
             }
             Icon::Download => {
                 p.begin(8.0, 2.4, false);
+                p.line(8.0, 10.2);
+                p.end(false);
+                p.begin(5.0, 7.4, false);
                 p.line(8.0, 10.4);
+                p.line(11.0, 7.4);
                 p.end(false);
-                p.begin(4.8, 7.6, false);
-                p.line(8.0, 10.8);
-                p.line(11.2, 7.6);
+                p.begin(2.6, 10.8, false);
+                p.line(2.6, 13.2);
+                p.line(13.4, 13.2);
+                p.line(13.4, 10.8);
                 p.end(false);
-                p.begin(2.8, 11.4, false);
-                p.line(2.8, 13.4);
-                p.line(13.2, 13.4);
-                p.line(13.2, 11.4);
+            }
+            Icon::Music => {
+                p.begin(6.0, 11.4, false);
+                p.line(6.0, 3.6);
+                p.line(12.6, 2.4);
+                p.line(12.6, 10.0);
+                p.end(false);
+                p.circle(4.6, 11.8, 1.8, false);
+                p.circle(11.2, 10.4, 1.8, false);
+            }
+            Icon::Play => {
+                p.begin(5.2, 3.2, true);
+                p.line(12.8, 8.0);
+                p.line(5.2, 12.8);
+                p.end(true);
+            }
+            Icon::Pause => {
+                p.begin(5.6, 3.2, false);
+                p.line(5.6, 12.8);
+                p.end(false);
+                p.begin(10.4, 3.2, false);
+                p.line(10.4, 12.8);
+                p.end(false);
+            }
+            Icon::Sparkle => {
+                p.begin(8.0, 2.0, true);
+                p.line(9.6, 6.4);
+                p.line(14.0, 8.0);
+                p.line(9.6, 9.6);
+                p.line(8.0, 14.0);
+                p.line(6.4, 9.6);
+                p.line(2.0, 8.0);
+                p.line(6.4, 6.4);
+                p.end(true);
+            }
+            Icon::Clock => {
+                p.circle(8.0, 8.0, 5.6, false);
+                p.begin(8.0, 4.6, false);
+                p.line(8.0, 8.2);
+                p.line(10.6, 9.8);
+                p.end(false);
+            }
+            Icon::Focus => {
+                p.begin(2.6, 5.8, false);
+                p.line(2.6, 2.6);
+                p.line(5.8, 2.6);
+                p.end(false);
+                p.begin(10.2, 2.6, false);
+                p.line(13.4, 2.6);
+                p.line(13.4, 5.8);
+                p.end(false);
+                p.begin(13.4, 10.2, false);
+                p.line(13.4, 13.4);
+                p.line(10.2, 13.4);
+                p.end(false);
+                p.begin(5.8, 13.4, false);
+                p.line(2.6, 13.4);
+                p.line(2.6, 10.2);
                 p.end(false);
             }
         }

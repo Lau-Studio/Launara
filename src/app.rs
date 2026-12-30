@@ -25,6 +25,7 @@
 
 mod ext_ops;
 mod io_ops;
+mod music_ops;
 mod palette;
 mod panel_bridge;
 mod panel_entries;
@@ -171,8 +172,10 @@ pub struct Suggestion {
 const TIMER_ID: usize = 1;
 /// Timer tunda tooltip hover (450 ms).
 const TOOLTIP_TIMER_ID: usize = 2;
-/// Timer pantau tepi kiri saat mode FullScreen (150 ms) untuk auto-peek sidebar.
+/// Timer pantau tepi kiri saat mode FullScreen / sidebar tersembunyi (100 ms).
 const ZEN_TIMER_ID: usize = 3;
+/// Timer animasi slide-in/out sidebar peek (16 ms ~60fps).
+const PEEK_ANIM_TIMER_ID: usize = 4;
 
 pub struct Tab {
     pub id: usize,
@@ -215,6 +218,11 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// True bila tab masih memiliki controller WebView2 hidup (belum di-discard).
+    pub fn has_view(&self) -> bool {
+        self.view.is_some()
+    }
+
     /// Catatan persisten tab ini untuk store.rs.
     fn record(&self) -> TabRecord {
         TabRecord {
@@ -289,10 +297,11 @@ pub enum PanelTab {
     Unduhan,
     Byok,
     Ekstensi,
+    Musik,
 }
 
 impl PanelTab {
-    pub const ALL: [PanelTab; 8] = [
+    pub const ALL: [PanelTab; 9] = [
         PanelTab::Ai,
         PanelTab::Prompt,
         PanelTab::Jejak,
@@ -301,13 +310,14 @@ impl PanelTab {
         PanelTab::Pantau,
         PanelTab::Izin,
         PanelTab::Unduhan,
+        PanelTab::Musik,
     ];
     pub fn label(self, en: bool) -> &'static str {
         match (self, en) {
             (PanelTab::Ai, _) => "AI",
             (PanelTab::Prompt, _) => "Prompt",
-            (PanelTab::Jejak, false) => "Jejak",
-            (PanelTab::Jejak, true) => "Trail",
+            (PanelTab::Jejak, false) => "Riwayat",
+            (PanelTab::Jejak, true) => "History",
             (PanelTab::Kapsul, false) => "Kapsul",
             (PanelTab::Kapsul, true) => "Capsules",
             (PanelTab::Klaim, false) => "Klaim",
@@ -323,6 +333,8 @@ impl PanelTab {
             (PanelTab::Byok, _) => "BYOK AI",
             (PanelTab::Ekstensi, false) => "Ekstensi",
             (PanelTab::Ekstensi, true) => "Extensions",
+            (PanelTab::Musik, false) => "Musik",
+            (PanelTab::Musik, true) => "Music",
         }
     }
 }
@@ -629,7 +641,13 @@ pub struct App {
     ext_popup_hwnd: Option<HWND>,
     ext_popover_hwnd: Option<HWND>,
     ext_popover_view: Option<webview::PanelView>,
-    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu, 4=command_palette
+    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu, 4=command_palette, 5=music_island
+    pub music: crate::music::MusicState,
+    music_tx: std::sync::mpsc::Sender<crate::music::MusicJobResult>,
+    music_rx: std::sync::mpsc::Receiver<crate::music::MusicJobResult>,
+    music_audio_view: Option<webview::PanelView>,
+    music_audio_ready: bool,
+    music_quickplay_pending: bool,
     pub search: SearchEngine,
     pub startup_restore: bool,
     pub show_bookmarks: bool,
@@ -647,6 +665,8 @@ pub struct App {
     pub awake: Vec<String>,
     /// Pengecualian pemblokir pelacak per domain (untuk situs anti-adblock).
     pub adblock_allow: Vec<String>,
+    /// Aturan Element Picker (Zap Mode) per domain (`domain`, `selector`).
+    pub adblock_rules: Vec<(String, String)>,
     pub settings_open: bool,
     /// Sidebar kiri gaya Linear terbuka (true) atau diringkas ke rel ikon.
     pub sidebar_open: bool,
@@ -658,13 +678,19 @@ pub struct App {
     pub split_ratio: f32,
     /// Sedang menyeret pembatas vertikal Split View.
     split_dragging: bool,
-    /// Sidebar muncul sementara (transparan/peek) saat kursor diam di tepi kiri di mode FullScreen.
+    /// Sidebar muncul sementara (transparan/peek) saat kursor diam di tepi kiri / rel ikon.
     pub zen_peek: bool,
     zen_edge_ticks: u8,
     zen_leave_ticks: u8,
+    /// Progres animasi slide sidebar peek (0.0 = tersembunyi, 1.0 = terbuka penuh).
+    peek_anim: f32,
+    peek_target: f32,
+    peek_anim_running: bool,
+    peek_cur_w: i32,
+    rail_wheel_accum: i32,
     /// Persentase zoom halaman bawaan dari Pengaturan (50..=200, bawaan 100).
     pub default_zoom: u32,
-    /// Tab kategori aktif di halaman Pengaturan (0..=5).
+    /// Tab kategori aktif di halaman Pengaturan (0..=6).
     pub settings_tab: usize,
     /// Gulir panel Pengaturan dalam piksel logis.
     pub settings_scroll: i32,
@@ -963,13 +989,55 @@ impl App {
         }
     }
 
+    fn peek_width_for(&self, lay: &ui::Layout, anim: f32) -> i32 {
+        let clamped = anim.clamp(0.0, 1.0);
+        let t = 1.0 - (1.0 - clamped).powi(3);
+        let full_w = lay.left_w.max(self.scale(ui::RAIL_W));
+        let base_w = if self.zen_mode {
+            self.scale(8)
+        } else {
+            self.scale(ui::RAIL_W)
+        };
+        ((base_w as f32) + t * ((full_w - base_w) as f32))
+            .round()
+            .max(1.0) as i32
+    }
+
+    pub(super) fn sync_peek_timer(&mut self) {
+        unsafe {
+            if self.zen_mode || !self.sidebar_open {
+                let _ = SetTimer(Some(self.hwnd), ZEN_TIMER_ID, 100, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), ZEN_TIMER_ID);
+                self.zen_peek = false;
+                self.zen_edge_ticks = 0;
+                self.zen_leave_ticks = 0;
+            }
+        }
+    }
+
+    fn cycle_visible_tab(&mut self, step: isize) {
+        let vis = self.visible_tabs();
+        if vis.len() <= 1 {
+            return;
+        }
+        let pos = vis.iter().position(|&idx| idx == self.active).unwrap_or(0);
+        let next_pos = ((pos as isize + step).rem_euclid(vis.len() as isize)) as usize;
+        self.switch_tab(vis[next_pos]);
+    }
+
     /// Gambar jendela overlay sidebar peek transparan + blur satu frame Direct2D.
     fn paint_peek(&mut self) {
         if !self.peek_shown || self.peek_hwnd.is_invalid() {
             return;
         }
         let lay = ui::layout_peek(self);
-        let pw = lay.left_w.max(1);
+        let pw = if self.peek_cur_w > 0 {
+            self.peek_cur_w
+        } else {
+            lay.left_w
+        }
+        .max(1);
         let ph = self.client_h.max(1);
         let Some(mut renderer) = self.renderer.take() else {
             return;
@@ -999,28 +1067,31 @@ impl App {
         if self.peek_hwnd.is_invalid() {
             return;
         }
-        let want = self.zen_mode
+        let want = (self.zen_mode || !self.sidebar_open)
             && self.zen_peek
             && !self.settings_open
             && !self.firstrun_open
             && !self.is_fullscreen();
         if want {
+            self.peek_target = 1.0;
             let lay = ui::layout_peek(self);
-            let pw = lay.left_w.max(self.scale(46));
             let ph = self.client_h.max(1);
             let mut origin = POINT { x: 0, y: 0 };
             unsafe {
                 let _ = ClientToScreen(self.hwnd, &mut origin);
-                let _ = SetWindowPos(
-                    self.peek_hwnd,
-                    None,
-                    origin.x,
-                    origin.y,
-                    pw,
-                    ph,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
                 if !self.peek_shown {
+                    self.peek_anim = 0.0;
+                    let cur_w = self.peek_width_for(&lay, 0.05);
+                    self.peek_cur_w = cur_w;
+                    let _ = SetWindowPos(
+                        self.peek_hwnd,
+                        None,
+                        origin.x,
+                        origin.y,
+                        cur_w,
+                        ph,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
                     let sheet = MARGINS {
                         cxLeftWidth: -1,
                         cxRightWidth: -1,
@@ -1032,13 +1103,101 @@ impl App {
                     let _ = ShowWindow(self.peek_hwnd, SW_SHOWNOACTIVATE);
                     self.peek_shown = true;
                 }
+                if self.peek_anim < 1.0 {
+                    if !self.peek_anim_running {
+                        let _ = SetTimer(Some(self.hwnd), PEEK_ANIM_TIMER_ID, 16, None);
+                        self.peek_anim_running = true;
+                    }
+                } else {
+                    let full_w = lay.left_w.max(self.scale(ui::RAIL_W));
+                    self.peek_cur_w = full_w;
+                    let _ = SetWindowPos(
+                        self.peek_hwnd,
+                        None,
+                        origin.x,
+                        origin.y,
+                        full_w,
+                        ph,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
                 let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
             }
-        } else if self.peek_shown {
-            unsafe {
+        } else {
+            self.peek_target = 0.0;
+            let force_hide = (!self.zen_mode && self.sidebar_open)
+                || self.settings_open
+                || self.firstrun_open
+                || self.is_fullscreen();
+            if force_hide {
+                self.hide_peek_immediate();
+            } else if self.peek_shown && !self.peek_anim_running {
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), PEEK_ANIM_TIMER_ID, 16, None);
+                }
+                self.peek_anim_running = true;
+            }
+        }
+    }
+
+    fn hide_peek_immediate(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), PEEK_ANIM_TIMER_ID);
+            if self.peek_shown {
                 let _ = ShowWindow(self.peek_hwnd, SW_HIDE);
             }
+        }
+        self.peek_anim_running = false;
+        self.peek_anim = 0.0;
+        self.peek_target = 0.0;
+        self.peek_cur_w = 0;
+        self.peek_shown = false;
+        self.zen_peek = false;
+        self.zen_edge_ticks = 0;
+        self.zen_leave_ticks = 0;
+    }
+
+    fn on_peek_anim_timer(&mut self) {
+        if self.peek_target > self.peek_anim {
+            self.peek_anim = (self.peek_anim + 0.12).min(1.0);
+        } else {
+            self.peek_anim = (self.peek_anim - 0.14).max(0.0);
+        }
+        if self.peek_anim <= 0.001 && self.peek_target <= 0.0 {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), PEEK_ANIM_TIMER_ID);
+                let _ = ShowWindow(self.peek_hwnd, SW_HIDE);
+            }
+            self.peek_anim_running = false;
+            self.peek_anim = 0.0;
+            self.peek_cur_w = 0;
             self.peek_shown = false;
+            return;
+        }
+        let lay = ui::layout_peek(self);
+        let cur_w = self.peek_width_for(&lay, self.peek_anim);
+        self.peek_cur_w = cur_w;
+        let ph = self.client_h.max(1);
+        let mut origin = POINT { x: 0, y: 0 };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut origin);
+            let _ = SetWindowPos(
+                self.peek_hwnd,
+                None,
+                origin.x,
+                origin.y,
+                cur_w,
+                ph,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
+        }
+        if (self.peek_anim - self.peek_target).abs() < 0.001 {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), PEEK_ANIM_TIMER_ID);
+            }
+            self.peek_anim_running = false;
+            self.peek_anim = self.peek_target;
         }
     }
 
@@ -2917,7 +3076,12 @@ return window.__lnrFindIdx+"/"+count;
             self.creating = true;
             let prof = webview::profile_name_for_ruang(ruang, self.is_private);
             let is_home = url == crate::home_page::HOME_URL;
-            let initial_url = if is_home { "about:blank" } else { url.as_str() };
+            let is_music = url == crate::music::MUSIC_URL;
+            let initial_url = if is_home || is_music {
+                "about:blank"
+            } else {
+                url.as_str()
+            };
             let result = webview::create_tab_view(
                 &env,
                 self.content_host,
@@ -2936,6 +3100,10 @@ return window.__lnrFindIdx+"/"+count;
                     }
                     if is_home {
                         let html = self.render_home_html();
+                        view.navigate_to_string(&html);
+                    } else if is_music {
+                        webview::set_music_tab(id, true);
+                        let html = crate::music::ui_html::render_music_html(self, true);
                         view.navigate_to_string(&html);
                     }
                     if self.pending_clear_ruangs.remove(&ruang) {
@@ -2994,6 +3162,7 @@ return window.__lnrFindIdx+"/"+count;
         if self.creating {
             return;
         }
+        self.disarm_and_cleanup_zap_silent();
         let url_owned = self.apply_privacy(url);
         let url = &url_owned;
         if self.edit_mode == EditMode::Purpose {
@@ -3167,28 +3336,28 @@ return window.__lnrFindIdx+"/"+count;
         self.ruang_menu_open = false;
         self.close_suggestions();
         self.hide_tooltip();
-        unsafe {
-            if on {
-                let _ = SetTimer(Some(self.hwnd), ZEN_TIMER_ID, 150, None);
-            } else {
-                let _ = KillTimer(Some(self.hwnd), ZEN_TIMER_ID);
-            }
-        }
+        self.sync_peek_timer();
         self.layout_children();
         self.invalidate();
     }
 
-    /// Pantau posisi kursor saat mode FullScreen: diam di tepi kiri ~0,45 dtk -> peek sidebar;
-    /// keluar dari sidebar ~0,6 dtk -> sembunyikan lagi otomatis.
+    /// Pantau posisi kursor saat mode FullScreen atau sidebar tersembunyi:
+    /// diam di tepi kiri / rel ikon -> peek sidebar; keluar -> sembunyikan otomatis.
     fn on_zen_timer(&mut self) {
-        if !self.zen_mode || self.settings_open || self.firstrun_open {
+        if (!self.zen_mode && self.sidebar_open) || self.settings_open || self.firstrun_open {
             return;
         }
         let mut pt = POINT::default();
         unsafe {
             let fg = GetForegroundWindow();
-            if fg != self.hwnd && fg != self.peek_hwnd && fg != self.popup {
-                self.zen_edge_ticks = 0;
+            if IsIconic(self.hwnd).as_bool()
+                || (fg != self.hwnd && fg != self.peek_hwnd && fg != self.popup)
+            {
+                if self.zen_peek || self.peek_shown {
+                    self.hide_peek_immediate();
+                } else {
+                    self.zen_edge_ticks = 0;
+                }
                 return;
             }
             if GetCursorPos(&mut pt).is_err() {
@@ -3201,9 +3370,19 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if !self.zen_peek {
-            if pt.x >= 0 && pt.x <= self.scale(8) {
+            if !self.zen_mode && (self.ruang_menu_open || self.edit_mode != EditMode::Address) {
+                self.zen_edge_ticks = 0;
+                return;
+            }
+            let edge_w = if self.zen_mode {
+                self.scale(8)
+            } else {
+                self.scale(ui::RAIL_W)
+            };
+            let need_ticks = if self.zen_mode { 3 } else { 2 };
+            if pt.x >= 0 && pt.x <= edge_w {
                 self.zen_edge_ticks = self.zen_edge_ticks.saturating_add(1);
-                if self.zen_edge_ticks >= 3 {
+                if self.zen_edge_ticks >= need_ticks {
                     self.zen_peek = true;
                     self.zen_edge_ticks = 0;
                     self.zen_leave_ticks = 0;
@@ -3218,9 +3397,10 @@ return window.__lnrFindIdx+"/"+count;
                 || !self.suggestions.is_empty()
                 || self.edit_mode != EditMode::Address;
             let lay = ui::layout_peek(self);
+            let leave_ticks = if self.zen_mode { 4 } else { 3 };
             if !busy && pt.x > lay.left_w + self.scale(16) {
                 self.zen_leave_ticks = self.zen_leave_ticks.saturating_add(1);
-                if self.zen_leave_ticks >= 4 {
+                if self.zen_leave_ticks >= leave_ticks {
                     self.zen_peek = false;
                     self.zen_leave_ticks = 0;
                     self.hide_tooltip();
@@ -3470,7 +3650,7 @@ return window.__lnrFindIdx+"/"+count;
         let lay = ui::layout(self);
         let anchor = lay.ruang_button;
         let pop_w = self.scale(244);
-        let pop_h = self.scale(524);
+        let pop_h = self.scale(556);
         let mut pt = POINT {
             x: anchor.left,
             y: anchor.bottom + self.scale(4),
@@ -3650,6 +3830,8 @@ return window.__lnrFindIdx+"/"+count;
         let was_active = index == self.active;
         let mut tab = self.tabs.remove(index);
         let closed_id = tab.id;
+        webview::reset_tab_blocked_count(closed_id);
+        self.disarm_and_cleanup_zap_silent();
         let is_burn = tab.burn;
         if self.split_tab_id == Some(closed_id) {
             self.split_tab_id = None;
@@ -3715,6 +3897,7 @@ return window.__lnrFindIdx+"/"+count;
 
     fn switch_tab(&mut self, index: usize) {
         if index < self.tabs.len() && index != self.active {
+            self.disarm_and_cleanup_zap_silent();
             if self.edit_mode == EditMode::Purpose {
                 self.end_edit();
             }
@@ -3778,6 +3961,7 @@ return window.__lnrFindIdx+"/"+count;
         if ruang == self.active_ruang || !self.ruangs.iter().any(|r| r.id == ruang) {
             return;
         }
+        self.disarm_and_cleanup_zap_silent();
         if self.edit_mode != EditMode::Address {
             self.end_edit();
         }
@@ -3910,15 +4094,36 @@ return window.__lnrFindIdx+"/"+count;
         self.tabs[index].last_active = Instant::now();
     }
 
+    /// True bila tab tidak boleh ditidurkan atau di-discard (aktif, split,
+    /// sedang memutar audio/musik, pinned, masuk whitelist, atau sedang unduh).
+    pub(super) fn is_tab_sleep_protected(&self, index: usize) -> bool {
+        let Some(tab) = self.tabs.get(index) else {
+            return true;
+        };
+        let is_visible_pane = index == self.active || self.split_index() == Some(index);
+        let playing_audio = tab.playing_audio
+            || tab
+                .view
+                .as_ref()
+                .map(|v| v.is_playing_audio())
+                .unwrap_or(false);
+        let whitelisted = settings::is_whitelisted(&self.awake, &tab.url);
+        let downloading = webview::has_unpaused_downloads();
+        hemat::is_sleep_protected(
+            is_visible_pane,
+            playing_audio,
+            tab.pinned,
+            whitelisted,
+            downloading,
+        )
+    }
+
     /// Tidurkan satu tab nonaktif. TrySuspend adalah mekanisme
     /// sleeping tabs WebView2; bila ditolak (callback
     /// EVENT_SLEEP_FAIL, mis. audio berjalan) tab jatuh ke level
     /// memori LOW, bukan dipaksa beku.
     fn sleep_tab(&mut self, index: usize) {
-        if index == self.active || self.split_index() == Some(index) || index >= self.tabs.len() {
-            return;
-        }
-        if settings::is_whitelisted(&self.awake, &self.tabs[index].url) {
+        if self.is_tab_sleep_protected(index) {
             return;
         }
         let tab = &mut self.tabs[index];
@@ -3937,6 +4142,7 @@ return window.__lnrFindIdx+"/"+count;
         } else {
             view.set_low_memory(true);
             tab.state = TabState::LowMemory;
+            tab.slept_at = None;
         }
     }
 
@@ -3946,13 +4152,8 @@ return window.__lnrFindIdx+"/"+count;
     fn sleep_others(&mut self) {
         let before = hemat::measure::total_working_set();
         let mut slept = 0;
-        let split_idx = self.split_index();
         for i in self.visible_tabs() {
-            if i != self.active
-                && split_idx != Some(i)
-                && self.tabs[i].state == TabState::Awake
-                && !settings::is_whitelisted(&self.awake, &self.tabs[i].url)
-            {
+            if self.tabs[i].state == TabState::Awake && !self.is_tab_sleep_protected(i) {
                 self.sleep_tab(i);
                 slept += 1;
             }
@@ -3983,53 +4184,46 @@ return window.__lnrFindIdx+"/"+count;
             }
             // Batas RAM otomatis: tidurkan 1 tab bangun terlama saat RAM melewati ambang.
             if hemat::exceeds_mem_limit(self.hemat_enabled, self.mem_limit_mb, total) {
-                let split_idx = self.split_index();
-                let oldest = self
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .filter(|&(i, t)| {
-                        i != self.active
-                            && split_idx != Some(i)
-                            && t.state == TabState::Awake
-                            && !settings::is_whitelisted(&self.awake, &t.url)
+                let oldest = (0..self.tabs.len())
+                    .filter(|&i| {
+                        self.tabs[i].state == TabState::Awake && !self.is_tab_sleep_protected(i)
                     })
-                    .min_by_key(|&(_, t)| t.last_active)
-                    .map(|(i, _)| i);
+                    .min_by_key(|&i| self.tabs[i].last_active);
                 if let Some(idx) = oldest {
+                    if let Some(view) = self.tabs.get(idx).and_then(|t| t.view.as_ref()) {
+                        view.collect_garbage();
+                    }
                     self.sleep_tab(idx);
                     changed = true;
                 }
             }
         }
         let now = Instant::now();
-        let split_idx = self.split_index();
+        self.music_check_smart_auto_pause();
+        self.music_check_sleep_timer();
+        self.music_check_idle_sleep();
         for i in 0..self.tabs.len() {
-            let is_visible_pane = i == self.active || split_idx == Some(i);
+            let protected = self.is_tab_sleep_protected(i);
             let idle_secs = now.duration_since(self.tabs[i].last_active).as_secs();
             if hemat::should_sleep(
                 self.hemat_enabled,
                 self.idle_minutes,
-                is_visible_pane,
-                settings::is_whitelisted(&self.awake, &self.tabs[i].url),
+                protected,
+                false,
                 self.tabs[i].state,
                 idle_secs,
             ) {
                 self.sleep_tab(i);
                 changed = true;
             }
-            // Discard: tab yang sudah tidur melewati ambang ditutup
-            // controller-nya penuh, RAM bebas, reload saat diklik.
+            // Discard: hanya tab yang sudah benar-benar Sleeping (bukan Awake/LowMemory)
+            // dan tidak dilindungi melewati ambang ditutup controller-nya penuh.
             let slept_secs = self.tabs[i]
                 .slept_at
                 .map(|t| now.duration_since(t).as_secs());
-            if self.tabs[i].view.is_some()
-                && settings::should_discard(
-                    self.discard_minutes,
-                    is_visible_pane,
-                    settings::is_whitelisted(&self.awake, &self.tabs[i].url),
-                    slept_secs,
-                )
+            if self.tabs[i].state == TabState::Sleeping
+                && self.tabs[i].view.is_some()
+                && settings::should_discard(self.discard_minutes, protected, false, slept_secs)
             {
                 self.discard_tab(i);
                 changed = true;
@@ -4176,7 +4370,8 @@ return window.__lnrFindIdx+"/"+count;
 
     fn navigate_active(&mut self, url: &str) {
         let is_home = url == crate::home_page::HOME_URL;
-        let url_owned = if is_home {
+        let is_music = url == crate::music::MUSIC_URL;
+        let url_owned = if is_home || is_music {
             url.to_string()
         } else {
             self.apply_privacy(url)
@@ -4184,14 +4379,20 @@ return window.__lnrFindIdx+"/"+count;
         let url = &url_owned;
         let home_html = if is_home {
             Some(self.render_home_html())
+        } else if is_music {
+            self.music_ensure_home_loaded();
+            Some(crate::music::ui_html::render_music_html(self, true))
         } else {
             None
         };
         if let Some(tab) = self.tabs.get_mut(self.active) {
             tab.url = url.to_string();
             tab.showing_error = false;
+            webview::set_music_tab(tab.id, is_music);
             if is_home {
                 tab.title = "Launara".to_string();
+            } else if is_music {
+                tab.title = "Launara Music".to_string();
             }
             if let Some(view) = &tab.view {
                 if let Some(html) = home_html {
@@ -4224,6 +4425,13 @@ return window.__lnrFindIdx+"/"+count;
         }
         if url == crate::home_page::HOME_URL {
             let html = self.render_home_html();
+            if let Some(view) = self.active_view() {
+                view.navigate_to_string(&html);
+            }
+            return;
+        }
+        if url == crate::music::MUSIC_URL {
+            let html = crate::music::ui_html::render_music_html(self, true);
             if let Some(view) = self.active_view() {
                 view.navigate_to_string(&html);
             }
@@ -4378,8 +4586,99 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
+    pub(super) fn save_adblock_rules(&self) {
+        if self.is_private {
+            return;
+        }
+        let Some(dir) = launara_data_dir() else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("adblock_rules.txt");
+        let tmp = path.with_extension("txt.tmp");
+        let data = settings::render_adblock_rules(&self.adblock_rules);
+        if std::fs::write(&tmp, data).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+
+    pub(super) fn start_element_picker(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if !self.block_trackers {
+            self.toast(
+                self.tr(
+                    "Aktifkan pemblokir iklan dulu untuk Zap Mode",
+                    "Enable ad blocker first to use Zap Mode",
+                )
+                .to_string(),
+            );
+            return;
+        }
+        if !tab.url.starts_with("http") || settings::is_whitelisted(&self.adblock_allow, &tab.url) {
+            self.toast(
+                self.tr(
+                    "Zap Mode hanya aktif pada situs http(s) yang diblokir",
+                    "Zap Mode only works on non-whitelisted http(s) sites",
+                )
+                .to_string(),
+            );
+            return;
+        }
+        let Some(host) = settings::host_of(&tab.url) else {
+            return;
+        };
+        let Some(view) = tab.view.as_ref() else {
+            return;
+        };
+        webview::arm_zap_picker(tab.id, host);
+        view.run_script_fire_and_forget(webview::ELEMENT_PICKER_JS);
+        view.focus();
+        self.toast(
+            self.tr(
+                "Mode Zap aktif — klik elemen untuk sembunyikan (Esc batal)",
+                "Zap Mode active — click an element to hide (Esc to cancel)",
+            )
+            .to_string(),
+        );
+    }
+
+    fn disarm_and_cleanup_zap_silent(&self) {
+        let Some(tid) = webview::disarm_zap_picker() else {
+            return;
+        };
+        if let Some(view) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == tid)
+            .and_then(|t| t.view.as_ref())
+        {
+            view.run_script_fire_and_forget(
+                "if(window.__launaraZapCleanup){window.__launaraZapCleanup();}",
+            );
+        }
+    }
+
+    pub(super) fn cancel_element_picker(&mut self) {
+        self.disarm_and_cleanup_zap_silent();
+        self.toast(
+            self.tr("Mode Zap dibatalkan", "Zap Mode canceled")
+                .to_string(),
+        );
+    }
+
     fn sync_tracker_blocker(&self) {
         webview::set_tracker_blocker(self.block_trackers, self.adblock_allow.clone());
+        if !self.block_trackers {
+            self.disarm_and_cleanup_zap_silent();
+        }
+        let yt_js = webview::build_yt_doc_start_js(self.block_trackers, &self.adblock_allow);
+        for tab in &self.tabs {
+            if let Some(view) = &tab.view {
+                view.sync_yt_doc_script(yt_js.clone());
+            }
+        }
     }
 
     fn sync_privacy_settings(&self) {
@@ -4494,10 +4793,7 @@ return window.__lnrFindIdx+"/"+count;
     /// None seperti tab pulihan sesi. Klik tab memuat ulang URL
     /// terakhir lewat jalur wake_tab/create_view yang sama.
     fn discard_tab(&mut self, index: usize) {
-        if index == self.active || self.split_index() == Some(index) || index >= self.tabs.len() {
-            return;
-        }
-        if settings::is_whitelisted(&self.awake, &self.tabs[index].url) {
+        if self.is_tab_sleep_protected(index) {
             return;
         }
         let tab = &mut self.tabs[index];
@@ -4521,6 +4817,12 @@ return window.__lnrFindIdx+"/"+count;
         self.global_history.clear();
         self.awake.clear();
         self.adblock_allow.clear();
+        self.adblock_rules.clear();
+        if !self.is_private {
+            if let Some(dir) = launara_data_dir() {
+                let _ = std::fs::remove_file(dir.join("adblock_rules.txt"));
+            }
+        }
         self.kapsuls.clear();
         self.klaims.clear();
         self.pantaus.clear();
@@ -4627,6 +4929,7 @@ return window.__lnrFindIdx+"/"+count;
         }
         self.sync_webview_themes();
         self.refresh_panel_ui();
+        self.music_refresh_views();
         self.invalidate();
     }
 
@@ -4760,6 +5063,8 @@ return window.__lnrFindIdx+"/"+count;
             Hit::ToggleSidebar => {
                 self.sidebar_open = !self.sidebar_open;
                 self.ruang_menu_open = false;
+                self.sync_peek_timer();
+                self.sync_peek();
                 self.layout_children();
                 self.invalidate();
             }
@@ -4775,8 +5080,13 @@ return window.__lnrFindIdx+"/"+count;
                     self.hide_panel();
                 } else {
                     self.show_panel(tab);
+                    if tab == PanelTab::Musik {
+                        self.music_ensure_home_loaded();
+                    }
                 }
             }
+            Hit::MusicIsland => self.show_music_island_popover(),
+            Hit::MusicIslandToggle => self.music_toggle_play(),
             Hit::PanelClose => self.hide_panel(),
             Hit::PanelAiSend => self.mulai_kirim_ke_ai(String::new()),
             Hit::PanelAiPrompt => self.show_panel(PanelTab::Prompt),
@@ -4853,7 +5163,7 @@ return window.__lnrFindIdx+"/"+count;
             }
             Hit::SettingsPanel => {}
             Hit::SettingsTab(i) => {
-                self.settings_tab = i.min(5);
+                self.settings_tab = i.min(6);
                 self.settings_scroll = 0;
                 self.confirm_clear_data = false;
                 if matches!(
@@ -4987,6 +5297,47 @@ return window.__lnrFindIdx+"/"+count;
                     self.sync_tracker_blocker();
                     self.dirty = true;
                     self.hover = Hit::None;
+                    self.refresh_panel_ui();
+                    self.layout_children();
+                    self.invalidate();
+                }
+            }
+            Hit::AdblockStatsInfo | Hit::AdblockAllowEmpty | Hit::AdblockRulesEmpty => {}
+            Hit::OpenExtensionsFromAdblock => {
+                self.settings_open = false;
+                self.show_panel(PanelTab::Ekstensi);
+            }
+            Hit::AdblockRuleDelete(i) => {
+                if i < self.adblock_rules.len() {
+                    self.adblock_rules.remove(i);
+                    self.save_adblock_rules();
+                    self.refresh_panel_ui();
+                    self.hover = Hit::None;
+                    self.toast(
+                        self.tr(
+                            "Aturan Zap dihapus (muat ulang tab untuk efek)",
+                            "Zap rule removed (reload tab to apply)",
+                        )
+                        .to_string(),
+                    );
+                    self.layout_children();
+                    self.invalidate();
+                }
+            }
+            Hit::AdblockRulesClearAll => {
+                if !self.adblock_rules.is_empty() {
+                    self.adblock_rules.clear();
+                    self.save_adblock_rules();
+                    self.refresh_panel_ui();
+                    self.hover = Hit::None;
+                    self.toast(
+                        self.tr(
+                            "Semua aturan Zap dihapus (muat ulang tab untuk efek)",
+                            "All Zap rules cleared (reload tab to apply)",
+                        )
+                        .to_string(),
+                    );
+                    self.layout_children();
                     self.invalidate();
                 }
             }
@@ -5445,12 +5796,26 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if kind == webview::EVENT_SLEEP_FAIL {
-            // WebView2 menolak membekukan tab ini; turunkan level
-            // memorinya saja dan tandai apa adanya di tab bar.
-            if let Some(view) = &self.tabs[index].view {
-                view.set_low_memory(true);
+            // Bila tab sedang memutar audio, jangan turunkan ke LowMemory agar musik tetap lancar.
+            let playing = self.tabs[index].playing_audio
+                || self.tabs[index]
+                    .view
+                    .as_ref()
+                    .map(|v| v.is_playing_audio())
+                    .unwrap_or(false);
+            if playing {
+                self.tabs[index].state = TabState::Awake;
+                self.tabs[index].last_active = Instant::now();
+                self.tabs[index].slept_at = None;
+            } else {
+                // WebView2 menolak membekukan tab ini; turunkan level
+                // memorinya saja dan jangan biarkan discard otomatis menyentuhnya.
+                if let Some(view) = &self.tabs[index].view {
+                    view.set_low_memory(true);
+                }
+                self.tabs[index].state = TabState::LowMemory;
+                self.tabs[index].slept_at = None;
             }
-            self.tabs[index].state = TabState::LowMemory;
             self.invalidate_chrome();
             return;
         }
@@ -5464,6 +5829,14 @@ return window.__lnrFindIdx+"/"+count;
             self.pantau_view = None;
             self.pantau_checking = None;
             self.ext_popover_view = None;
+            self.music_audio_view = None;
+            self.music_audio_ready = false;
+            if matches!(
+                self.music.state,
+                crate::music::PlaybackState::Playing | crate::music::PlaybackState::Loading
+            ) {
+                self.music.state = crate::music::PlaybackState::Paused;
+            }
             for t in &mut self.tabs {
                 t.view = None;
                 t.state = TabState::Discarded;
@@ -5566,8 +5939,21 @@ return window.__lnrFindIdx+"/"+count;
                 .as_ref()
                 .map(|v| (v.is_playing_audio(), v.is_muted()))
             {
+                let was_playing = self.tabs[index].playing_audio;
                 self.tabs[index].playing_audio = playing;
                 self.tabs[index].muted = muted;
+                if playing {
+                    self.tabs[index].last_active = Instant::now();
+                    self.tabs[index].slept_at = None;
+                    if self.tabs[index].state == TabState::LowMemory {
+                        if let Some(view) = &self.tabs[index].view {
+                            view.set_low_memory(false);
+                        }
+                        self.tabs[index].state = TabState::Awake;
+                    }
+                } else if was_playing {
+                    self.tabs[index].last_active = Instant::now();
+                }
                 self.invalidate_chrome();
             }
             return;
@@ -5690,6 +6076,20 @@ return window.__lnrFindIdx+"/"+count;
                 if !whitelisted && url_now.starts_with("http") {
                     if self.block_trackers {
                         view.run_script_fire_and_forget(webview::COSMETIC_AD_HIDE_JS);
+                        if settings::is_youtube_host(&url_now) {
+                            view.run_script_fire_and_forget(webview::YOUTUBE_AD_MITIGATION_JS);
+                        }
+                        if let Some(dom) = settings::host_of(&url_now) {
+                            let sels: Vec<String> = self
+                                .adblock_rules
+                                .iter()
+                                .filter(|(d, _)| d == &dom)
+                                .map(|(_, s)| s.clone())
+                                .collect();
+                            if let Some(js) = settings::build_custom_hide_js(&sels) {
+                                view.run_script_fire_and_forget(&js);
+                            }
+                        }
                     }
                     if self.block_autoplay {
                         view.run_script_fire_and_forget(webview::AUTOPLAY_BLOCK_JS);
@@ -5796,6 +6196,9 @@ pub fn resolve_tab_url_on_source_change(
         return None;
     }
     if reported_source == "about:blank" {
+        if current_tab_url == crate::music::MUSIC_URL {
+            return Some(crate::music::MUSIC_URL.to_string());
+        }
         return if showing_error {
             None
         } else {
@@ -6495,6 +6898,16 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
+                let dragged = app.tab_drag.map(|(_, _, d)| d).unwrap_or(false);
+                if matches!(app.pressed, Hit::Tab(_))
+                    && !dragged
+                    && !app.sidebar_open
+                    && !app.zen_mode
+                    && app.zen_peek
+                {
+                    app.zen_peek = false;
+                    app.sync_peek();
+                }
                 app.pressed = Hit::None;
                 app.tab_drag = None;
                 app.invalidate();
@@ -6555,7 +6968,24 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 LRESULT(0)
             }
             WM_MOUSEWHEEL => {
+                let mut pt = POINT {
+                    x: (lparam.0 & 0xffff) as i16 as i32,
+                    y: ((lparam.0 >> 16) & 0xffff) as i16 as i32,
+                };
+                let _ = ScreenToClient(hwnd, &mut pt);
                 let delta = ((wparam.0 >> 16) & 0xffff) as i16 as i32;
+                if pt.x >= 0 && pt.x < app.scale(ui::RAIL_W) && delta != 0 {
+                    app.rail_wheel_accum += delta;
+                    while app.rail_wheel_accum >= 120 {
+                        app.rail_wheel_accum -= 120;
+                        app.cycle_visible_tab(-1);
+                    }
+                    while app.rail_wheel_accum <= -120 {
+                        app.rail_wheel_accum += 120;
+                        app.cycle_visible_tab(1);
+                    }
+                    return LRESULT(0);
+                }
                 let lay = ui::layout_peek(app);
                 if lay.sidebar_scroll_max > 0 {
                     app.sidebar_scroll =
@@ -6638,8 +7068,12 @@ extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 LRESULT(0)
             }
             WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
-                app.close_ruang_menu();
-                let _ = SetFocus(Some(app.hwnd));
+                if webview::is_zap_picker_armed() {
+                    app.cancel_element_picker();
+                } else {
+                    app.close_ruang_menu();
+                    let _ = SetFocus(Some(app.hwnd));
+                }
                 LRESULT(0)
             }
             WM_ACTIVATE => {
@@ -7014,6 +7448,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = ScreenToClient(hwnd, &mut pt);
                 let delta = ((wparam.0 >> 16) & 0xffff) as i16 as i32;
                 let lay = ui::layout(app);
+                let in_rail = !app.settings_open
+                    && !app.firstrun_open
+                    && pt.x >= 0
+                    && pt.x < lay.rail_rect.right
+                    && pt.y >= 0
+                    && pt.y < app.client_h;
+                if in_rail && delta != 0 {
+                    app.rail_wheel_accum += delta;
+                    while app.rail_wheel_accum >= 120 {
+                        app.rail_wheel_accum -= 120;
+                        app.cycle_visible_tab(-1);
+                    }
+                    while app.rail_wheel_accum <= -120 {
+                        app.rail_wheel_accum += 120;
+                        app.cycle_visible_tab(1);
+                    }
+                    return LRESULT(0);
+                }
                 let in_sidebar = lay
                     .sidebar_rect
                     .map(|r| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
@@ -7227,7 +7679,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             webview::WM_TAB_EVENT => {
                 app.on_tab_event(wparam.0, lparam.0);
-                app.refresh_panel_ui();
+                if app.panel_tab != PanelTab::Musik {
+                    app.refresh_panel_ui();
+                }
                 LRESULT(0)
             }
             webview::WM_PANEL_MSG => {
@@ -7308,6 +7762,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 app.invalidate();
                 LRESULT(0)
             }
+            music_ops::WM_MUSIC_READY => {
+                app.on_music_ready();
+                LRESULT(0)
+            }
             WM_EXT_DONE => {
                 app.ext_busy = false;
                 let res = EXT_INSTALL_RESULT.lock().ok().and_then(|mut s| s.take());
@@ -7367,6 +7825,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     }
                 } else if wparam.0 == ZEN_TIMER_ID {
                     app.on_zen_timer();
+                } else if wparam.0 == PEEK_ANIM_TIMER_ID {
+                    app.on_peek_anim_timer();
                 } else {
                     app.on_timer();
                 }
@@ -7425,6 +7885,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = KillTimer(Some(hwnd), TIMER_ID);
                 let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
                 let _ = KillTimer(Some(hwnd), ZEN_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), PEEK_ANIM_TIMER_ID);
                 // Simpan posisi & ukuran jendela terakhir (multi-monitor aman).
                 let mut wp = windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT {
                     length: std::mem::size_of::<
@@ -7451,9 +7912,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 } else {
                     app.save_data();
                 }
+                if app.music.current.is_some() {
+                    app.music.dirty = true;
+                }
+                app.music_save_if_dirty();
                 webview::deny_all_pending_permissions();
                 webview::complete_all_pending_popups();
                 webview::cancel_all_downloads();
+                if let Some(view) = app.music_audio_view.take() {
+                    view.close();
+                }
                 if let Some(view) = app.pantau_view.take() {
                     view.close();
                 }
@@ -7834,6 +8302,7 @@ pub fn run() -> Result<(), String> {
             };
             (fresh, Some(data_full))
         };
+        let (music_tx, music_rx) = std::sync::mpsc::channel();
         let app = Box::new(App {
             hwnd,
             popup,
@@ -7889,6 +8358,10 @@ pub fn run() -> Result<(), String> {
             pending_byok_prompt: None,
             awake: data.awake.clone(),
             adblock_allow: data.adblock_allow.clone(),
+            adblock_rules: launara_data_dir()
+                .and_then(|dir| std::fs::read_to_string(dir.join("adblock_rules.txt")).ok())
+                .map(|c| settings::parse_adblock_rules(&c))
+                .unwrap_or_default(),
             last_tab_per_ruang: std::collections::HashMap::new(),
             panel_open: false,
             panel_tab: PanelTab::Jejak,
@@ -7969,6 +8442,14 @@ pub fn run() -> Result<(), String> {
             ext_popover_hwnd: None,
             ext_popover_view: None,
             popover_mode: 0,
+            music: launara_data_dir()
+                .map(|d| crate::music::store::load(&d))
+                .unwrap_or_default(),
+            music_tx,
+            music_rx,
+            music_audio_view: None,
+            music_audio_ready: false,
+            music_quickplay_pending: false,
             search: cfg.search,
             startup_restore: cfg.startup_restore,
             show_bookmarks: cfg.show_bookmarks,
@@ -7991,6 +8472,11 @@ pub fn run() -> Result<(), String> {
             zen_peek: false,
             zen_edge_ticks: 0,
             zen_leave_ticks: 0,
+            peek_anim: 0.0,
+            peek_target: 0.0,
+            peek_anim_running: false,
+            peek_cur_w: 0,
+            rail_wheel_accum: 0,
             default_zoom: cfg.default_zoom,
             settings_tab: 0,
             settings_scroll: 0,

@@ -877,12 +877,25 @@ pub const TRACKER_AD_DOMAINS: &[&str] = &[
     "googletagmanager.com",
     "googletagservices.com",
     "adservice.google.com",
+    "fundingchoicesmessages.google.com",
+    "ads.youtube.com",
     "connect.facebook.net",
     "pixel.facebook.com",
     "analytics.tiktok.com",
     "ads.tiktok.com",
     "ads-twitter.com",
     "analytics.twitter.com",
+    "ads.linkedin.com",
+    "px.ads.linkedin.com",
+    "snap.licdn.com",
+    "sc-static.net",
+    "tr.snapchat.com",
+    "ct.pinterest.com",
+    "ads.pinterest.com",
+    "analytics.pinterest.com",
+    "ads.reddit.com",
+    "alb.reddit.com",
+    "events.redditmedia.com",
     "bat.bing.com",
     "clarity.ms",
     "hotjar.com",
@@ -891,21 +904,27 @@ pub const TRACKER_AD_DOMAINS: &[&str] = &[
     "segment.com",
     "amplitude.com",
     "fullstory.com",
+    "heapanalytics.com",
+    "pendo.io",
     "newrelic.com",
     "nr-data.net",
     "scorecardresearch.com",
     "quantserve.com",
+    "quantcount.com",
     "criteo.com",
     "criteo.net",
     "outbrain.com",
     "taboola.com",
     "amazon-adsystem.com",
     "adnxs.com",
+    "appnexus.com",
     "rubiconproject.com",
     "pubmatic.com",
     "openx.net",
+    "openx.org",
     "casalemedia.com",
     "smartadserver.com",
+    "sascdn.com",
     "adsrvr.org",
     "moatads.com",
     "doubleverify.com",
@@ -951,6 +970,7 @@ pub const TRACKER_AD_DOMAINS: &[&str] = &[
     "crazyegg.com",
     "optimizely.com",
     "kissmetrics.com",
+    "kissinsights.com",
     "mc.yandex.ru",
     "yandexadexchange.net",
     "adroll.com",
@@ -970,7 +990,155 @@ pub const TRACKER_AD_DOMAINS: &[&str] = &[
     "popcash.net",
     "hilltopads.net",
     "onclickads.net",
+    "adnow.com",
+    "adskeeper.co.uk",
+    "dable.io",
+    "innity.com",
+    "mediavine.com",
+    "adthrive.com",
+    "ezoic.net",
+    "ezojs.com",
+    "adform.net",
+    "adition.com",
+    "admixer.net",
+    "adtechus.com",
+    "advertising.com",
+    "aniview.com",
+    "apester.com",
+    "awin1.com",
+    "bannerflow.com",
+    "betweendigital.com",
+    "bidr.io",
+    "bnmla.com",
+    "bttrack.com",
+    "buysellads.com",
+    "carbonads.net",
+    "clickadu.com",
+    "clksite.com",
+    "connextra.com",
+    "contextweb.com",
+    "conversantmedia.com",
+    "dotomi.com",
+    "dtscout.com",
+    "emxdgt.com",
+    "everesttech.net",
+    "exponential.com",
+    "flashtalking.com",
+    "fmpub.net",
+    "fyber.com",
+    "getclicky.com",
+    "imrworldwide.com",
+    "innovid.com",
+    "intentiq.com",
+    "ipredictive.com",
+    "jivox.com",
+    "kargo.com",
+    "liveintent.com",
+    "lkqd.net",
+    "lockerdome.com",
+    "loopme.me",
+    "mediaforge.com",
+    "ml314.com",
+    "mookie1.com",
+    "mxptint.net",
+    "myvisualiq.net",
+    "nativo.com",
+    "navegg.com",
+    "netmng.com",
+    "nexac.com",
+    "ntv.io",
+    "omnitagjs.com",
+    "onaudience.com",
+    "onead.com.tw",
+    "onetrust.com",
+    "cookielaw.org",
+    "owneriq.net",
+    "parrable.com",
+    "perfectmarket.com",
+    "permutive.com",
+    "petametrics.com",
+    "pippio.com",
+    "pixfuture.com",
+    "playwire.com",
+    "plista.com",
+    "polarcdn.com",
+    "postrelease.com",
+    "powerlinks.com",
+    "primis.tech",
+    "pro-market.net",
+    "pub.network",
+    "r42tag.com",
+    "retargetly.com",
+    "revjet.com",
+    "rfihub.com",
+    "richaudience.com",
+    "rtbhouse.com",
+    "rtk.io",
+    "rutarget.ru",
+    "s-onetag.com",
+    "sail-horizon.com",
+    "scarabresearch.com",
+    "seedtag.com",
+    "servebom.com",
+    "serving-sys.com",
+    "shareaholic.com",
+    "simpli.fi",
+    "siteimproveanalytics.com",
+    "sitescout.com",
+    "skimresources.com",
+    "smaato.net",
+    "smartclip.net",
+    "sonobi.com",
+    "spotxchange.com",
+    "springserve.com",
+    "stackadapt.com",
+    "statcounter.com",
+    "steelhousemedia.com",
+    "stickyadstv.com",
+    "strpst.com",
+    "sumo.com",
+    "sundaysky.com",
+    "superawesome.tv",
+    "adsymptotic.com",
+    "bizographics.com",
+    "hs-analytics.net",
+    "hsadspixel.net",
+    "mktoresp.com",
+    "pardot.com",
+    "marketo.net",
 ];
+
+/// Filter pola URL iklan YouTube (apex + subdomain) untuk `AddWebResourceRequestedFilter`.
+/// Tidak pernah menyentuh `googlevideo.com/videoplayback` agar video tetap lancar.
+pub const YOUTUBE_AD_URL_FILTERS: &[&str] = &[
+    "*://youtube.com/pagead/*",
+    "*://*.youtube.com/pagead/*",
+    "*://youtube.com/api/stats/ads*",
+    "*://*.youtube.com/api/stats/ads*",
+    "*://youtube.com/ptracking*",
+    "*://*.youtube.com/ptracking*",
+    "*://youtube.com/get_midroll_info*",
+    "*://*.youtube.com/get_midroll_info*",
+];
+
+/// Filter pola path/skrip iklan pihak ketiga agar cabang URL di `should_block_resource`
+/// benar-benar tercapai di `WebResourceRequested` runtime.
+pub const AD_URL_PATH_FILTERS: &[&str] = &[
+    "*://*/pagead/*",
+    "*://*/adservice/*",
+    "*://*/adserver/*",
+    "*://*/doubleclick/*",
+    "*://*/popunder*",
+    "*://*/adframe*",
+    "*://*/ads/ga-audiences*",
+    "*://*/*prebid.js*",
+];
+
+fn tracker_domain_set() -> &'static std::collections::HashSet<&'static str> {
+    static SET: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| TRACKER_AD_DOMAINS.iter().copied().collect())
+}
 
 fn host_matches(host: &str, domain: &str) -> bool {
     host == domain
@@ -979,12 +1147,55 @@ fn host_matches(host: &str, domain: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
+fn host_in_tracker_set(host: &str) -> bool {
+    let set = tracker_domain_set();
+    let mut cur = host;
+    loop {
+        if set.contains(cur) {
+            return true;
+        }
+        let Some(dot) = cur.find('.') else {
+            return false;
+        };
+        cur = &cur[dot + 1..];
+    }
+}
+
+/// True bila `url` berada di host YouTube (desktop, mobile, atau YouTube Music).
+pub fn is_youtube_host(url: &str) -> bool {
+    let Some(h) = host_of(url) else {
+        return false;
+    };
+    matches!(
+        h.as_str(),
+        "youtube.com" | "m.youtube.com" | "music.youtube.com"
+    )
+}
+
+/// True bila `req_url` adalah endpoint iklan YouTube (bukan stream video utama).
+pub fn is_youtube_ad_url(req_url: &str) -> bool {
+    let lower = req_url.to_ascii_lowercase();
+    if lower.contains("googlevideo.com/videoplayback") {
+        return false;
+    }
+    let Some(h) = host_of(&lower) else {
+        return false;
+    };
+    if !host_matches(&h, "youtube.com") {
+        return false;
+    }
+    lower.contains("/pagead/")
+        || lower.contains("/api/stats/ads")
+        || lower.contains("/ptracking")
+        || lower.contains("/get_midroll_info")
+}
+
 /// Putuskan apakah sub-resource `req_url` pada halaman `page_url`
-/// perlu diblokir oleh pemblokir pelacak ringan.
+/// perlu diblokir oleh pemblokir pelacak & iklan.
 /// - Tidak memblokir jika fitur mati atau `page_url` ada di daftar
 ///   pengecualian (`allowed_domains`).
-/// - Tidak pernah memblokir resource first-party (host sama atau
-///   subdomain/induk langsung dari `page_url`).
+/// - Memblokir endpoint iklan YouTube khusus walau first-party.
+/// - Tidak pernah memblokir resource first-party non-iklan.
 pub fn should_block_resource(
     req_url: &str,
     page_url: &str,
@@ -997,6 +1208,9 @@ pub fn should_block_resource(
     if is_whitelisted(allowed_domains, page_url) {
         return false;
     }
+    if is_youtube_ad_url(req_url) {
+        return true;
+    }
     let Some(req_host) = host_of(req_url) else {
         return false;
     };
@@ -1005,9 +1219,117 @@ pub fn should_block_resource(
             return false;
         }
     }
-    TRACKER_AD_DOMAINS
+    if host_in_tracker_set(&req_host) {
+        return true;
+    }
+    let lower = req_url.to_ascii_lowercase();
+    lower.contains("/pagead/")
+        || lower.contains("/adservice/")
+        || lower.contains("/adserver/")
+        || lower.contains("/doubleclick/")
+        || lower.contains("/popunder")
+        || lower.contains("/adframe")
+        || lower.contains("/ads/ga-audiences")
+        || lower.contains("prebid.js")
+}
+
+/// Bersihkan selector CSS hasil Element Picker (Zap Mode) agar aman disuntikkan ke `<style>`.
+pub fn sanitize_css_selector(sel: &str) -> Option<String> {
+    let trimmed = sel.trim();
+    if trimmed.is_empty() || trimmed.len() > 240 {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("</style")
+        || trimmed.ends_with('\\')
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '{' | '}' | '<' | '>' | ';' | ','))
+    {
+        return None;
+    }
+    if matches!(
+        lower.as_str(),
+        "*" | "html"
+            | "body"
+            | "head"
+            | "div"
+            | "span"
+            | "p"
+            | "a"
+            | "img"
+            | "section"
+            | "article"
+            | "main"
+            | "header"
+            | "footer"
+            | "nav"
+            | "ul"
+            | "li"
+            | "table"
+            | "form"
+            | "input"
+            | "button"
+            | "video"
+            | "iframe"
+    ) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Parse aturan Element Picker lokal (`domain\tselector` per baris).
+pub fn parse_adblock_rules(content: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in content.lines() {
+        let Some((dom, sel)) = line.split_once('\t') else {
+            continue;
+        };
+        let d = dom.trim().to_ascii_lowercase();
+        let Some(s) = sanitize_css_selector(sel) else {
+            continue;
+        };
+        if !d.is_empty() && !out.iter().any(|(ed, es)| ed == &d && es == &s) {
+            out.push((d, s));
+        }
+    }
+    out
+}
+
+/// Serialize aturan Element Picker lokal ke format `domain\tselector`.
+pub fn render_adblock_rules(rules: &[(String, String)]) -> String {
+    let mut out = String::new();
+    for (dom, sel) in rules {
+        if let Some(clean_sel) = sanitize_css_selector(sel) {
+            out.push_str(dom.trim());
+            out.push('\t');
+            out.push_str(&clean_sel);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Susun JS aman untuk menyembunyikan selector Zap kustom pada domain aktif.
+pub fn build_custom_hide_js(selectors: &[String]) -> Option<String> {
+    let valid: Vec<String> = selectors
         .iter()
-        .any(|d| host_matches(&req_host, d))
+        .filter_map(|s| sanitize_css_selector(s))
+        .collect();
+    if valid.is_empty() {
+        return None;
+    }
+    let css = format!(
+        "{}{{display:none!important;visibility:hidden!important;}}",
+        valid.join(",")
+    );
+    let escaped = css
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\'', "\\'");
+    Some(format!(
+        "(function(){{try{{let st=document.getElementById('launara-zap-css');if(!st){{st=document.createElement('style');st.id='launara-zap-css';(document.head||document.documentElement).appendChild(st);}}st.textContent=\"{escaped}\";}}catch(e){{}}}})();"
+    ))
 }
 
 /// Apakah tab tidur ini layak di-discard (controller ditutup penuh)
@@ -1374,5 +1696,56 @@ mod tests {
             true,
             &[]
         ));
+        // Pola URL iklan pihak ketiga -> diblokir.
+        assert!(should_block_resource(
+            "https://cdn.adnetwork.example/prebid.js",
+            page,
+            true,
+            &[]
+        ));
+        // YouTube ad endpoint -> diblokir, videoplayback -> tidak pernah diblokir.
+        assert!(is_youtube_host("https://www.youtube.com/watch?v=abc"));
+        assert!(should_block_resource(
+            "https://www.youtube.com/api/stats/ads?ns=yt",
+            "https://www.youtube.com/watch?v=abc",
+            true,
+            &[]
+        ));
+        assert!(!should_block_resource(
+            "https://rr1---sn.googlevideo.com/videoplayback?id=1",
+            "https://www.youtube.com/watch?v=abc",
+            true,
+            &[]
+        ));
+        // Domain tambahan -> diblokir via HashSet O(1).
+        assert!(should_block_resource(
+            "https://cdn.mediavine.com/script.js",
+            page,
+            true,
+            &[]
+        ));
+    }
+
+    #[test]
+    fn zap_adblock_rules_roundtrip_and_sanitize() {
+        assert!(sanitize_css_selector(".ad-box").is_some());
+        assert!(sanitize_css_selector(".bad{color:red}").is_none());
+        assert!(sanitize_css_selector("</style><script>").is_none());
+        assert!(sanitize_css_selector("a;b").is_none());
+        assert!(sanitize_css_selector("*, body").is_none());
+        assert!(sanitize_css_selector(".foo\\").is_none());
+        assert!(sanitize_css_selector("*").is_none());
+        assert!(sanitize_css_selector("body").is_none());
+        assert!(sanitize_css_selector("div").is_none());
+
+        let rules = vec![
+            ("example.com".to_string(), ".cookie-banner".to_string()),
+            ("example.com".to_string(), "#popup-ad".to_string()),
+        ];
+        let rendered = render_adblock_rules(&rules);
+        assert_eq!(parse_adblock_rules(&rendered), rules);
+        let js = build_custom_hide_js(&[".cookie-banner".to_string()]).expect("valid selector js");
+        assert!(js.contains("launara-zap-css"));
+        assert!(js.contains(".cookie-banner"));
     }
 }

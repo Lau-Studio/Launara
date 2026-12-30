@@ -18,7 +18,11 @@ impl App {
             PanelTab::Klaim => self.klaim_entries(),
             PanelTab::Pantau => self.pantau_entries(),
             PanelTab::Izin => self.izin_entries(),
-            PanelTab::Hemat | PanelTab::Unduhan | PanelTab::Byok | PanelTab::Ekstensi => Vec::new(),
+            PanelTab::Hemat
+            | PanelTab::Unduhan
+            | PanelTab::Byok
+            | PanelTab::Ekstensi
+            | PanelTab::Musik => Vec::new(),
         }
     }
 

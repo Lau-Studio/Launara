@@ -2,6 +2,20 @@
 
 All notable changes to **Launara** are documented in this file.
 
+## v2.2.0
+
+### Highlights
+- **Launara Music (Ad-Free Built-In Music Player):** Built directly into Launara with zero new Cargo dependencies — YouTube Music Innertube catalog, Side Panel + Full Tab (`launara://music`) + Dynamic Island v2 pill & expanded popover, live YTM search suggestions (`get_search_suggestions`), history-aware Smart Quick Picks (`RDAMVM`), Smart Auto-Pause across tabs, Sleep Timer (`15m / 30m / 60m / End`), 3-band Web Audio EQ (`Flat / Bass / Vocal / Late Night`), Auto-Radio, lazy LRCLIB synced lyrics, public Spotify & YTM playlist import, 60s Auto-Sleep RAM + Stop/Free RAM button, last-track & position persistence across restarts (`music.dat`), and Command Palette `play <query>` quick-play.
+- **Enhanced Ad Blocker & Element Picker (Zap Mode):** Expanded tracker/ad blocklist, YouTube ad-pruning script, per-domain cosmetic Zap Mode rules, per-domain allowlist, and anti-autoplay toggle.
+- **Smarter Tab Sleep Protection:** Unified `is_sleep_protected` guarding active/split panes, audible tabs, pinned tabs, whitelisted domains, and active downloads.
+- **UI/UX Calibration & Accessibility:** WCAG AA/AAA calibrated Monokrom palette (`ThemeStyle` foundation ready for future shape-based themes), semantic Direct2D icons (`Sparkle`, `Clock`, `Focus`), unified left-rail Extensions styling, improved Sleeping/Discarded tab contrast, smart URL navigation on `launara://home`, fixed `Ctrl+J` shortcut label conflict, and inline SVG music controls with docked quick tools.
+
+### Verification
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --all-targets -- -D warnings`: 0 warnings
+- `cargo test --bin launara`: 108/108 PASS
+- Standalone installer: `launara-setup.exe` + `SHA256SUMS.txt` (SHA-256 verified, zero ZIP archives)
+
 ## v2.1.1
 
 ### Security & Stability Hotfixes

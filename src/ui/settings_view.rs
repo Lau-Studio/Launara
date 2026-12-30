@@ -266,18 +266,16 @@ pub(super) fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsG
             cards.push(rect(left, card2_top, right, y));
             y += s(20);
         }
-        // 3: Privasi & Izin — 3 kartu terpisah (Pemblokir & Koneksi, Situs & Media, Data Browsing)
+        // 3: Privasi & Izin — 3 kartu terpisah (Koneksi & Privasi, Situs & Media, Data Browsing)
         3 => {
-            // Kartu 1: Pemblokir & Koneksi
+            // Kartu 1: Koneksi & Privasi
             let card_net = y;
             y += s(16);
             headers.push((
-                tr(app, "Pemblokir & Koneksi", "Blocker & Connection").to_string(),
+                tr(app, "Koneksi & Privasi", "Connection & Privacy").to_string(),
                 rect(in_l, y, in_r, y + s(28)),
             ));
             y += s(34);
-            hits.push((Hit::BlockTrackersToggle, rect(in_l, y, in_r, y + row_h)));
-            y += row_h;
             hits.push((Hit::ForceHttpsToggle, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::StripTrackersToggle, rect(in_l, y, in_r, y + row_h)));
@@ -317,32 +315,82 @@ pub(super) fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsG
             hits.push((Hit::ClearData, rect(in_l, y, in_r, y + row_h)));
             y += row_h + s(12);
             cards.push(rect(left, card_clr, right, y));
+            y += s(20);
+        }
+        // 4: Adblock — 3 kartu terpisah (Perlindungan Iklan, Whitelist, Aturan Zap Mode)
+        4 => {
+            // Kartu 1: Perlindungan Iklan
+            let card_ab = y;
+            y += s(16);
+            headers.push((
+                tr(app, "Perlindungan Iklan", "Ad Protection").to_string(),
+                rect(in_l, y, in_r, y + s(28)),
+            ));
+            y += s(34);
+            hits.push((Hit::BlockTrackersToggle, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::AdblockStatsInfo, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((
+                Hit::OpenExtensionsFromAdblock,
+                rect(in_l, y, in_r, y + row_h),
+            ));
+            y += row_h + s(12);
+            cards.push(rect(left, card_ab, right, y));
             y += s(16);
 
-            if !app.adblock_allow.is_empty() {
-                let card2_top = y;
-                y += s(16);
-                headers.push((
-                    tr(
-                        app,
-                        "Pengecualian blokir pelacak (popup anti-adblock)",
-                        "Tracker blocker exceptions (anti-adblock sites)",
-                    )
-                    .to_string(),
-                    rect(in_l, y, in_r, y + s(28)),
-                ));
-                y += s(34);
+            // Kartu 2: Pengecualian Situs (Whitelist)
+            let card_wl = y;
+            y += s(16);
+            headers.push((
+                tr(app, "Pengecualian Situs (Whitelist)", "Whitelisted Sites").to_string(),
+                rect(in_l, y, in_r, y + s(28)),
+            ));
+            y += s(34);
+            if app.adblock_allow.is_empty() {
+                hits.push((Hit::AdblockAllowEmpty, rect(in_l, y, in_r, y + s(36))));
+                y += s(36);
+            } else {
                 for (i, _) in app.adblock_allow.iter().enumerate() {
                     hits.push((Hit::AdblockAllowDelete(i), rect(in_l, y, in_r, y + s(36))));
                     y += s(36);
                 }
-                y += s(10);
-                cards.push(rect(left, card2_top, right, y));
-                y += s(20);
             }
+            y += s(12);
+            cards.push(rect(left, card_wl, right, y));
+            y += s(16);
+
+            // Kartu 3: Aturan Zap Mode
+            let card_zap = y;
+            y += s(16);
+            let zap_header = if app.adblock_rules.is_empty() {
+                tr(app, "Aturan Zap Mode", "Zap Mode Rules").to_string()
+            } else {
+                format!(
+                    "{} ({})",
+                    tr(app, "Aturan Zap Mode", "Zap Mode Rules"),
+                    app.adblock_rules.len()
+                )
+            };
+            headers.push((zap_header, rect(in_l, y, in_r, y + s(28))));
+            y += s(34);
+            if app.adblock_rules.is_empty() {
+                hits.push((Hit::AdblockRulesEmpty, rect(in_l, y, in_r, y + s(36))));
+                y += s(36);
+            } else {
+                for (i, _) in app.adblock_rules.iter().enumerate() {
+                    hits.push((Hit::AdblockRuleDelete(i), rect(in_l, y, in_r, y + s(36))));
+                    y += s(36);
+                }
+                hits.push((Hit::AdblockRulesClearAll, rect(in_l, y, in_r, y + row_h)));
+                y += row_h;
+            }
+            y += s(12);
+            cards.push(rect(left, card_zap, right, y));
+            y += s(20);
         }
-        // 4: AI
-        4 => {
+        // 5: AI
+        5 => {
             let card_top = y;
             y += s(16);
             headers.push((
@@ -372,7 +420,7 @@ pub(super) fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsG
             cards.push(rect(left, card_top, right, y));
             y += s(20);
         }
-        // 5: Data & Tentang — dipecah menjadi 4 kartu terpisah agar rapi & mudah dipindai
+        // 6: Data & Tentang — dipecah menjadi 4 kartu terpisah agar rapi & mudah dipindai
         _ => {
             // Kartu 1: Pembaruan & Tentang (paling atas agar langsung terlihat)
             let card_upd = y;
@@ -761,6 +809,9 @@ fn draw_settings_pixel_art(p: &mut Painter, banner: &RECT, app: &App, tab: usize
     const ART_PRIVACY: [i32; 24] = [
         1, 2, 2, 4, 4, 3, 5, 6, 7, 8, 9, 9, 9, 8, 7, 6, 5, 3, 4, 4, 2, 2, 1, 1,
     ];
+    const ART_ADBLOCK: [i32; 24] = [
+        1, 1, 3, 5, 7, 8, 8, 7, 5, 4, 6, 9, 9, 6, 4, 5, 7, 8, 8, 7, 5, 3, 1, 1,
+    ];
     const ART_AI: [i32; 24] = [
         1, 1, 3, 2, 4, 6, 4, 3, 5, 8, 6, 9, 6, 8, 5, 3, 4, 6, 4, 2, 3, 2, 1, 1,
     ];
@@ -773,7 +824,8 @@ fn draw_settings_pixel_art(p: &mut Painter, banner: &RECT, app: &App, tab: usize
         1 => &ART_SEARCH,
         2 => &ART_MEMORY,
         3 => &ART_PRIVACY,
-        4 => &ART_AI,
+        4 => &ART_ADBLOCK,
+        5 => &ART_AI,
         _ => &ART_DATA,
     };
 
@@ -803,8 +855,9 @@ fn draw_settings_pixel_art(p: &mut Painter, banner: &RECT, app: &App, tab: usize
             1 => cells >= 7 && col % 3 == 0,
             2 => cells >= 6 && col % 2 == 1,
             3 => cells >= 7 && col % 2 == 0,
-            4 => cells >= 5 && col % 3 == 1,
-            5 => cells >= 5 && col % 2 == 0,
+            4 => cells >= 6 && col % 3 == 0,
+            5 => cells >= 5 && col % 3 == 1,
+            6 => cells >= 5 && col % 2 == 0,
             _ => cells >= 6 && col % 2 == 0,
         };
         if show_dot {
@@ -822,7 +875,7 @@ fn draw_settings_pixel_art(p: &mut Painter, banner: &RECT, app: &App, tab: usize
     }
 
     // Aksen bintang/partikel piksel melayang halus di langit untuk tab Pencarian & AI.
-    if tab == 1 || tab == 4 {
+    if tab == 1 || tab == 5 {
         let dot = (step / 2).max(3);
         for &(cx_frac, cy_steps) in &[(0.18f32, 2), (0.42, 1), (0.76, 2), (0.88, 3)] {
             let px = left + (width as f32 * cx_frac) as i32;
@@ -871,6 +924,7 @@ pub(super) fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors
             tr(app, "Awal & Pencarian", "Startup & Search"),
             tr(app, "Mode Hemat & RAM", "Memory Saver"),
             tr(app, "Privasi & Izin", "Privacy & Permissions"),
+            "Adblock",
             "AI",
             tr(app, "Data & Tentang", "Data & About"),
         ];
@@ -966,11 +1020,19 @@ pub(super) fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors
                     tr(app, "Privasi & Izin", "Privacy & Permissions"),
                     tr(
                         app,
-                        "Pemblokir iklan, DNS over HTTPS, dan izin situs",
-                        "Ad blocker, DNS over HTTPS, and site permissions",
+                        "HTTPS, DNS over HTTPS, izin situs, dan data browsing",
+                        "HTTPS, DNS over HTTPS, site permissions, and browsing data",
                     ),
                 ),
                 4 => (
+                    "Adblock",
+                    tr(
+                        app,
+                        "Pemblokir iklan, filter YouTube, whitelist, dan aturan Zap",
+                        "Ad blocker, YouTube filter, whitelist, and Zap rules",
+                    ),
+                ),
+                5 => (
                     tr(app, "Asisten AI", "AI Assistant"),
                     tr(
                         app,
@@ -1284,11 +1346,51 @@ pub(super) fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors
                 r,
                 tr(
                     app,
-                    "Blokir pelacak & iklan ringan",
-                    "Block trackers & light ads",
+                    "Blokir iklan & pelacak (termasuk YouTube)",
+                    "Block ads & trackers (including YouTube)",
                 ),
                 app.block_trackers,
                 hover,
+                c,
+            ),
+            Hit::AdblockStatsInfo => {
+                let left = format!(
+                    "{} {} + {}",
+                    settings::TRACKER_AD_DOMAINS.len(),
+                    tr(app, "domain filter", "filter domains"),
+                    tr(
+                        app,
+                        "mitigasi YouTube 2-lapis",
+                        "2-layer YouTube mitigation"
+                    )
+                );
+                let right = format!(
+                    "{} {}",
+                    crate::webview::blocked_tracker_count(),
+                    tr(app, "diblokir sesi ini", "blocked this session")
+                );
+                setting_row(p, app, r, &left, &right, false, c);
+            }
+            Hit::OpenExtensionsFromAdblock => setting_row(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Butuh blokir ekstra? Pasang uBlock Origin Lite",
+                    "Need extra blocking? Install uBlock Origin Lite",
+                ),
+                tr(app, "Buka Ekstensi", "Open Extensions"),
+                hover,
+                c,
+            ),
+            Hit::AdblockAllowEmpty => setting_row(
+                p,
+                app,
+                r,
+                tr(app, "Belum ada situs dikecualikan", "No whitelisted sites"),
+                tr(app, "Atur dari panel RAM", "Manage from RAM panel"),
+                false,
                 c,
             ),
             Hit::AdblockAllowDelete(i) => {
@@ -1303,6 +1405,60 @@ pub(super) fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors
                         "klik untuk aktifkan blokir lagi",
                         "click to re-enable blocking",
                     ),
+                    hover,
+                    c,
+                );
+            }
+            Hit::AdblockRulesEmpty => setting_row(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Belum ada elemen yang di-Zap",
+                    "No zapped elements yet",
+                ),
+                tr(
+                    app,
+                    "Gunakan Zap Elemen di panel RAM",
+                    "Use Zap Element in RAM panel",
+                ),
+                false,
+                c,
+            ),
+            Hit::AdblockRuleDelete(i) => {
+                let label = app
+                    .adblock_rules
+                    .get(i)
+                    .map(|(dom, sel)| {
+                        let short_sel = if sel.chars().count() > 36 {
+                            let mut s: String = sel.chars().take(36).collect();
+                            s.push_str("...");
+                            s
+                        } else {
+                            sel.clone()
+                        };
+                        format!("{dom} — {short_sel}")
+                    })
+                    .unwrap_or_default();
+                setting_row(
+                    p,
+                    app,
+                    r,
+                    &label,
+                    tr(app, "klik untuk hapus", "click to remove"),
+                    hover,
+                    c,
+                );
+            }
+            Hit::AdblockRulesClearAll => {
+                let right = format!("{} {}", app.adblock_rules.len(), tr(app, "aturan", "rules"));
+                setting_row(
+                    p,
+                    app,
+                    r,
+                    tr(app, "Hapus semua aturan Zap", "Clear all Zap rules"),
+                    &right,
                     hover,
                     c,
                 );

@@ -159,7 +159,11 @@ pub fn draw_popup(p: &mut Painter, app: &App) {
             if app.confirm_delete_ruang == Some(*id) {
                 p.round_fill(del, 6.0, c.deep);
                 p.text(
-                    "Hapus?",
+                    if app.language.is_en() {
+                        "Delete?"
+                    } else {
+                        "Hapus?"
+                    },
                     del,
                     0xffffff,
                     12.0,

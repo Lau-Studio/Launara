@@ -18,6 +18,10 @@ pub(super) fn handle_shortcut(app: &mut App, vk: usize) -> bool {
             return true;
         }
         if vk == VK_ESCAPE.0 as usize && focus == app.hwnd {
+            if crate::webview::is_zap_picker_armed() {
+                app.cancel_element_picker();
+                return true;
+            }
             if app.settings_open {
                 app.settings_open = false;
                 app.layout_children();
@@ -117,6 +121,11 @@ pub(super) fn dispatch_browser_shortcut(
                 }
                 true
             }
+            (false, false, 0x1B) if !shift && webview::is_zap_picker_armed() => {
+                // Esc saat Zap Mode aktif: batalkan Element Picker dari WebView2/iframe.
+                app.cancel_element_picker();
+                true
+            }
             (true, false, 0x21) => {
                 // Ctrl+PgUp: tab sebelumnya.
                 let vis = app.visible_tabs();
@@ -213,6 +222,15 @@ pub(super) fn dispatch_browser_shortcut(
                 app.new_burn_tab();
                 true
             }
+            (true, false, 0x48) if !shift => {
+                // Ctrl+H: buka/tutup panel Riwayat & Jejak.
+                if app.panel_open && app.panel_tab == PanelTab::Jejak {
+                    app.hide_panel();
+                } else {
+                    app.show_panel(PanelTab::Jejak);
+                }
+                true
+            }
             (true, false, 0x45) if shift => {
                 // Ctrl+Shift+E: buka/tutup panel Ekstensi.
                 if app.panel_open && app.panel_tab == PanelTab::Ekstensi {
@@ -278,6 +296,8 @@ pub(super) fn dispatch_browser_shortcut(
                 } else {
                     app.sidebar_open = !app.sidebar_open;
                     app.ruang_menu_open = false;
+                    app.sync_peek_timer();
+                    app.sync_peek();
                     app.layout_children();
                     app.invalidate();
                 }

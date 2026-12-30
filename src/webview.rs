@@ -26,11 +26,11 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PERMISSION_KIND,
-    COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
-    COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER, COREWEBVIEW2_PROCESS_FAILED_KIND,
-    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
+    COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+    COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK,
+    COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT, COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER,
+    COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
     COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE, COREWEBVIEW2_PROCESS_KIND,
     COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED, COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
@@ -54,9 +54,10 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT,
 };
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, BrowserExtensionEnableCompletedHandler,
-    BrowserExtensionRemoveCompletedHandler, BytesReceivedChangedEventHandler,
-    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, CoTaskMemPWSTR,
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    BrowserExtensionEnableCompletedHandler, BrowserExtensionRemoveCompletedHandler,
+    BytesReceivedChangedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
+    ClearBrowsingDataCompletedHandler, CoTaskMemPWSTR,
     ContainsFullScreenElementChangedEventHandler, ContextMenuRequestedEventHandler,
     CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, CustomItemSelectedEventHandler,
@@ -83,6 +84,10 @@ pub const ACCEL_ALT: isize = 4;
 /// Pintasan tingkat browser yang tetap aktif walau fokus di dalam WebView2.
 /// Sengaja tidak mencegat Ctrl+C/V/X/A/Z atau tombol ketik halaman.
 pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
+    if !ctrl && !shift && !alt && vk == 0x1B && is_zap_picker_armed() {
+        // Esc saat Element Picker (Zap Mode) aktif membatalkan picker walau fokus di iframe.
+        return true;
+    }
     if !ctrl && !alt && matches!(vk, 0x74 | 0x75 | 0x7A) {
         // F5 (muat ulang) / F6 (fokus chrome) / F11 (fullscreen browser)
         return true;
@@ -92,8 +97,8 @@ pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bo
             0x09 | 0x21 | 0x22 => true,    // Ctrl+Tab (+Shift), Ctrl+PgUp, Ctrl+PgDn
             0x31..=0x39 if !shift => true, // Ctrl+1..9 (lompat tab)
             0x42 | 0x54 | 0x4B | 0x50 => true, // B, T, K, P (aktif baik tanpa maupun dengan Shift)
-            0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x4A | 0xBC if !shift => true, // W, L, R, D, F, J, ',' (tanpa Shift agar Ctrl+Shift+F/J/R tetap milik halaman/DevTools)
-            0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true,                  // Zoom + / - / 0
+            0x57 | 0x4C | 0x52 | 0x44 | 0x46 | 0x48 | 0x4A | 0xBC if !shift => true, // W, L, R, D, F, H (History), J, ',' (tanpa Shift agar Ctrl+Shift+F/H/J/R tetap milik halaman/DevTools)
+            0xBB | 0x6B | 0xBD | 0x6D | 0x30 | 0x60 => true, // Zoom + / - / 0
             0x41 | 0x45 | 0x4E | 0x47 | 0x53 | 0x55 if shift => true, // Ctrl+Shift+A, E (Extensions), N (InPrivate), G (Tab Group), S (Split View), U (Burn Tab)
             _ => false,
         };
@@ -105,6 +110,27 @@ pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bo
 }
 
 static PANEL_MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static MUSIC_TAB_IDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<usize>>> =
+    std::sync::OnceLock::new();
+
+pub fn set_music_tab(tab_id: usize, is_music: bool) {
+    let lock =
+        MUSIC_TAB_IDS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    if let Ok(mut set) = lock.lock() {
+        if is_music {
+            set.insert(tab_id);
+        } else {
+            set.remove(&tab_id);
+        }
+    }
+}
+
+fn is_music_tab(tab_id: usize) -> bool {
+    MUSIC_TAB_IDS
+        .get()
+        .and_then(|m| m.lock().ok())
+        .is_some_and(|set| set.contains(&tab_id))
+}
 
 pub fn take_panel_messages() -> Vec<String> {
     match PANEL_MESSAGES.lock() {
@@ -298,6 +324,7 @@ pub fn take_nav_errors() -> Vec<(usize, i32)> {
 pub fn build_chromium_args(ram_cache: bool, no_gpu: bool) -> String {
     let mut args = String::from(
         "--process-per-site \
+         --autoplay-policy=no-user-gesture-required \
          --disable-background-networking \
          --disable-component-update \
          --disable-sync \
@@ -672,6 +699,53 @@ static PERMISSION_DECISIONS: std::sync::Mutex<Vec<(String, i32, bool)>> =
 static BLOCKER_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static BLOCKER_ALLOW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static BLOCKED_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TAB_BLOCKED_COUNTS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<usize, u64>>,
+> = std::sync::OnceLock::new();
+static ZAP_PICKER_TARGET: std::sync::Mutex<Option<(usize, String)>> = std::sync::Mutex::new(None);
+
+fn inc_tab_blocked(tab_id: usize) {
+    let map =
+        TAB_BLOCKED_COUNTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(mut m) = map.lock() {
+        *m.entry(tab_id).or_insert(0) += 1;
+    }
+}
+
+pub fn tab_blocked_count(tab_id: usize) -> u64 {
+    TAB_BLOCKED_COUNTS
+        .get()
+        .and_then(|map| map.lock().ok().and_then(|m| m.get(&tab_id).copied()))
+        .unwrap_or(0)
+}
+
+pub fn reset_tab_blocked_count(tab_id: usize) {
+    if let Some(map) = TAB_BLOCKED_COUNTS.get() {
+        if let Ok(mut m) = map.lock() {
+            m.remove(&tab_id);
+        }
+    }
+}
+
+pub fn arm_zap_picker(tab_id: usize, host: String) {
+    if let Ok(mut target) = ZAP_PICKER_TARGET.lock() {
+        *target = Some((tab_id, host));
+    }
+}
+
+pub fn disarm_zap_picker() -> Option<usize> {
+    ZAP_PICKER_TARGET
+        .lock()
+        .ok()
+        .and_then(|mut target| target.take().map(|(id, _)| id))
+}
+
+pub fn is_zap_picker_armed() -> bool {
+    ZAP_PICKER_TARGET
+        .lock()
+        .map(|g| g.is_some())
+        .unwrap_or(false)
+}
 static PRIVACY_FORCE_HTTPS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static PRIVACY_STRIP_TRACKERS: std::sync::atomic::AtomicBool =
@@ -697,9 +771,227 @@ pub fn set_privacy_flags(force_https: bool, strip_trackers: bool, password_autos
 /// masuk daftar pengecualian whitelist Launara.
 pub const COSMETIC_AD_HIDE_JS: &str = r#"(function(){
 if(window.__launaraCosmetic)return;window.__launaraCosmetic=1;
-const css="ins.adsbygoogle,[id^='google_ads_iframe'],[id^='div-gpt-ad'],[data-ad-slot],[data-ad-client],.adsbygoogle,.ad-slot,.ad-banner,.ad-container,.sponsored-ad,ytd-ad-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,#masthead-ad{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;}";
+const css="ins.adsbygoogle,[id^='google_ads_iframe'],[id^='div-gpt-ad'],[data-ad-slot],[data-ad-client],.adsbygoogle,.ad-slot,.ad-banner,.ad-container,.sponsored-ad,ytd-ad-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,ytd-action-companion-ad-renderer,ytd-in-feed-ad-layout-renderer,ytd-promoted-video-renderer,ytd-banner-promo-renderer,#masthead-ad,#player-ads,.ytp-ad-overlay-container,.ytp-ad-message-container{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;}";
 try{if(document.adoptedStyleSheets){const s=new CSSStyleSheet();s.replaceSync(css);document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];return;}}catch(e){}
 try{const st=document.createElement('style');st.id='launara-cosmetic-css';st.textContent=css;(document.head||document.documentElement).appendChild(st);}catch(e){}
+})();"#;
+
+/// Bangun skrip document-start YouTube sesuai status Adblock & daftar whitelist
+/// (termasuk pengecualian subdomain seperti `music.youtube.com` / `m.youtube.com`).
+pub fn build_yt_doc_start_js(enabled: bool, allow: &[String]) -> Option<String> {
+    if !enabled || crate::settings::is_whitelisted(allow, "https://youtube.com/") {
+        return None;
+    }
+    let skip_hosts: Vec<String> = allow
+        .iter()
+        .filter_map(|raw| {
+            let norm = crate::settings::normalize_domain(raw)?;
+            if crate::settings::is_youtube_host(&format!("https://{norm}/")) {
+                Some(format!("\"{}\"", norm.to_ascii_lowercase()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let skip_js = skip_hosts.join(",");
+    Some(format!(
+        r#"(function(){{
+const h=location.hostname.toLowerCase();
+if(!/^(?:[\w-]+\.)?youtube\.com$/.test(h))return;
+const skip=[{skip_js}];
+if(skip.some(d=>h===d||h.endsWith('.'+d)))return;
+if(window.__launaraYtDocStart)return;window.__launaraYtDocStart=1;
+const prune=o=>{{
+  if(!o||typeof o!=='object')return o;
+  try{{delete o.adPlacements;delete o.playerAds;delete o.adSlots;}}catch(_){{}}
+  return o;
+}};
+try{{
+  let _ipr=prune(window.ytInitialPlayerResponse);
+  Object.defineProperty(window,'ytInitialPlayerResponse',{{
+    configurable:true,
+    get(){{return _ipr;}},
+    set(v){{_ipr=prune(v);}}
+  }});
+}}catch(_){{}}
+try{{
+  const origFetch=window.fetch;
+  if(typeof origFetch==='function'){{
+    window.fetch=function(input,init){{
+      const url=typeof input==='string'?input:(input&&input.url)||'';
+      const p=origFetch.apply(this,arguments);
+      if(!url.includes('/youtubei/v1/player'))return p;
+      return p.then(async res=>{{
+        try{{
+          const ct=(res.headers&&res.headers.get('content-type'))||'';
+          if(!ct.includes('json'))return res;
+          const clone=res.clone();
+          const data=prune(await clone.json());
+          const hdr=new Headers(res.headers);
+          hdr.delete('content-encoding');
+          hdr.delete('content-length');
+          return new Response(JSON.stringify(data),{{status:res.status,statusText:res.statusText,headers:hdr}});
+        }}catch(_){{return res;}}
+      }});
+    }};
+  }}
+}}catch(_){{}}
+}})();"#
+    ))
+}
+
+/// YouTube Ad-Mitigation ringan event-driven (`MutationObserver` throttled 80ms +
+/// event media `<video>` + `yt-navigate-finish`, tanpa `setInterval`).
+/// Otomatis klik tombol Skip, bisukan + percepat 16x + lompati akhir `.ad-showing`,
+/// serta tutup overlay promo / popup enforcement anti-adblock.
+pub const YOUTUBE_AD_MITIGATION_JS: &str = r#"(function(){
+if(window.__launaraYtAd)return;window.__launaraYtAd=1;
+let savedMuted=null,savedRate=null,pending=false;
+const bindVideo=video=>{
+  if(!video||video.__launaraBound)return;
+  video.__launaraBound=1;
+  ['loadedmetadata','durationchange','playing'].forEach(ev=>{
+    video.addEventListener(ev,sched,{passive:true});
+  });
+  video.addEventListener('timeupdate',()=>{
+    const p=document.querySelector('#movie_player');
+    if(savedMuted!==null||savedRate!==null||(p&&(p.classList.contains('ad-showing')||p.classList.contains('ad-interrupting')))){
+      sched();
+    }
+  },{passive:true});
+};
+const run=()=>{
+  const player=document.querySelector('#movie_player');
+  const video=document.querySelector('video.html5-main-video');
+  bindVideo(video);
+  document.querySelectorAll('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button,.ytp-skip-ad-button__text,.ytp-ad-overlay-close-button').forEach(btn=>{try{btn.click();}catch(_){}});
+  const adShowing=!!(player&&(player.classList.contains('ad-showing')||player.classList.contains('ad-interrupting')));
+  if(adShowing&&video){
+    if(savedMuted===null)savedMuted=video.muted;
+    if(savedRate===null)savedRate=video.playbackRate||1;
+    try{
+      video.muted=true;
+      video.playbackRate=16;
+      if(isFinite(video.duration)&&video.duration>0&&video.currentTime<video.duration-0.1){
+        video.currentTime=video.duration;
+      }
+    }catch(_){}
+  }else if(!adShowing&&video&&(savedMuted!==null||savedRate!==null)){
+    try{
+      if(savedMuted!==null)video.muted=savedMuted;
+      if(savedRate!==null)video.playbackRate=savedRate;
+    }catch(_){}
+    savedMuted=null;savedRate=null;
+  }
+  document.querySelectorAll('tp-yt-paper-dialog').forEach(d=>{
+    if(d.querySelector('ytd-enforcement-message-view-model')){
+      try{d.style.display='none';const dismiss=d.querySelector('#dismiss-button,button[aria-label="Close"]');if(dismiss)dismiss.click();}catch(_){}
+    }
+  });
+};
+const sched=()=>{if(pending)return;pending=true;setTimeout(()=>{pending=false;run();},80);};
+const root=document.documentElement||document.body;
+if(root){
+  const obs=new MutationObserver(sched);
+  obs.observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+}
+window.addEventListener('yt-navigate-finish',sched,{passive:true});
+run();
+})();"#;
+
+/// Element Picker (Zap Mode) monokrom untuk menyembunyikan banner/popup permanen per domain.
+pub const ELEMENT_PICKER_JS: &str = r#"(function(){
+if(window.__launaraZapCleanup){window.__launaraZapCleanup();}
+const esc=s=>window.CSS&&CSS.escape?CSS.escape(s):s.replace(/[^a-zA-Z0-9_-]/g,'\\$&');
+const selfSel=el=>{
+  if(!el||el===document.body||el===document.documentElement)return '';
+  if(el.id&&!/^\d/.test(el.id)&&el.id.length<64)return '#'+esc(el.id);
+  const tag=el.tagName.toLowerCase();
+  if(typeof el.className==='string'){
+    const cls=el.className.trim().split(/\s+/).filter(c=>c&&c.length<40&&!/^[0-9]/.test(c)).slice(0,2);
+    if(cls.length)return tag+'.'+cls.map(esc).join('.');
+  }
+  return '';
+};
+const makeSel=el=>{
+  if(!el||el===document.body||el===document.documentElement)return '';
+  const direct=selfSel(el);
+  if(direct)return direct;
+  const tag=el.tagName.toLowerCase();
+  const p=el.parentElement;
+  let nth='';
+  if(p){
+    const same=[...p.children].filter(c=>c.tagName===el.tagName);
+    if(same.length>1)nth=':nth-of-type('+(same.indexOf(el)+1)+')';
+  }
+  let cur=p;
+  for(let i=0;i<5&&cur&&cur!==document.body&&cur!==document.documentElement;i++,cur=cur.parentElement){
+    const ps=selfSel(cur);
+    if(ps)return ps+' '+tag+nth;
+  }
+  return '';
+};
+const banner=document.createElement('div');
+banner.id='__launara-zap-banner';
+banner.style.cssText='position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;background:#111;color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:6px 10px 6px 14px;font:600 12px/1.2 Segoe UI,sans-serif;display:flex;align-items:center;gap:10px;pointer-events:auto;box-shadow:0 6px 24px rgba(0,0,0,.4)';
+const label=document.createElement('span');
+label.textContent='Launara Zap Mode — Click element to hide';
+const cancelBtn=document.createElement('button');
+cancelBtn.id='__launara-zap-cancel';
+cancelBtn.type='button';
+cancelBtn.textContent='Cancel (Esc)';
+cancelBtn.style.cssText='background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.28);border-radius:999px;padding:3px 9px;font:600 11px/1.2 Segoe UI,sans-serif;cursor:pointer';
+banner.appendChild(label);
+banner.appendChild(cancelBtn);
+(document.body||document.documentElement).appendChild(banner);
+let lastEl=null,prevOutline='';
+const clearHover=()=>{if(lastEl){try{lastEl.style.outline=prevOutline;}catch(_){}lastEl=null;}};
+const onMove=e=>{
+  const t=e.target;
+  if(!t||t===banner||banner.contains(t)||t===document.body||t===document.documentElement)return;
+  if(t===lastEl)return;
+  clearHover();
+  lastEl=t;
+  prevOutline=t.style.outline||'';
+  t.style.outline='2px solid #fff';
+};
+const cleanup=()=>{
+  clearHover();
+  banner.remove();
+  document.removeEventListener('mousemove',onMove,true);
+  document.removeEventListener('click',onClick,true);
+  document.removeEventListener('keydown',onKey,true);
+  window.removeEventListener('keydown',onKey,true);
+  window.__launaraZapCleanup=null;
+};
+const cancel=()=>{
+  cleanup();
+  try{window.chrome.webview.postMessage('adblock:zap_cancel');}catch(_){}
+};
+cancelBtn.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();cancel();},true);
+const onClick=e=>{
+  const t=e.target;
+  if(!t||t===banner||banner.contains(t))return;
+  e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();
+  const sel=makeSel(t);
+  cleanup();
+  if(sel){
+    try{t.style.setProperty('display','none','important');}catch(_){}
+    try{window.chrome.webview.postMessage('adblock:zap:'+sel);}catch(_){}
+  }else{
+    try{window.chrome.webview.postMessage('adblock:zap_cancel');}catch(_){}
+  }
+};
+const onKey=e=>{
+  if(e.key==='Escape'){
+    e.preventDefault();e.stopPropagation();cancel();
+  }
+};
+document.addEventListener('mousemove',onMove,true);
+document.addEventListener('click',onClick,true);
+document.addEventListener('keydown',onKey,true);
+window.addEventListener('keydown',onKey,true);
+window.__launaraZapCleanup=cleanup;
 })();"#;
 
 /// Skrip blokir autoplay media (event-driven, pause media yang mulai otomatis
@@ -985,6 +1277,18 @@ pub fn take_download_updates() -> Vec<DownloadItem> {
         Ok(mut q) => std::mem::take(&mut *q),
         Err(_) => Vec::new(),
     }
+}
+
+/// True bila masih ada unduhan yang sedang berjalan (tidak sedang di-pause).
+pub fn has_unpaused_downloads() -> bool {
+    let paused = DOWNLOAD_PAUSED
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default();
+    DOWNLOAD_OPS
+        .lock()
+        .map(|ops| ops.iter().any(|(id, _)| !paused.contains(id)))
+        .unwrap_or(false)
 }
 
 /// True bila masih ada unduhan yang sedang berjalan.
@@ -1439,6 +1743,91 @@ pub struct TabView {
     token_history_changed: i64,
     token_nav_starting: i64,
     token_web_msg: i64,
+    yt_script: std::sync::Arc<std::sync::Mutex<YtDocScriptState>>,
+}
+
+#[derive(Default)]
+struct YtDocScriptState {
+    desired: Option<String>,
+    registered_id: Option<String>,
+    registered_js: Option<String>,
+    in_flight: bool,
+}
+
+fn reconcile_yt_doc_script(
+    webview: ICoreWebView2,
+    slot: std::sync::Arc<std::sync::Mutex<YtDocScriptState>>,
+) {
+    let remove_id = {
+        let Ok(mut g) = slot.lock() else {
+            return;
+        };
+        if g.in_flight {
+            return;
+        }
+        if g.registered_id.is_some() && g.registered_js != g.desired {
+            g.registered_js = None;
+            g.registered_id.take()
+        } else {
+            None
+        }
+    };
+    if let Some(old_id) = remove_id {
+        let wide = CoTaskMemPWSTR::from(old_id.as_str());
+        unsafe {
+            let _ = webview.RemoveScriptToExecuteOnDocumentCreated(*wide.as_ref().as_pcwstr());
+        }
+    }
+    let add_js = {
+        let Ok(mut g) = slot.lock() else {
+            return;
+        };
+        if g.in_flight || g.registered_id.is_some() {
+            return;
+        }
+        match g.desired.clone() {
+            Some(js) => {
+                g.in_flight = true;
+                js
+            }
+            None => return,
+        }
+    };
+    let wv_cb = webview.clone();
+    let slot_cb = slot.clone();
+    let js_cb = add_js.clone();
+    let js_wide = CoTaskMemPWSTR::from(add_js.as_str());
+    let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+        move |hr, id_pwstr| {
+            let need_reconcile = if let Ok(mut g) = slot_cb.lock() {
+                g.in_flight = false;
+                if hr.is_ok() {
+                    let id = id_pwstr.to_string();
+                    if !id.is_empty() {
+                        g.registered_id = Some(id);
+                        g.registered_js = Some(js_cb.clone());
+                    }
+                }
+                g.desired != g.registered_js
+            } else {
+                false
+            };
+            if need_reconcile {
+                reconcile_yt_doc_script(wv_cb.clone(), slot_cb.clone());
+            }
+            Ok(())
+        },
+    ));
+    unsafe {
+        if webview
+            .AddScriptToExecuteOnDocumentCreated(*js_wide.as_ref().as_pcwstr(), &handler)
+            .is_err()
+        {
+            if let Ok(mut g) = slot.lock() {
+                g.in_flight = false;
+            }
+        }
+    }
 }
 
 /// Buat environment WebView2 bersama untuk semua tab dengan flag
@@ -1628,6 +2017,7 @@ pub fn create_tab_view(
                         if args.IsUserInitiated(&mut user_init).is_ok() && !user_init.as_bool() {
                             let _ = args.SetHandled(true);
                             BLOCKED_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            inc_tab_blocked(tab_id);
                             return Ok(());
                         }
                         let mut pwstr = PWSTR::null();
@@ -1766,6 +2156,20 @@ pub fn create_tab_view(
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
             );
         }
+        for pat in crate::settings::YOUTUBE_AD_URL_FILTERS {
+            let filter = CoTaskMemPWSTR::from(*pat);
+            let _ = webview.AddWebResourceRequestedFilter(
+                *filter.as_ref().as_pcwstr(),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            );
+        }
+        for pat in crate::settings::AD_URL_PATH_FILTERS {
+            let filter = CoTaskMemPWSTR::from(*pat);
+            let _ = webview.AddWebResourceRequestedFilter(
+                *filter.as_ref().as_pcwstr(),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            );
+        }
         let _ = webview.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
                 if !BLOCKER_ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1810,6 +2214,7 @@ pub fn create_tab_view(
                     {
                         let _ = args.SetResponse(&resp);
                         BLOCKED_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        inc_tab_blocked(tab_id);
                     }
                 }
                 Ok(())
@@ -2123,29 +2528,57 @@ pub fn create_tab_view(
     unsafe {
         let _ = webview.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |wv_opt, args| {
-                // Hanya izinkan pesan `ext:install_cws:` dari origin resmi Chrome Web Store.
-                let is_cws_origin = wv_opt
+                let source = wv_opt
                     .and_then(|w| {
                         let mut p = PWSTR::null();
                         w.Source(&mut p).ok().map(|_| webview2_com::take_pwstr(p))
                     })
-                    .map(|u| {
-                        u.starts_with("https://chromewebstore.google.com/")
-                            || u.starts_with("https://chrome.google.com/webstore/")
-                    })
-                    .unwrap_or(false);
-                if !is_cws_origin {
-                    return Ok(());
-                }
+                    .unwrap_or_default();
+                let is_cws_origin = source.starts_with("https://chromewebstore.google.com/")
+                    || source.starts_with("https://chrome.google.com/webstore/");
                 if let Some(args) = args {
                     let mut pw = PWSTR::null();
                     if args.TryGetWebMessageAsString(&mut pw).is_ok() {
                         let s = webview2_com::take_pwstr(pw);
-                        if s.starts_with("ext:install_cws:") {
+                        // Pesan `ext:install_cws:` hanya dari origin resmi Chrome Web Store.
+                        // Pesan `music:` hanya dari tab internal `launara://music` (`about:blank`).
+                        if (is_cws_origin && s.starts_with("ext:install_cws:"))
+                            || (s.starts_with("music:")
+                                && source == "about:blank"
+                                && is_music_tab(tab_id))
+                        {
                             if let Ok(mut q) = PANEL_MESSAGES.lock() {
                                 q.push(s);
                             }
                             let _ = PostMessageW(Some(parent), WM_PANEL_MSG, WPARAM(0), LPARAM(0));
+                        } else if s == "adblock:zap_cancel" {
+                            if let Ok(mut target) = ZAP_PICKER_TARGET.lock() {
+                                if target.as_ref().is_some_and(|(tid, _)| *tid == tab_id) {
+                                    *target = None;
+                                }
+                            }
+                        } else if let Some(sel) = s.strip_prefix("adblock:zap:") {
+                            // Pesan `adblock:zap:` hanya diterima satu kali dari (tab_id, host) yang di-arm.
+                            let armed_host =
+                                ZAP_PICKER_TARGET.lock().ok().and_then(|mut target| {
+                                    let matches = target.as_ref().is_some_and(|(tid, host)| {
+                                        *tid == tab_id
+                                            && crate::settings::host_of(&source).as_deref()
+                                                == Some(host.as_str())
+                                    });
+                                    if matches {
+                                        target.take().map(|(_, host)| host)
+                                    } else {
+                                        None
+                                    }
+                                });
+                            if let Some(host) = armed_host {
+                                if let Ok(mut q) = PANEL_MESSAGES.lock() {
+                                    q.push(format!("adblock:zap:{host}\t{sel}"));
+                                }
+                                let _ =
+                                    PostMessageW(Some(parent), WM_PANEL_MSG, WPARAM(0), LPARAM(0));
+                            }
                         }
                     }
                 }
@@ -2168,6 +2601,12 @@ pub fn create_tab_view(
                 let mut is_redir = windows::core::BOOL(0);
                 if args.IsRedirected(&mut is_redir).is_ok() && is_redir.as_bool() {
                     return Ok(());
+                }
+                reset_tab_blocked_count(tab_id);
+                if let Ok(mut target) = ZAP_PICKER_TARGET.lock() {
+                    if target.as_ref().is_some_and(|(tid, _)| *tid == tab_id) {
+                        *target = None;
+                    }
                 }
                 let mut pwstr = PWSTR::null();
                 let uri = if args.Uri(&mut pwstr).is_ok() {
@@ -2250,7 +2689,16 @@ pub fn create_tab_view(
         token_history_changed,
         token_nav_starting,
         token_web_msg,
+        yt_script: std::sync::Arc::new(std::sync::Mutex::new(YtDocScriptState::default())),
     };
+    let yt_allow = BLOCKER_ALLOW.lock().map(|l| l.clone()).unwrap_or_default();
+    let yt_js = build_yt_doc_start_js(
+        BLOCKER_ENABLED.load(std::sync::atomic::Ordering::Relaxed),
+        &yt_allow,
+    );
+    if yt_js.is_some() {
+        view.sync_yt_doc_script(yt_js);
+    }
     view.apply_privacy_settings(
         BLOCKER_ENABLED.load(std::sync::atomic::Ordering::Relaxed),
         PRIVACY_PASSWORD_AUTOSAVE.load(std::sync::atomic::Ordering::Relaxed),
@@ -2282,9 +2730,26 @@ fn configure_webview_defaults(webview: &ICoreWebView2) {
 }
 
 impl TabView {
+    /// Daftarkan atau lepas skrip document-start pemangkas JSON iklan YouTube secara aman dari race condition.
+    pub fn sync_yt_doc_script(&self, js: Option<String>) {
+        if let Ok(mut g) = self.yt_script.lock() {
+            g.desired = js;
+        }
+        reconcile_yt_doc_script(self.webview.clone(), self.yt_script.clone());
+    }
+
     /// Nonaktifkan halaman error bawaan Edge dan hapus token `Edg/` dari User-Agent.
     fn configure_defaults(&self) {
         configure_webview_defaults(&self.webview);
+    }
+
+    /// Pindahkan fokus keyboard ke konten WebView2 tab ini.
+    pub fn focus(&self) {
+        unsafe {
+            let _ = self
+                .controller
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        }
     }
 
     /// Sinkronkan warna latar bawaan WebView2 (anti white flash) serta
@@ -2989,6 +3454,37 @@ impl PanelView {
         }
     }
 
+    pub fn navigate(&self, url: &str) {
+        let wide = CoTaskMemPWSTR::from(url);
+        unsafe {
+            let _ = self.webview.Navigate(*wide.as_ref().as_pcwstr());
+        }
+    }
+
+    /// Daftarkan skrip `AddScriptToExecuteOnDocumentCreated` secara sinkron
+    /// agar pasti aktif sebelum navigasi pertama pada `PanelView` ini.
+    pub fn add_init_script_sync(&self, js: &str) {
+        let wv = self.webview.clone();
+        let js_owned = js.to_string();
+        let _ = AddScriptToExecuteOnDocumentCreatedCompletedHandler::wait_for_async_operation(
+            Box::new(move |handler| {
+                let wide = CoTaskMemPWSTR::from(js_owned.as_str());
+                unsafe {
+                    wv.AddScriptToExecuteOnDocumentCreated(*wide.as_ref().as_pcwstr(), &handler)
+                        .map_err(webview2_com::Error::WindowsError)
+                }
+            }),
+            Box::new(|_hr, _id| Ok(())),
+        );
+    }
+
+    pub fn run_script(&self, js: &str) {
+        let wide = CoTaskMemPWSTR::from(js);
+        unsafe {
+            let _ = self.webview.ExecuteScript(*wide.as_ref().as_pcwstr(), None);
+        }
+    }
+
     pub fn set_bounds(&self, bounds: RECT) {
         unsafe {
             let _ = self.controller.SetBounds(bounds);
@@ -3027,6 +3523,8 @@ mod tests {
         assert!(is_browser_accelerator(true, false, false, 0x54)); // Ctrl+T
         assert!(is_browser_accelerator(true, false, false, 0x57)); // Ctrl+W
         assert!(is_browser_accelerator(true, false, false, 0x4C)); // Ctrl+L
+        assert!(is_browser_accelerator(true, false, false, 0x48)); // Ctrl+H
+        assert!(!is_browser_accelerator(true, true, false, 0x48)); // Ctrl+Shift+H not intercepted
         assert!(is_browser_accelerator(true, false, false, 0x52)); // Ctrl+R
         assert!(is_browser_accelerator(true, false, false, 0x46)); // Ctrl+F
         assert!(is_browser_accelerator(true, true, false, 0x4B)); // Ctrl+Shift+K
@@ -3236,5 +3734,16 @@ mod tests {
             ),
             (2, false)
         );
+    }
+
+    #[test]
+    fn yt_doc_start_js_respects_root_and_subdomain_whitelist() {
+        assert!(super::build_yt_doc_start_js(false, &[]).is_none());
+        assert!(super::build_yt_doc_start_js(true, &["youtube.com".into()]).is_none());
+        let js = super::build_yt_doc_start_js(true, &["music.youtube.com".into()])
+            .expect("subdomain whitelist should still protect main youtube");
+        assert!(js.contains("\"music.youtube.com\""));
+        assert!(js.contains("hdr.delete('content-encoding')"));
+        assert!(js.contains("hdr.delete('content-length')"));
     }
 }

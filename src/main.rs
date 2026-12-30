@@ -15,6 +15,7 @@ mod hemat;
 mod home_page;
 mod ipc;
 mod migrate;
+mod music;
 mod panel_ui;
 mod prompt;
 mod render;

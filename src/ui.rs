@@ -126,6 +126,12 @@ pub enum Hit {
     BlockAutoplayToggle,
     ClearOnExitToggle,
     AdblockAllowDelete(usize),
+    AdblockStatsInfo,
+    OpenExtensionsFromAdblock,
+    AdblockAllowEmpty,
+    AdblockRuleDelete(usize),
+    AdblockRulesClearAll,
+    AdblockRulesEmpty,
     ClearData,
     OpenDataFolder,
     LanguageChoice(bool),
@@ -152,6 +158,8 @@ pub enum Hit {
     ToggleFullScreen,
     ShortcutRow(usize),
     ZoomChoice(usize),
+    MusicIsland,
+    MusicIslandToggle,
 }
 
 /// Geometri chrome untuk lebar jendela dan keadaan saat ini.
@@ -250,6 +258,8 @@ pub struct Layout {
     pub find_close: Option<RECT>,
     pub suggest_menu: Option<RECT>,
     pub suggest_items: Vec<(usize, RECT)>,
+    pub music_island: Option<RECT>,
+    pub music_island_toggle: Option<RECT>,
     pub chrome_h: i32,
 }
 
@@ -355,12 +365,12 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
     let rx0 = rail_cx - rbtn / 2;
     let toggle_sidebar = rect(rx0, s(44), rx0 + rbtn, s(44) + rbtn);
     let fullscreen_button = rect(rx0, s(82), rx0 + rbtn, s(82) + rbtn);
-    // 5 mode utama di rel kiri: AI(0), Catatan/Kapsul(3), Jejak(2), Pantau(5), Unduhan(7).
+    // 6 mode utama di rel kiri: AI(0), Catatan/Kapsul(3), Jejak(2), Pantau(5), Unduhan(7), Musik(8).
     // Izin tidak jadi ikon permanen — muncul otomatis saat situs minta izin
     // atau lewat Pengaturan -> Privasi & Izin.
     let mut rail_panels = Vec::new();
     if !zen_hidden {
-        for (pos, tab_idx) in [0usize, 3, 2, 5, 7].iter().enumerate() {
+        for (pos, tab_idx) in [0usize, 3, 2, 5, 7, 8].iter().enumerate() {
             let ry = s(124) + pos as i32 * s(38);
             rail_panels.push((*tab_idx, rect(rx0, ry, rx0 + rbtn, ry + rbtn)));
         }
@@ -417,6 +427,8 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         maximize,
         close_window,
         mut chrome_h,
+        music_island,
+        music_island_toggle,
     ) = if let Some(sb) = sidebar_rect {
         sidebar_header = Some(rect(sb.left, 0, sb.right, top_h));
         // Baris 1 sidebar (y=0..34): Ruang aktif di kiri + tombol jendela (— □ ×) di kanan
@@ -451,11 +463,11 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             panel_button.left - s(4),
             nav_y + nb,
         );
-        // Saat sidebar terbuka, ikon Ekstensi ditaruh rapi di rel kiri tepat di bawah Unduhan,
+        // Saat sidebar terbuka, ikon Ekstensi ditaruh rapi di rel kiri tepat di bawah Musik,
         // diikuti ikon ekstensi yang di-pin (maks 4, berhenti sebelum tombol tidur).
         let mut pinned_exts = Vec::new();
         let ext_button = if !zen_hidden {
-            let ry = s(124) + 5 * s(38);
+            let ry = s(124) + rail_panels.len() as i32 * s(38);
             let eb = rect(rx0, ry, rx0 + rbtn, ry + rbtn);
             let mut py = ry + s(38);
             for ext in app
@@ -498,12 +510,19 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             full_h - s(6),
         );
 
-        // Bagian Ruang disematkan di atas meter RAM (dengan tombol '+' inline)
+        // Dynamic Island v2 Pill (hanya muncul saat ada lagu aktif / dimuat).
+        let island_reserve = if app.music.current.is_some() {
+            s(34)
+        } else {
+            0
+        };
+
+        // Bagian Ruang disematkan di atas meter RAM / Dynamic Island (dengan tombol '+' inline)
         let ruang_count = app.ruangs.len().min(5) as i32;
         let adding_ruang = app.edit_mode == EditMode::NewRuang && !app.ruang_menu_open;
         let ruang_section_h =
             s(28) + ruang_count * s(26) + if adding_ruang { s(32) } else { 0 } + s(10);
-        let ruang_top = (meter.top - ruang_section_h).max(address.bottom + s(100));
+        let ruang_top = (meter.top - island_reserve - ruang_section_h).max(address.bottom + s(100));
         sidebar_ruang_header = Some(rect(
             sb.left + s(12),
             ruang_top + s(4),
@@ -582,15 +601,31 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             maximize,
             close_window,
             0,
+            if app.music.current.is_some() {
+                Some(rect(
+                    rail_w + s(8),
+                    meter.top - s(32),
+                    left_w - s(8),
+                    meter.top - s(4),
+                ))
+            } else {
+                None
+            },
+            if app.music.current.is_some() {
+                Some(rect(
+                    left_w - s(32),
+                    meter.top - s(29),
+                    left_w - s(11),
+                    meter.top - s(7),
+                ))
+            } else {
+                None
+            },
         )
     } else {
         // Fallback strip tipis 34px saat sidebar ditutup atau di halaman Pengaturan
-        let nt = rect(
-            rx0,
-            s(88) + 5 * s(38) + s(8),
-            rx0 + rbtn,
-            s(88) + 5 * s(38) + s(8) + rbtn,
-        );
+        let nt_y = s(124) + rail_panels.len() as i32 * s(38) + s(6);
+        let nt = rect(rx0, nt_y, rx0 + rbtn, nt_y + rbtn);
         let rb = rect(rx0, s(44), rx0 + rbtn, s(44) + rbtn);
         let btn = s(24);
         let by = s(5);
@@ -640,6 +675,21 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             left_edge = r.left;
             pinned_exts.push((ext.id.clone(), ext.name.clone(), r));
         }
+        let (music_island, music_island_toggle) =
+            if !zen_hidden && app.music.current.is_some() && left_edge - home.right > s(290) {
+                let island_w = (left_edge - home.right - s(170)).clamp(s(120), s(210));
+                let top_island = rect(left_edge - s(6) - island_w, s(5), left_edge - s(6), s(29));
+                left_edge = top_island.left;
+                let toggle = rect(
+                    top_island.right - s(24),
+                    top_island.top + s(2),
+                    top_island.right - s(2),
+                    top_island.bottom - s(2),
+                );
+                (Some(top_island), Some(toggle))
+            } else {
+                (None, None)
+            };
         let meter = rect(0, 0, 0, 0);
         let address = rect(
             home.right + s(8),
@@ -673,6 +723,8 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             maximize,
             close_window,
             top_h,
+            music_island,
+            music_island_toggle,
         )
     };
 
@@ -734,7 +786,7 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
                 top + s(42),
             ),
         ));
-        for i in 0..6usize {
+        for i in 0..7usize {
             let y = top + s(58) + i as i32 * s(38);
             side_hits.push((
                 Hit::SettingsTab(i),
@@ -1039,6 +1091,8 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         find_close,
         suggest_menu,
         suggest_items,
+        music_island,
+        music_island_toggle,
         chrome_h,
     }
 }
@@ -1268,6 +1322,16 @@ fn hit_test_inner(app: &App, x: i32, y: i32, force_peek: bool) -> Hit {
     if lay.meter.right > lay.meter.left && contains(&lay.meter, x, y) {
         return Hit::Meter;
     }
+    if let Some(r) = &lay.music_island_toggle {
+        if contains(r, x, y) {
+            return Hit::MusicIslandToggle;
+        }
+    }
+    if let Some(r) = &lay.music_island {
+        if contains(r, x, y) {
+            return Hit::MusicIsland;
+        }
+    }
     if contains(&lay.panel_button, x, y) {
         return Hit::PanelButton;
     }
@@ -1308,6 +1372,8 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
             .find(|(idx, _)| *idx == i)
             .map(|(_, r)| *r),
         Hit::Meter => Some(lay.meter),
+        Hit::MusicIsland => lay.music_island,
+        Hit::MusicIslandToggle => lay.music_island_toggle,
         Hit::FindPrev => lay.find_prev,
         Hit::FindNext => lay.find_next,
         Hit::FindClose => lay.find_close,
@@ -1388,6 +1454,7 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
             Some(PanelTab::Pantau) => tr(app, "Pantau Perubahan Halaman", "Page Watch"),
             Some(PanelTab::Unduhan) => tr(app, "Unduhan", "Downloads"),
             Some(PanelTab::Izin) => tr(app, "Izin Situs", "Site Permissions"),
+            Some(PanelTab::Musik) => tr(app, "Launara Music", "Launara Music"),
             _ => return None,
         },
         Hit::SleepOthers => tr(app, "Tidurkan tab lain (Mode Hemat)", "Sleep other tabs"),
@@ -1436,6 +1503,17 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
             }
         }
         Hit::Meter => tr(app, "Mode Hemat & RAM", "Memory Saver & RAM"),
+        Hit::MusicIsland => {
+            if let Some(cur) = &app.music.current {
+                return Some(format!("{} — {}", cur.title, cur.artist));
+            }
+            tr(
+                app,
+                "Launara Music — klik untuk expand",
+                "Launara Music — click to expand",
+            )
+        }
+        Hit::MusicIslandToggle => tr(app, "Play / Pause musik", "Play / Pause music"),
         Hit::MuteTab(i) => {
             if app.tabs.get(i).map(|t| t.muted).unwrap_or(false) {
                 tr(app, "Bunyikan tab", "Unmute tab")
@@ -1474,7 +1552,7 @@ pub fn tooltip_size(app: &App, text: &str) -> (i32, i32) {
 
 /// Urutan fokus keyboard chrome (F6/Tab saat fokus di chrome).
 pub fn focus_order(app: &App) -> Vec<Hit> {
-    let mut order = vec![Hit::RuangButton];
+    let mut order = vec![Hit::ToggleSidebar, Hit::ToggleFullScreen, Hit::RuangButton];
     for (idx, _) in layout(app).tabs {
         order.push(Hit::Tab(idx));
     }
@@ -1487,6 +1565,8 @@ pub fn focus_order(app: &App) -> Vec<Hit> {
         Hit::KapsulButton,
         Hit::PantauButton,
         Hit::OpenIzinPanel,
+        Hit::MusicIsland,
+        Hit::Meter,
         Hit::SleepOthers,
         Hit::PanelButton,
         Hit::ExtButton,
@@ -1666,7 +1746,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             }
             let (cx, cy) = center(r);
             p.icon(
-                Icon::Maximize,
+                Icon::Focus,
                 cx,
                 cy,
                 14.0,
@@ -1692,12 +1772,13 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             p.round_fill_alpha(r, 8.0, c.hover, 0.55);
         }
         let icon = match tab {
-            PanelTab::Ai => Icon::Search,
-            PanelTab::Jejak => Icon::Home,
+            PanelTab::Ai => Icon::Sparkle,
+            PanelTab::Jejak => Icon::Clock,
             PanelTab::Kapsul => Icon::Kapsul,
             PanelTab::Pantau => Icon::Eye,
             PanelTab::Izin => Icon::Shield,
             PanelTab::Unduhan => Icon::Download,
+            PanelTab::Musik => Icon::Music,
             _ => Icon::Panel,
         };
         let (cx, cy) = center(r);
@@ -1713,6 +1794,9 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         }
         if tab == PanelTab::Unduhan && app.has_active_downloads() {
             p.ellipse_fill(r.right - s(6), r.top + s(6), 3.5, 3.5, 0xf59e0b);
+        }
+        if tab == PanelTab::Musik && app.music.state == crate::music::PlaybackState::Playing {
+            p.ellipse_fill(r.right - s(6), r.top + s(6), 3.0, 3.0, 0x22c55e);
         }
     }
     // Bawah rel: Tidurkan, Tema (swatch gradien), Pengaturan (hanya saat rel terlihat)
@@ -2020,9 +2104,9 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             } else {
                 match tab.state {
                     TabState::Awake => c.dim,
-                    TabState::LowMemory => theme::lerp(c.dim, c.bar, 0.25),
-                    TabState::Sleeping => theme::lerp(c.dim, c.bar, 0.45),
-                    TabState::Discarded => theme::lerp(c.dim, c.bar, 0.6),
+                    TabState::LowMemory => theme::lerp(c.dim, c.bar, 0.12),
+                    TabState::Sleeping => theme::lerp(c.dim, c.bar, 0.15),
+                    TabState::Discarded => theme::lerp(c.dim, c.bar, 0.28),
                 }
             };
             let has_audio = tab.playing_audio || tab.muted;
@@ -2394,6 +2478,59 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         }
     }
 
+    // Dynamic Island v2 Pill (selaras identitas Monokrom, aksen lembut dari cover)
+    if let Some(ir) = &lay.music_island {
+        if let Some(cur) = &app.music.current {
+            let glow = theme::mix_rgb(c.hover, cur.accent_rgb, 0.28);
+            let playing = app.music.state == crate::music::PlaybackState::Playing;
+            p.round_fill(ir, 9.0, c.field);
+            p.round_outline(
+                ir,
+                9.0,
+                if app.hover == Hit::MusicIsland {
+                    c.accent
+                } else {
+                    glow
+                },
+                if app.hover == Hit::MusicIsland {
+                    1.2
+                } else {
+                    0.9
+                },
+            );
+            let cy = (ir.top + ir.bottom) / 2;
+            p.icon(
+                Icon::Music,
+                ir.left + s(12),
+                cy,
+                12.0,
+                if playing { c.accent } else { c.dim },
+            );
+            if let Some(trc) = &lay.music_island_toggle {
+                let lbl_r = rect(ir.left + s(23), ir.top, trc.left - s(2), ir.bottom);
+                p.text(
+                    &cur.title,
+                    &lbl_r,
+                    c.text,
+                    11.0,
+                    Weight::Normal,
+                    Align::Left,
+                );
+                if app.hover == Hit::MusicIslandToggle {
+                    p.round_fill_alpha(trc, 6.0, c.hover, 0.85);
+                }
+                let (tx, ty) = center(trc);
+                p.icon(
+                    if playing { Icon::Pause } else { Icon::Play },
+                    tx,
+                    ty,
+                    10.5,
+                    if playing { c.accent } else { c.text },
+                );
+            }
+        }
+    }
+
     // Meter RAM mini (bisa diklik untuk membuka panel Mode Hemat & RAM)
     if lay.meter.right > lay.meter.left && (app.show_meter || app.savings.is_some()) {
         if app.hover == Hit::Meter || (app.panel_open && app.panel_tab == PanelTab::Hemat) {
@@ -2472,7 +2609,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         if r.right - r.left > s(54) {
             let label = rect(r.left + s(25), r.top, r.right - s(6), r.bottom);
             p.text(
-                tr(app, "Jejak", "Trail"),
+                tr(app, "Riwayat", "History"),
                 &label,
                 c.text,
                 12.0,
@@ -2489,10 +2626,16 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     if lay.ext_button.right > lay.ext_button.left {
         let r = &lay.ext_button;
         let ext_open = app.panel_open && app.panel_tab == PanelTab::Ekstensi && !app.settings_open;
+        let hovered = app.hover == Hit::ExtButton;
         if ext_open {
-            p.round_fill_alpha(r, 999.0, c.hover, 0.85);
-        } else if app.hover == Hit::ExtButton {
-            p.round_fill_alpha(r, 999.0, c.hover, 0.55);
+            p.round_fill(r, 8.0, c.field);
+            p.round_outline(r, 8.0, c.hover, 1.0);
+            if lay.sidebar_rect.is_some() {
+                let ind = rect(r.left - s(5), r.top + s(8), r.left - s(2), r.bottom - s(8));
+                p.gradient_round(&ind, 2.0, c.grad_a, c.grad_b);
+            }
+        } else if hovered {
+            p.round_fill_alpha(r, 8.0, c.hover, 0.55);
         }
         let cx = (r.left + r.right) / 2;
         let cy = (r.top + r.bottom) / 2;
@@ -2500,11 +2643,11 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             Icon::Extensions,
             cx,
             cy,
-            14.0,
-            if ext_open { c.accent } else { c.text },
+            15.0,
+            if ext_open || hovered { c.text } else { c.dim },
         );
         if app.extensions.iter().any(|e| e.enabled) {
-            p.ellipse_fill(r.right - s(7), r.top + s(6), 3.0, 3.0, 0x22c55e);
+            p.ellipse_fill(r.right - s(6), r.top + s(6), 3.0, 3.0, 0x22c55e);
         }
     }
 
@@ -2646,13 +2789,14 @@ fn draw_panel(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
         PanelTab::Ai => "AI",
         PanelTab::Prompt => "Prompt",
         PanelTab::Kapsul | PanelTab::Klaim => tr(app, "Catatan", "Notes"),
-        PanelTab::Jejak => tr(app, "Jejak", "Trail"),
+        PanelTab::Jejak => tr(app, "Riwayat", "History"),
         PanelTab::Pantau => tr(app, "Pantau", "Watch"),
         PanelTab::Izin => tr(app, "Izin Situs", "Permissions"),
         PanelTab::Hemat => tr(app, "Mode Hemat & RAM", "Memory & RAM"),
         PanelTab::Unduhan => tr(app, "Unduhan", "Downloads"),
         PanelTab::Byok => "BYOK AI",
         PanelTab::Ekstensi => tr(app, "Ekstensi", "Extensions"),
+        PanelTab::Musik => tr(app, "Launara Music", "Launara Music"),
     };
     let title_right = lay
         .panel_ai_send

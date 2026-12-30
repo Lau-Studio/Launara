@@ -145,10 +145,16 @@ pub fn build_palette_items(app: &App) -> Vec<PaletteItem> {
             "",
         ),
         (
+            "act:panel_history",
+            "Riwayat Web & Jejak",
+            "Open Web History & Trail",
+            "Ctrl+H",
+        ),
+        (
             "act:panel_downloads",
             "Manajer Unduhan",
             "Open Downloads",
-            "Ctrl+J",
+            "",
         ),
         (
             "act:panel_hemat",
@@ -166,6 +172,12 @@ pub fn build_palette_items(app: &App) -> Vec<PaletteItem> {
             "act:sleep_others",
             "Tidurkan Tab Tidak Aktif",
             "Sleep Inactive Tabs",
+            "",
+        ),
+        (
+            "act:zap_element",
+            "Mode Zap: Sembunyikan Elemen Iklan",
+            "Zap Mode: Hide Ad / Popup Element",
             "",
         ),
         (
@@ -274,6 +286,50 @@ pub fn build_palette_items(app: &App) -> Vec<PaletteItem> {
         });
     }
 
+    // 5. Launara Music
+    let cat_music = t("Musik", "Music");
+    out.push(PaletteItem {
+        id: "act:panel_music".into(),
+        title: t("Buka Side Panel Musik", "Open Music Side Panel"),
+        subtitle: t(
+            "Cari YTM, playlist, lirik, EQ",
+            "Search YTM, playlists, lyrics, EQ",
+        ),
+        category: cat_music.clone(),
+        shortcut: String::new(),
+    });
+    out.push(PaletteItem {
+        id: "act:music_full".into(),
+        title: t(
+            "Buka Launara Music (Tab Penuh)",
+            "Open Launara Music (Full Tab)",
+        ),
+        subtitle: "launara://music".into(),
+        category: cat_music.clone(),
+        shortcut: String::new(),
+    });
+    out.push(PaletteItem {
+        id: "act:music_toggle".into(),
+        title: t("Musik: Play / Pause", "Music: Play / Pause"),
+        subtitle: String::new(),
+        category: cat_music.clone(),
+        shortcut: String::new(),
+    });
+    out.push(PaletteItem {
+        id: "act:music_next".into(),
+        title: t("Musik: Lagu Berikutnya", "Music: Next Track"),
+        subtitle: String::new(),
+        category: cat_music.clone(),
+        shortcut: String::new(),
+    });
+    out.push(PaletteItem {
+        id: "act:music_island".into(),
+        title: t("Musik: Buka Dynamic Island", "Music: Open Dynamic Island"),
+        subtitle: String::new(),
+        category: cat_music,
+        shortcut: String::new(),
+    });
+
     out
 }
 
@@ -335,7 +391,7 @@ pub fn render_command_palette_html(app: &App) -> String {
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><style>
 *{{box-sizing:border-box;margin:0;padding:0}}
-html,body{{width:100%;height:100%;overflow:hidden;background:{bar};color:{text};font-family:"Segoe UI",system-ui,sans-serif;font-size:13px;user-select:none}}
+html,body{{width:100%;height:100%;overflow:hidden;background:{bar};color:{text};font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;font-size:13px;user-select:none}}
 .wrap{{display:flex;flex-direction:column;width:100%;height:100%;border:1px solid {hover};border-radius:10px;overflow:hidden;background:{bar}}}
 .top{{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid {hover};background:{page}}}
 .top .ico{{color:{accent};font-weight:700;font-size:14px}}
@@ -396,6 +452,13 @@ html,body{{width:100%;height:100%;overflow:hidden;background:{bar};color:{text};
   }}
 
   function runSelected(){{
+    const raw = (q.value || '').trim();
+    if (raw.toLowerCase().startsWith('play ') && raw.length > 5) {{
+      if (window.chrome && window.chrome.webview) {{
+        window.chrome.webview.postMessage('cmd:music:quickplay:' + raw.slice(5).trim());
+      }}
+      return;
+    }}
     if (visible.length === 0) return;
     const id = visible[sel].getAttribute('data-id');
     if (id && window.chrome && window.chrome.webview) {{
@@ -503,7 +566,23 @@ impl App {
             }
             return;
         }
+        if let Some(q) = cmd.strip_prefix("music:quickplay:") {
+            self.music_quick_play(q);
+            return;
+        }
         match cmd {
+            "act:panel_music" => {
+                if self.panel_open && self.panel_tab == PanelTab::Musik {
+                    self.hide_panel();
+                } else {
+                    self.show_panel(PanelTab::Musik);
+                    self.music_ensure_home_loaded();
+                }
+            }
+            "act:music_full" => self.open_music_full_tab(),
+            "act:music_toggle" => self.music_toggle_play(),
+            "act:music_next" => self.music_next(),
+            "act:music_island" => self.show_music_island_popover(),
             "act:new_tab" => {
                 let home = self.home_url();
                 self.new_tab(&home, Origin::Manual, 0);
@@ -514,6 +593,8 @@ impl App {
             "act:kapsul" => self.buat_kapsul(),
             "act:toggle_sidebar" => {
                 self.sidebar_open = !self.sidebar_open;
+                self.sync_peek_timer();
+                self.sync_peek();
                 self.layout_children();
                 self.invalidate();
             }
@@ -555,6 +636,7 @@ impl App {
                 }
             }
             "act:panel_kapsul" => self.show_panel(PanelTab::Kapsul),
+            "act:panel_history" => self.show_panel(PanelTab::Jejak),
             "act:panel_downloads" => self.show_panel(PanelTab::Unduhan),
             "act:panel_hemat" => self.show_panel(PanelTab::Hemat),
             "act:force_dark" => {
@@ -564,6 +646,7 @@ impl App {
                 self.invalidate();
             }
             "act:sleep_others" => self.sleep_others(),
+            "act:zap_element" => self.start_element_picker(),
             "act:check_updates" => self.trigger_update_check(),
             "act:print" => {
                 if let Some(v) = self.active_view() {

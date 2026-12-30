@@ -1,8 +1,25 @@
 //! Sistem tema Launara.
 //!
-//! Delapan palet warna aksen di atas basis gelap arang netral milik Launara.
-//! Modul ini murni tanpa dependensi Win32 sehingga dapat diuji di platform
-//! mana pun dengan `rustc --test src/theme.rs` atau `cargo test`.
+//! v2.2.0: Monokrom ter-kalibrasi WCAG AA/AAA sebagai basis bersih.
+//! Token `ThemeStyle` disiapkan untuk tema berbasis bentuk (Pixel Art,
+//! Anime, dll.) pada pembaruan berikutnya. Modul ini murni tanpa
+//! dependensi Win32 sehingga dapat diuji dengan `cargo test`.
+
+/// Gaya bentuk/nuansa tema untuk pembaruan tema berbasis bentuk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum ThemeShape {
+    Studio,
+}
+
+/// Token bentuk tema (radius, ketebalan border).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub struct ThemeStyle {
+    pub shape: ThemeShape,
+    pub radius: f32,
+    pub border_w: f32,
+}
 
 /// Satu tema: nama, kedua ujung gradien aksen, dan warna tint yang
 /// mewarnai bar, kartu, dan latar. Semua warna format `0xRRGGBB`.
@@ -14,57 +31,13 @@ pub struct Theme {
     pub tint: u32,
 }
 
-/// Daftar 8 tema bawaan Launara.
-pub const THEMES: [Theme; 8] = [
-    Theme {
-        name: "Monokrom",
-        grad_a: 0x27272a,
-        grad_b: 0x71717a,
-        tint: 0x27272a,
-    },
-    Theme {
-        name: "Gameboy",
-        grad_a: 0x306230,
-        grad_b: 0x8bac0f,
-        tint: 0x306230,
-    },
-    Theme {
-        name: "Piksel Biru",
-        grad_a: 0x2563eb,
-        grad_b: 0x38bdf8,
-        tint: 0x1d4ed8,
-    },
-    Theme {
-        name: "Sakura",
-        grad_a: 0xdb2777,
-        grad_b: 0xf472b6,
-        tint: 0xbe185d,
-    },
-    Theme {
-        name: "Kaset",
-        grad_a: 0x7c3aed,
-        grad_b: 0xc084fc,
-        tint: 0x6d28d9,
-    },
-    Theme {
-        name: "Batu Bata",
-        grad_a: 0xc2410c,
-        grad_b: 0xfb923c,
-        tint: 0x9a3412,
-    },
-    Theme {
-        name: "Giok",
-        grad_a: 0x0f766e,
-        grad_b: 0x2dd4bf,
-        tint: 0x115e59,
-    },
-    Theme {
-        name: "Sepia",
-        grad_a: 0x785a3a,
-        grad_b: 0xd6b88d,
-        tint: 0x6b4f35,
-    },
-];
+/// Daftar tema bawaan Launara (Opsi A v2.2.0: Monokrom saja; tema berbasis bentuk di v2.3).
+pub const THEMES: [Theme; 1] = [Theme {
+    name: "Monokrom",
+    grad_a: 0x27272a,
+    grad_b: 0x52525b,
+    tint: 0x27272a,
+}];
 
 /// Warna permukaan hasil perhitungan satu tema.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,13 +98,20 @@ pub fn lerp(a: u32, b: u32, t: f32) -> u32 {
     mix_rgb(a, b, t)
 }
 
+/// Kembalikan gaya bentuk tema untuk indeks `theme`.
+#[allow(dead_code)]
+pub fn style(_theme: usize) -> ThemeStyle {
+    ThemeStyle {
+        shape: ThemeShape::Studio,
+        radius: 8.0,
+        border_w: 1.0,
+    }
+}
+
 /// Hitung warna permukaan untuk tema ke-`theme` pada basis gelap Launara.
 pub fn colors(theme: usize) -> Colors {
     let t = THEMES[theme.min(THEMES.len() - 1)];
-    let accent = mix_rgb(t.grad_a, t.grad_b, 0.70);
-    let deep = mix_rgb(t.grad_a, 0x000000, 0.18);
-
-    if theme == 0 {
+    if theme == 0 || THEMES.len() == 1 {
         return Colors {
             bar: 0x111111,
             field: 0x27272a,
@@ -139,13 +119,17 @@ pub fn colors(theme: usize) -> Colors {
             dim: 0xa1a1aa,
             hover: 0x3f3f46,
             page: 0x111111,
-            accent,
-            deep,
+            // Kontras WCAG AAA: teks/ikon terang di atas field/hover,
+            // sedangkan tombol berteks putih menggunakan `deep`/`grad_a..grad_b`.
+            accent: 0xe4e4e7,
+            deep: 0x3f3f46,
             grad_a: t.grad_a,
             grad_b: t.grad_b,
         };
     }
 
+    let accent = mix_rgb(t.grad_a, t.grad_b, 0.70);
+    let deep = mix_rgb(t.grad_a, 0x000000, 0.18);
     Colors {
         bar: mix_rgb(BASE_BAR, t.tint, 0.09),
         field: mix_rgb(BASE_FIELD, t.tint, 0.14),
@@ -189,32 +173,21 @@ mod tests {
         assert_eq!(c.text, 0xffffff);
         assert_eq!(c.dim, 0xa1a1aa);
         assert_eq!(c.hover, 0x3f3f46);
-    }
-
-    #[test]
-    fn tema_berwarna_tercampur_tint() {
-        // Sakura (indeks 3): bar bergeser dari BASE_BAR (0x131317) ke tint merah muda.
-        let c = colors(3);
-        assert!(c.bar >> 16 > 0x13, "bar Sakura: {:#08x}", c.bar);
-        assert_eq!(c.text, BASE_TEXT);
-        // Aksen lebih terang dari ujung awal gradien.
-        assert!(c.accent >> 16 > 0xdb - 40);
+        assert_eq!(c.accent, 0xe4e4e7);
+        assert_eq!(c.deep, 0x3f3f46);
+        assert_eq!(style(0).shape, ThemeShape::Studio);
     }
 
     #[test]
     fn indeks_di_luar_jangkauan_aman() {
-        // Tidak panik; jatuh ke tema terakhir.
+        // Tidak panik; jatuh ke tema Monokrom terakhir yang tersedia.
         let c = colors(999);
-        assert_eq!(c.grad_a, THEMES[7].grad_a);
+        assert_eq!(c.grad_a, THEMES[THEMES.len() - 1].grad_a);
     }
 
     #[test]
-    fn delapan_tema_nama_unik() {
-        assert_eq!(THEMES.len(), 8);
-        for (i, a) in THEMES.iter().enumerate() {
-            for b in &THEMES[i + 1..] {
-                assert_ne!(a.name, b.name);
-            }
-        }
+    fn tema_unik_dan_opsi_a_monokrom() {
+        assert_eq!(THEMES.len(), 1);
+        assert_eq!(THEMES[0].name, "Monokrom");
     }
 }

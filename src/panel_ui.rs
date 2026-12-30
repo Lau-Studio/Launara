@@ -79,6 +79,9 @@ fn time_ago(ts: u64, now: u64, en: bool) -> String {
 }
 
 pub fn render_html(app: &App) -> String {
+    if app.panel_tab == PanelTab::Musik {
+        return crate::music::ui_html::render_music_html(app, false);
+    }
     let c = theme::colors(app.theme);
     let en = app.language.is_en();
     let now = std::time::SystemTime::now()
@@ -96,7 +99,7 @@ pub fn render_html(app: &App) -> String {
         PanelTab::Unduhan => render_unduhan(app, en),
         PanelTab::Byok => render_byok(app, en),
         PanelTab::Ekstensi => render_ekstensi(app, en),
-        PanelTab::Ai => String::new(),
+        PanelTab::Musik | PanelTab::Ai => String::new(),
     };
 
     format!(
@@ -297,6 +300,77 @@ textarea {{ resize: vertical; min-height: 70px; }}
   border: 1px dashed var(--border-strong); border-radius: 10px;
   font-size: 12px; line-height: 1.55;
 }}
+/* History clean flat list */
+.hist-sticky {{
+  position: sticky; top: 0; z-index: 5;
+  background: var(--page); padding: 0 0 8px;
+  display: flex; flex-direction: column; gap: 8px;
+  border-bottom: 1px solid var(--border);
+}}
+.hist-top {{ display: flex; align-items: center; gap: 6px; }}
+.hist-top .seg {{ flex: 1; }}
+.hist-clear {{
+  flex: none; border: 1px solid var(--border); background: transparent;
+  color: var(--dim); font: inherit; font-size: 11.5px; font-weight: 500;
+  padding: 6px 10px; border-radius: 7px; cursor: pointer;
+  transition: color .15s, border-color .15s, background .15s;
+}}
+.hist-clear:hover {{
+  color: var(--red); border-color: rgba(239,68,68,0.45);
+  background: rgba(239,68,68,0.08);
+}}
+.hist-group {{
+  font-size: 10.5px; font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--dim);
+  padding: 8px 6px 3px;
+}}
+.hist-list {{ display: flex; flex-direction: column; gap: 1px; }}
+.hist-row {{
+  display: flex; align-items: center; gap: 9px;
+  padding: 6px 8px; border-radius: 8px;
+  cursor: pointer; transition: background .12s;
+}}
+.hist-row:hover {{ background: var(--field); }}
+.hist-ico {{
+  width: 22px; height: 22px; border-radius: 6px;
+  background: var(--bar); border: 1px solid var(--border);
+  color: var(--dim); font-size: 11px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center;
+  flex: none; text-transform: uppercase;
+  transition: color .12s, border-color .12s;
+}}
+.hist-row:hover .hist-ico {{ color: var(--text); border-color: var(--border-strong); }}
+.hist-txt {{ flex: 1; min-width: 0; }}
+.hist-title {{
+  font-size: 12.5px; font-weight: 500; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}}
+.hist-sub {{
+  font-size: 11px; color: var(--dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}}
+.hist-del {{
+  flex: none; width: 22px; height: 22px; border-radius: 6px;
+  border: 0; background: transparent; color: var(--dim);
+  font: inherit; font-size: 14px; line-height: 1; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  opacity: 0; transition: opacity .12s, color .12s, background .12s;
+}}
+.hist-row:hover .hist-del {{ opacity: 1; }}
+.hist-del:focus-visible {{ opacity: 1; }}
+.hist-del:hover {{ color: var(--red); background: rgba(239,68,68,0.12); }}
+.hist-panel.hidden {{ display: none; }}
+.hist-details {{
+  margin-top: 10px; border-top: 1px solid var(--border);
+  padding-top: 8px;
+}}
+.hist-details summary {{
+  cursor: pointer; font-size: 11.5px; font-weight: 600;
+  color: var(--dim); padding: 4px 2px; list-style: none;
+}}
+.hist-details summary:hover {{ color: var(--text); }}
+.hist-details summary::-webkit-details-marker {{ display: none; }}
+.hist-details-body {{ display: flex; flex-direction: column; gap: 10px; padding-top: 8px; }}
 .empty b {{ display: block; color: var(--text); margin-bottom: 4px; font-size: 13px; }}
 </style>
 </head>
@@ -312,6 +386,34 @@ function filterCards(q) {{
   q = (q || '').toLowerCase();
   document.querySelectorAll('[data-search]').forEach(el => {{
     el.style.display = el.getAttribute('data-search').includes(q) ? '' : 'none';
+  }});
+}}
+function switchHistView(mode) {{
+  const allBtn = document.getElementById('histTabAll');
+  const curBtn = document.getElementById('histTabCur');
+  const allView = document.getElementById('histViewAll');
+  const curView = document.getElementById('histViewTab');
+  if (!allBtn || !curBtn || !allView || !curView) return;
+  const isTab = mode === 'tab';
+  allBtn.classList.toggle('active', !isTab);
+  curBtn.classList.toggle('active', isTab);
+  allView.classList.toggle('hidden', isTab);
+  curView.classList.toggle('hidden', !isTab);
+  const s = document.getElementById('histSearch');
+  filterHistory(s ? s.value : '');
+}}
+function filterHistory(q) {{
+  q = (q || '').toLowerCase();
+  ['histViewAll', 'histViewTab'].forEach(id => {{
+    const root = document.getElementById(id);
+    if (!root) return;
+    root.querySelectorAll('[data-search]').forEach(el => {{
+      el.style.display = el.getAttribute('data-search').includes(q) ? '' : 'none';
+    }});
+    root.querySelectorAll('.hist-grp-wrap').forEach(grp => {{
+      const any = Array.from(grp.querySelectorAll('.hist-row')).some(r => r.style.display !== 'none');
+      grp.style.display = any ? '' : 'none';
+    }});
   }});
 }}
 </script>
@@ -510,24 +612,195 @@ fn render_catatan(app: &App, now: u64, en: bool) -> String {
     out
 }
 
+/// Kelompok tanggal ramah untuk daftar Riwayat Global.
+pub fn history_date_group(unix: u64, now: u64, en: bool) -> &'static str {
+    let diff = now.saturating_sub(unix);
+    if diff < 86_400 {
+        if en {
+            "Today"
+        } else {
+            "Hari Ini"
+        }
+    } else if diff < 172_800 {
+        if en {
+            "Yesterday"
+        } else {
+            "Kemarin"
+        }
+    } else if diff < 604_800 {
+        if en {
+            "This Week"
+        } else {
+            "Minggu Ini"
+        }
+    } else if en {
+        "Older"
+    } else {
+        "Lebih Lama"
+    }
+}
+
+fn clean_hist_host(url: &str) -> (String, char) {
+    let raw = settings::host_of(url).unwrap_or_else(|| {
+        url.strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))
+            .unwrap_or(url)
+            .split('/')
+            .next()
+            .unwrap_or(url)
+            .to_string()
+    });
+    let host = raw.strip_prefix("www.").unwrap_or(&raw).to_string();
+    let initial = host
+        .chars()
+        .find(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_uppercase())
+        .unwrap_or('•');
+    (host, initial)
+}
+
 fn render_jejak(app: &App, now: u64, en: bool) -> String {
-    let mut out = String::new();
-    if let Some(tab) = app.tabs.get(app.active) {
+    let tab_opt = app.tabs.get(app.active);
+    let tab_hist_count = tab_opt.map(|t| t.history.len()).unwrap_or(0);
+    let clear_btn = if app.global_history.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<button class="hist-clear" onclick="send('jejak:clear_history')">{}</button>"#,
+            if en { "Clear" } else { "Hapus" }
+        )
+    };
+
+    let mut out = format!(
+        r#"<div class="hist-sticky">
+  <input id="histSearch" type="text" placeholder="{}" oninput="filterHistory(this.value)">
+  <div class="hist-top">
+    <div class="seg">
+      <button id="histTabAll" class="active" onclick="switchHistView('all')">{} ({})</button>
+      <button id="histTabCur" onclick="switchHistView('tab')">{} ({})</button>
+    </div>
+    {clear_btn}
+  </div>
+</div>"#,
+        if en {
+            "Search history..."
+        } else {
+            "Cari riwayat..."
+        },
+        if en { "All" } else { "Semua" },
+        app.global_history.len(),
+        if en { "This Tab" } else { "Tab Ini" },
+        tab_hist_count,
+    );
+
+    // Tab 1: Riwayat Global (flat list, grouped by date, hover-only delete)
+    out.push_str(r#"<div id="histViewAll" class="hist-panel">"#);
+    if app.global_history.is_empty() {
+        out.push_str(&format!(
+            r#"<div class="empty">{}</div>"#,
+            if en {
+                "Visited pages across all spaces will appear here."
+            } else {
+                "Halaman yang pernah dibuka lintas ruang akan tampil di sini."
+            }
+        ));
+    } else {
+        let mut last_group = "";
+        let mut open_group = false;
+        for h in app.global_history.iter().rev().take(120) {
+            let grp = history_date_group(h.unix, now, en);
+            if grp != last_group {
+                if open_group {
+                    out.push_str("</div></div>");
+                }
+                last_group = grp;
+                open_group = true;
+                out.push_str(&format!(
+                    r#"<div class="hist-grp-wrap"><div class="hist-group">{grp}</div><div class="hist-list">"#
+                ));
+            }
+            let ago = time_ago(h.unix, now, en);
+            let (host, initial) = clean_hist_host(&h.url);
+            let search_key = format!("{} {} {}", h.title, host, h.url).to_lowercase();
+            out.push_str(&format!(
+                r#"<div class="hist-row" data-search="{}" onclick="send('jejak:nav:{}')">
+  <div class="hist-ico">{initial}</div>
+  <div class="hist-txt">
+    <div class="hist-title">{}</div>
+    <div class="hist-sub">{} · {ago}</div>
+  </div>
+  <button class="hist-del" title="{}" onclick="event.stopPropagation();send('jejak:del_history:{}')">×</button>
+</div>"#,
+                esc(&search_key),
+                esc_js_attr(&h.url),
+                esc(&h.title),
+                esc(&host),
+                if en { "Remove" } else { "Hapus" },
+                esc_js_attr(&h.url),
+            ));
+        }
+        if open_group {
+            out.push_str("</div></div>");
+        }
+    }
+    out.push_str("</div>");
+
+    // Tab 2: Riwayat Tab Ini + detail & silsilah tab terlipat rapi
+    out.push_str(r#"<div id="histViewTab" class="hist-panel hidden">"#);
+    if let Some(tab) = tab_opt {
+        if tab.history.is_empty() {
+            out.push_str(&format!(
+                r#"<div class="empty">{}</div>"#,
+                if en {
+                    "No history in this tab yet."
+                } else {
+                    "Belum ada riwayat di tab ini."
+                }
+            ));
+        } else {
+            out.push_str(r#"<div class="hist-list">"#);
+            for h in tab.history.iter().rev().take(24) {
+                let ago = time_ago(h.unix, now, en);
+                let (host, initial) = clean_hist_host(&h.url);
+                let search_key = format!("{} {} {}", h.title, host, h.url).to_lowercase();
+                out.push_str(&format!(
+                    r#"<div class="hist-row" data-search="{}" onclick="send('jejak:nav:{}')">
+  <div class="hist-ico">{initial}</div>
+  <div class="hist-txt">
+    <div class="hist-title">{}</div>
+    <div class="hist-sub">{} · {ago}</div>
+  </div>
+</div>"#,
+                    esc(&search_key),
+                    esc_js_attr(&h.url),
+                    esc(&h.title),
+                    esc(&host),
+                ));
+            }
+            out.push_str("</div>");
+        }
+
         let domain = bukti::domain_of(&tab.url).unwrap_or_default();
         let awake = !domain.is_empty() && settings::is_whitelisted(&app.awake, &tab.url);
-
         out.push_str(&format!(
-            r#"<div class="sec-title">{}</div>
+            r#"<details class="hist-details"><summary>▸ {}</summary><div class="hist-details-body">"#,
+            if en {
+                "Tab details & lineage"
+            } else {
+                "Detail & silsilah tab"
+            }
+        ));
+        out.push_str(&format!(
+            r#"<div><div class="sec-title" style="margin-bottom:4px">{}</div>
 <div class="input-row">
   <input id="purpIn" type="text" value="{}" placeholder="{}" onkeydown="if(event.key==='Enter')send('jejak:purpose:'+this.value);">
   <button class="btn-sec" style="flex:none" onclick="send('jejak:purpose:'+document.getElementById('purpIn').value)">{}</button>
-</div>"#,
+</div></div>"#,
             if en { "Tab Purpose" } else { "Tujuan Tab Ini" },
             esc(&tab.purpose),
             if en { "Why did you open this tab?" } else { "Untuk apa tab ini dibuka?" },
             if en { "Save" } else { "Simpan" },
         ));
-
         if !domain.is_empty() {
             out.push_str(&format!(
                 r#"<div class="card">
@@ -548,10 +821,8 @@ fn render_jejak(app: &App, now: u64, en: bool) -> String {
                 if awake { "on" } else { "" },
             ));
         }
-
-        // Silsilah tab di ruang aktif
         out.push_str(&format!(
-            r#"<div class="sec-title">{}</div><div style="display:flex;flex-direction:column;gap:3px">"#,
+            r#"<div><div class="sec-title" style="margin-bottom:4px">{}</div><div style="display:flex;flex-direction:column;gap:3px">"#,
             if en { "Tab Lineage" } else { "Silsilah Tab" }
         ));
         for idx in app.visible_tabs() {
@@ -577,81 +848,9 @@ fn render_jejak(app: &App, now: u64, en: bool) -> String {
                 state_badge
             ));
         }
-        out.push_str("</div>");
-
-        // Riwayat tab ini
-        if !tab.history.is_empty() {
-            out.push_str(&format!(
-                r#"<div class="sec-title">{}</div><div style="display:flex;flex-direction:column;gap:4px">"#,
-                if en { "Tab History" } else { "Riwayat Tab Ini" }
-            ));
-            for h in tab.history.iter().rev().take(12) {
-                let ago = time_ago(h.unix, now, en);
-                out.push_str(&format!(
-                    r#"<div class="card" style="padding:7px 10px;cursor:pointer" onclick="send('jejak:nav:{}')">
-  <div class="title" style="font-size:12px">{}</div>
-  <div class="meta"><span>{}</span><span>·</span><span>{}</span></div>
-</div>"#,
-                    esc_js_attr(&h.url),
-                    esc(&h.title),
-                    ago,
-                    esc(h.url.chars().take(36).collect::<String>().as_str()),
-                ));
-            }
-            out.push_str("</div>");
-        }
+        out.push_str("</div></div></div></details>");
     }
-
-    // Riwayat Global lintas tab & ruang (dengan pencarian cepat)
-    out.push_str(&format!(
-        r#"<div class="sec-title"><span>{} ({})</span>{}</div>"#,
-        if en { "Global History" } else { "Riwayat Global" },
-        app.global_history.len(),
-        if app.global_history.is_empty() {
-            String::new()
-        } else {
-            format!(
-                r#"<button class="chip-btn danger" onclick="send('jejak:clear_history')">{}</button>"#,
-                if en { "Clear" } else { "Hapus" }
-            )
-        }
-    ));
-    if app.global_history.is_empty() {
-        out.push_str(&format!(
-            r#"<div class="empty">{}</div>"#,
-            if en {
-                "Visited pages across all spaces will appear here."
-            } else {
-                "Halaman yang pernah dibuka lintas ruang akan tampil di sini."
-            }
-        ));
-    } else {
-        out.push_str(&format!(
-            r#"<input type="text" placeholder="{}" oninput="filterCards(this.value)">
-<div style="display:flex;flex-direction:column;gap:4px">"#,
-            if en {
-                "Search global history..."
-            } else {
-                "Cari riwayat global..."
-            }
-        ));
-        for h in app.global_history.iter().rev().take(60) {
-            let ago = time_ago(h.unix, now, en);
-            let search_key = format!("{} {}", h.title, h.url).to_lowercase();
-            out.push_str(&format!(
-                r#"<div class="card" data-search="{}" style="padding:7px 10px;cursor:pointer" onclick="send('jejak:nav:{}')">
-  <div class="title" style="font-size:12px">{}</div>
-  <div class="meta"><span>{}</span><span>·</span><span>{}</span></div>
-</div>"#,
-                esc(&search_key),
-                esc_js_attr(&h.url),
-                esc(&h.title),
-                ago,
-                esc(h.url.chars().take(40).collect::<String>().as_str()),
-            ));
-        }
-        out.push_str("</div>");
-    }
+    out.push_str("</div>");
     out
 }
 
@@ -906,48 +1105,93 @@ fn render_hemat(app: &App, en: bool) -> String {
         .map(hemat::format_ram)
         .unwrap_or_else(|| "…".into());
     let active_ruang = app.active_ruang_name();
-    let visible = app.visible_tabs();
     let split_idx = app.split_index();
-    let can_sleep = visible
+    let mut order: Vec<usize> = (0..app.tabs.len())
+        .filter(|&i| app.tabs[i].ruang == app.active_ruang)
+        .collect();
+    order.extend((0..app.tabs.len()).filter(|&i| app.tabs[i].ruang != app.active_ruang));
+
+    let can_sleep = order
         .iter()
         .filter(|&&i| {
-            i != app.active
-                && split_idx != Some(i)
+            app.tabs[i].ruang == app.active_ruang
                 && app.tabs[i].state == TabState::Awake
-                && !settings::is_whitelisted(&app.awake, &app.tabs[i].url)
+                && !app.is_tab_sleep_protected(i)
         })
         .count();
 
     let mut rows = String::new();
-    for idx in &visible {
+    for idx in &order {
         let idx = *idx;
         let t = &app.tabs[idx];
         let is_active = idx == app.active;
         let is_split = split_idx == Some(idx);
         let wl = settings::is_whitelisted(&app.awake, &t.url);
+        let protected = app.is_tab_sleep_protected(idx);
+        let other_ruang = if t.ruang != app.active_ruang {
+            app.ruangs
+                .iter()
+                .find(|r| r.id == t.ruang)
+                .map(|r| format!(r#" <span class="badge muted">{}</span>"#, esc(&r.name)))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let init = bukti::domain_of(&t.url)
             .and_then(|d| d.chars().next())
             .map(|c| c.to_ascii_uppercase().to_string())
             .unwrap_or_else(|| "•".into());
-        let (dimmed, bar_pct, right_txt) = if is_active {
-            (false, 82, if en { "active" } else { "aktif" })
+        let badge = if t.playing_audio {
+            "🔊"
+        } else if t.pinned {
+            "📌"
+        } else if wl {
+            "🛡"
+        } else {
+            ""
+        };
+        let (dimmed, right_txt) = if is_active {
+            (false, if en { "active" } else { "aktif" })
         } else if is_split {
-            (false, 74, "split")
+            (false, "split")
+        } else if t.playing_audio {
+            (false, "audio")
+        } else if t.pinned {
+            (false, "pin")
         } else {
             match t.state {
-                TabState::Awake => (false, 56, if wl || en { "awake" } else { "bangun" }),
-                TabState::LowMemory => (false, 30, if en { "low" } else { "hemat" }),
-                TabState::Sleeping => (true, 8, if en { "sleep" } else { "tidur" }),
-                TabState::Discarded => (true, 0, "0 MB"),
+                TabState::Awake => (false, if wl || en { "awake" } else { "bangun" }),
+                TabState::LowMemory => (false, if en { "low" } else { "hemat" }),
+                TabState::Sleeping => (true, if en { "sleep" } else { "tidur" }),
+                TabState::Discarded => (true, "0 MB"),
             }
         };
-        let row_style = if dimmed { "opacity:.55" } else { "" };
+        let row_style = if dimmed { "opacity:.6" } else { "" };
+        let mut actions = String::new();
+        if !protected && t.state == TabState::Awake {
+            actions.push_str(&format!(
+                r#"<button class="chip-btn" style="padding:1px 5px;font-size:10.5px" title="{}" onclick="event.stopPropagation();send('hemat:sleep_tab:{idx}')">🌙</button>"#,
+                if en { "Sleep tab" } else { "Tidurkan tab" },
+            ));
+        }
+        if !protected && t.has_view() {
+            actions.push_str(&format!(
+                r#"<button class="chip-btn" style="padding:1px 5px;font-size:10.5px" title="{}" onclick="event.stopPropagation();send('hemat:discard_tab:{idx}')">⏻</button>"#,
+                if en { "Discard tab" } else { "Buang memori tab" },
+            ));
+        }
+        if app.tabs.len() > 1 {
+            actions.push_str(&format!(
+                r#"<button class="chip-btn danger" style="padding:1px 5px;font-size:10.5px" title="{}" onclick="event.stopPropagation();send('hemat:close_tab:{idx}')">×</button>"#,
+                if en { "Close tab" } else { "Tutup tab" },
+            ));
+        }
         rows.push_str(&format!(
-            r#"<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-top:1px solid var(--border);cursor:pointer;{row_style}" onclick="send('hemat:switch:{idx}')">
+            r#"<div style="display:flex;align-items:center;gap:6px;padding:7px 0;border-top:1px solid var(--border);cursor:pointer;{row_style}" onclick="send('hemat:switch:{idx}')">
   <span style="width:18px;height:18px;border-radius:4px;background:var(--bar);border:1px solid var(--border-strong);display:grid;place-items:center;font-size:10px;font-weight:700;flex:none">{init}</span>
-  <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px">{title}</span>
-  <span style="width:62px;height:4px;border-radius:99px;background:var(--bar);overflow:hidden;flex:none"><i style="display:block;width:{bar_pct}%;height:100%;background:linear-gradient(90deg,var(--grad-a),var(--grad-b))"></i></span>
-  <span style="width:52px;text-align:right;font-size:11.5px;font-weight:600;color:var(--dim);flex:none">{right_txt}</span>
+  <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px">{badge} {title}{other_ruang}</span>
+  <span style="font-size:10.5px;font-weight:600;color:var(--dim);flex:none">{right_txt}</span>
+  <span style="display:flex;gap:3px;flex:none">{actions}</span>
 </div>"#,
             init = esc(&init),
             title = esc(&t.title),
@@ -1023,10 +1267,57 @@ fn render_hemat(app: &App, en: bool) -> String {
     };
 
     let blocked = crate::webview::blocked_tracker_count();
+    let tab_blocked = app
+        .tabs
+        .get(app.active)
+        .map(|t| crate::webview::tab_blocked_count(t.id))
+        .unwrap_or(0);
     let active_domain = app
         .tabs
         .get(app.active)
         .and_then(|t| settings::host_of(&t.url));
+    let active_zap_count = active_domain
+        .as_deref()
+        .map(|dom| {
+            app.adblock_rules
+                .iter()
+                .filter(|(d, _)| d.eq_ignore_ascii_case(dom))
+                .count()
+        })
+        .unwrap_or(0);
+    let zap_row_html = if app.block_trackers {
+        if let Some(ref dom) = active_domain {
+            let is_allowed =
+                settings::is_whitelisted(&app.adblock_allow, &format!("https://{dom}/"));
+            if is_allowed {
+                String::new()
+            } else {
+                let reset_btn = if active_zap_count > 0 {
+                    format!(
+                        r#"<button class="chip-btn danger" style="flex:none" onclick="send('hemat:zap_clear:{}')">Reset ({active_zap_count})</button>"#,
+                        esc_js_attr(dom),
+                    )
+                } else {
+                    String::new()
+                };
+                format!(
+                    r#"<div class="btn-row" style="margin-top:6px">
+  <button class="btn-sec" onclick="send('hemat:zap_start')">⚡ {}</button>
+  {reset_btn}
+</div>"#,
+                    if en {
+                        "Zap Element (Hide Ad/Popup)"
+                    } else {
+                        "Zap Elemen (Sembunyikan Iklan)"
+                    },
+                )
+            }
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
     let site_block_html = if app.block_trackers {
         if let Some(dom) = active_domain {
             let allowed = settings::is_whitelisted(&app.adblock_allow, &format!("https://{dom}/"));
@@ -1074,9 +1365,9 @@ fn render_hemat(app: &App, en: bool) -> String {
 
     let blocked_summary = if app.block_trackers {
         if en {
-            format!("This session: <b>{blocked} trackers</b> blocked. ")
+            format!("This tab: <b>{tab_blocked}</b> · Session: <b>{blocked} blocked</b>. ")
         } else {
-            format!("Sesi ini: <b>{blocked} pelacak</b> diblokir. ")
+            format!("Tab ini: <b>{tab_blocked}</b> · Sesi: <b>{blocked} diblokir</b>. ")
         }
     } else if en {
         "Tracker blocker is off. ".to_string()
@@ -1084,10 +1375,38 @@ fn render_hemat(app: &App, en: bool) -> String {
         "Pemblokir pelacak nonaktif. ".to_string()
     };
 
+    let presets = ["music.youtube.com", "open.spotify.com", "web.whatsapp.com"];
+    let mut preset_html = String::new();
+    for p in presets {
+        if !app.awake.iter().any(|d| d.eq_ignore_ascii_case(p)) {
+            preset_html.push_str(&format!(
+                r#"<button class="chip-btn" onclick="send('hemat:awake_add:{p}')">+ {p}</button>"#
+            ));
+        }
+    }
+    let mut awake_list_html = String::new();
+    for dom in &app.awake {
+        awake_list_html.push_str(&format!(
+            r#"<span class="badge" style="display:inline-flex;align-items:center;gap:4px;padding:3px 7px">{dom_esc}<button style="background:none;border:none;color:inherit;cursor:pointer;padding:0;font-weight:700" onclick="send('hemat:awake_del:{dom_js}')">×</button></span>"#,
+            dom_esc = esc(dom),
+            dom_js = esc_js_attr(dom),
+        ));
+    }
+    if awake_list_html.is_empty() {
+        awake_list_html.push_str(&format!(
+            r#"<span class="sub">{}</span>"#,
+            if en {
+                "No custom sites yet."
+            } else {
+                "Belum ada situs khusus."
+            }
+        ));
+    }
+
     format!(
         r#"<div class="card" style="padding:14px;gap:4px">
   <div style="font-size:14.5px;font-weight:700">{}</div>
-  <div class="sub" style="margin-bottom:6px">{} <b>{}</b>.</div>
+  <div class="sub" style="margin-bottom:6px">{} <b>{}</b>).</div>
   {rows}
   <div style="display:flex;justify-content:space-between;align-items:baseline;border-top:1px solid var(--border-strong);padding-top:10px;margin-top:4px;margin-bottom:10px">
     <span style="font-size:13px;font-weight:600">{}</span>
@@ -1099,13 +1418,23 @@ fn render_hemat(app: &App, en: bool) -> String {
     <button class="btn-sec" onclick="send('hemat:open_settings')">{}</button>
   </div>
   {site_block_html}
+  {zap_row_html}
   <div class="sub" style="margin-top:8px;line-height:1.5">{blocked_summary}{}</div>
+</div>
+<div class="card" style="padding:12px;gap:8px;margin-top:8px">
+  <div style="font-size:13px;font-weight:700">{}</div>
+  <div class="input-row">
+    <input id="awakeIn" type="text" placeholder="example.com" onkeydown="if(event.key==='Enter')send('hemat:awake_add:'+this.value);">
+    <button class="btn-sec" style="flex:none" onclick="send('hemat:awake_add:'+document.getElementById('awakeIn').value)">{}</button>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:5px">{awake_list_html}</div>
+  <div style="display:flex;flex-wrap:wrap;gap:5px">{preset_html}</div>
 </div>"#,
         if en { "Memory Saver" } else { "Mode Hemat" },
         if en {
-            "Tabs & RAM in space"
+            "All tabs & RAM (active space:"
         } else {
-            "Tab & RAM di ruang"
+            "Semua tab & RAM (ruang aktif:"
         },
         esc(active_ruang),
         if en { "Total now" } else { "Total sekarang" },
@@ -1116,10 +1445,16 @@ fn render_hemat(app: &App, en: bool) -> String {
         },
         if en { "Settings" } else { "Pengaturan" },
         if en {
-            "Tabs playing audio, downloading, or on your whitelist are never put to sleep."
+            "Tabs playing audio, pinned, downloading, or on your whitelist are never put to sleep."
         } else {
-            "Tab yang memutar audio, mengunduh, atau masuk whitelist tidak ditidurkan."
+            "Tab yang memutar audio, disematkan (pinned), mengunduh, atau masuk whitelist tidak ditidurkan."
         },
+        if en {
+            "Never-Sleep Whitelist"
+        } else {
+            "Whitelist Anti-Tidur"
+        },
+        if en { "Add" } else { "Tambah" },
     )
 }
 
@@ -1489,6 +1824,29 @@ fn render_ekstensi(app: &App, en: bool) -> String {
         out.push_str(&format!(
             r#"<div class="card"><div class="sub">{}</div></div>"#,
             esc(st)
+        ));
+    }
+
+    let ubol_id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+    let has_ubol = app
+        .extensions
+        .iter()
+        .any(|e| e.id.eq_ignore_ascii_case(ubol_id));
+    if !has_ubol {
+        out.push_str(&format!(
+            r#"<div class="card" style="padding:10px;gap:6px;display:flex;align-items:center;justify-content:space-between;flex-direction:row">
+  <div style="min-width:0">
+    <div style="font-size:12.5px;font-weight:700">uBlock Origin Lite (MV3)</div>
+    <div class="sub">{}</div>
+  </div>
+  <button class="btn-primary" style="flex:none;width:auto;padding:6px 10px" onclick="send('ext:install_cws:{ubol_id}')">{}</button>
+</div>"#,
+            if en {
+                "Extra EasyList / YouTube ad protection"
+            } else {
+                "Lapisan filter EasyList & YouTube ekstra"
+            },
+            if en { "Install" } else { "Pasang" },
         ));
     }
 
@@ -1900,6 +2258,7 @@ pub fn render_quick_menu_html(app: &App) -> String {
 <div class="mi" onclick="send('qm:burn')"><span>{}</span></div>
 <div class="mi" onclick="send('qm:private')"><span>{}</span></div>
 <div class="mi" onclick="send('qm:reopen')"><span>{}</span></div>
+<div class="mi" onclick="send('qm:history')"><span>{}</span><span style="opacity:.6;font-size:11px">Ctrl+H</span></div>
 <div class="sep"></div>
 <div class="grp-lbl">{}</div>
 {dots}
@@ -1937,6 +2296,11 @@ pub fn render_quick_menu_html(app: &App) -> String {
             "Reopen Closed Tab"
         } else {
             "Buka Kembali Tab Tertutup"
+        },
+        if en {
+            "History & Trail"
+        } else {
+            "Riwayat & Jejak"
         },
         if en {
             "Active Tab Group Color"
@@ -2080,5 +2444,18 @@ mod tests {
         assert!(safe.contains("\\'"));
         assert!(safe.contains("\\\\"));
         assert!(safe.contains("&quot;"));
+    }
+
+    #[test]
+    fn history_date_group_buckets() {
+        let now = 1_000_000u64;
+        assert_eq!(history_date_group(now - 60, now, true), "Today");
+        assert_eq!(history_date_group(now - 100_000, now, true), "Yesterday");
+        assert_eq!(history_date_group(now - 300_000, now, true), "This Week");
+        assert_eq!(history_date_group(now - 900_000, now, true), "Older");
+        assert_eq!(history_date_group(now - 60, now, false), "Hari Ini");
+        assert_eq!(history_date_group(now - 100_000, now, false), "Kemarin");
+        assert_eq!(history_date_group(now - 300_000, now, false), "Minggu Ini");
+        assert_eq!(history_date_group(now - 900_000, now, false), "Lebih Lama");
     }
 }

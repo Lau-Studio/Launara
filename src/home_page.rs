@@ -146,14 +146,15 @@ pub fn render_home_html(
     format!(
         r#"<!doctype html><!--launara-home--><html><head><meta charset="utf-8"><title>Launara</title><style>
 *{{box-sizing:border-box}}
-html,body{{margin:0;min-height:100vh;background:{bg};color:{text};font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;{wallpaper_css}}}
+html,body{{margin:0;min-height:100vh;background:{bg};color:{text};font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;{wallpaper_css}}}
 .wrap{{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 20px;gap:26px}}
 .brand{{display:flex;align-items:center;gap:12px;letter-spacing:.02em}}
 .brand svg{{width:34px;height:34px}}
 .brand span{{font-size:26px;font-weight:700}}
 .search{{width:100%;max-width:560px;display:flex;background:{field};border:1px solid {hover};border-radius:14px;padding:6px 8px 6px 16px;align-items:center;gap:8px;box-shadow:0 8px 28px rgba(0,0,0,.18)}}
 .search input{{flex:1;background:transparent;border:0;outline:none;color:{text};font-size:15px;padding:8px 0}}
-.search button{{background:{accent};color:#fff;border:0;border-radius:10px;padding:9px 18px;font-size:13.5px;font-weight:600;cursor:pointer}}
+.search button{{background:{deep};color:#fff;border:1px solid {hover};border-radius:10px;padding:9px 18px;font-size:13.5px;font-weight:600;cursor:pointer;transition:background .12s}}
+.search button:hover{{background:{hover}}}
 .grid{{width:100%;max-width:560px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}}
 @media (max-width:460px){{.grid{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
 .tile{{display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 10px;border-radius:12px;background:{field};border:1px solid {hover};text-decoration:none;color:{text};transition:transform .12s,border-color .12s}}
@@ -173,7 +174,7 @@ code{{background:{field};padding:2px 6px;border-radius:5px;border:1px solid {hov
   </svg>
   <span>Launara</span>
 </div>
-<form class="search" action="{action_url}" method="GET">
+<form class="search" action="{action_url}" method="GET" onsubmit="var v=this.querySelector('input').value.trim();if(!v)return false;if(!/\s/.test(v)&&(/^https?:\/\//i.test(v)||/^localhost(:\d+)?(\/|$)/i.test(v)||/^([a-z0-9-]+\.)+[a-z]{{2,}}(\/|$)/i.test(v))){{location.href=/^https?:\/\//i.test(v)?v:(/^localhost/i.test(v)?'http://'+v:'https://'+v);return false;}}">
   <input type="text" name="{q_param}" placeholder="{placeholder}" autofocus autocomplete="off">
   <button type="submit">{btn}</button>
 </form>
@@ -187,6 +188,7 @@ code{{background:{field};padding:2px 6px;border-radius:5px;border:1px solid {hov
         text = hex(c.text),
         dim = hex(c.dim),
         accent = hex(c.accent),
+        deep = hex(c.deep),
         btn = if en { "Search" } else { "Cari" },
     )
 }
