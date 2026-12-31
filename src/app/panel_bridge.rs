@@ -580,11 +580,52 @@ impl App {
                                 }
                             }
                         }
+                        "newfolder" => self.create_folder_for_tab(idx),
+                        "tofolder" if parts.len() >= 3 => {
+                            if let Ok(fid) = parts[2].parse::<usize>() {
+                                self.assign_tab_to_folder(idx, fid);
+                            }
+                        }
                         "move" if parts.len() >= 3 => {
                             if let Ok(rid) = parts[2].parse::<usize>() {
                                 self.move_tab_to_ruang(idx, rid);
                             }
                         }
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+        // --- Menu Klik Kanan Folder Tab sinkron tema ---
+        if let Some(action) = msg.strip_prefix("fm:") {
+            self.hide_extensions_popover();
+            let parts: Vec<&str> = action.split(':').collect();
+            if parts.len() >= 2 {
+                if let Ok(fid) = parts[1].parse::<usize>() {
+                    match parts[0] {
+                        "toggle" => self.toggle_folder(fid),
+                        "rename" => {
+                            if !self.sidebar_open && !self.zen_mode {
+                                self.sidebar_open = true;
+                                self.zen_peek = false;
+                                self.sync_peek();
+                            }
+                            if let Some(name) = self
+                                .folders
+                                .iter()
+                                .find(|f| f.id == fid)
+                                .map(|f| f.name.clone())
+                            {
+                                self.start_edit(EditMode::RenameFolder(fid), &name, 0);
+                            }
+                        }
+                        "color" if parts.len() >= 3 => {
+                            if let Ok(ci) = parts[2].parse::<u8>() {
+                                self.set_folder_color(fid, ci);
+                            }
+                        }
+                        "delete" => self.delete_folder(fid),
                         _ => {}
                     }
                 }

@@ -2393,7 +2393,14 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
     let is_active = index == app.active;
     let is_split = app.split_index() == Some(index);
     let cur_group = tab.group_color;
+    let cur_folder = tab.folder_id;
     let cur_ruang = tab.ruang;
+    let other_folders: Vec<(usize, String)> = app
+        .folders
+        .iter()
+        .filter(|f| f.ruang == cur_ruang && f.id != cur_folder)
+        .map(|f| (f.id, f.name.clone()))
+        .collect();
     let other_ruangs: Vec<(usize, String)> = app
         .ruangs
         .iter()
@@ -2446,6 +2453,36 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
         sleep_cls = if is_active || is_split { " dis" } else { "" },
     );
 
+    body.push_str(r#"<div class="sep"></div>"#);
+    body.push_str(&format!(
+        r#"<div class="mi" onclick="send('tm:newfolder:{index}')"><span>{}</span></div>"#,
+        if en {
+            "New Folder from Tab"
+        } else {
+            "Buat Folder Baru"
+        }
+    ));
+    for (fid, fname) in other_folders {
+        let lbl = if en {
+            format!("Add to {}", esc(&fname))
+        } else {
+            format!("Masukkan ke {}", esc(&fname))
+        };
+        body.push_str(&format!(
+            r#"<div class="mi" onclick="send('tm:tofolder:{index}:{fid}')"><span>{lbl}</span></div>"#
+        ));
+    }
+    if cur_folder != 0 {
+        body.push_str(&format!(
+            r#"<div class="mi" onclick="send('tm:tofolder:{index}:0')"><span>{}</span></div>"#,
+            if en {
+                "Remove from Folder"
+            } else {
+                "Keluarkan dari Folder"
+            }
+        ));
+    }
+
     if !other_ruangs.is_empty() {
         body.push_str(r#"<div class="sep"></div>"#);
         for (rid, name) in other_ruangs {
@@ -2471,6 +2508,42 @@ pub fn render_tab_menu_html(app: &App, index: usize) -> String {
         },
         if en { "Close tab" } else { "Tutup tab" },
     ));
+    popover_shell_html(app, &body)
+}
+
+/// Menu klik kanan pada header folder tab — sinkron tema.
+pub fn render_folder_menu_html(app: &App, folder_id: usize) -> String {
+    let en = app.language.is_en();
+    let Some(folder) = app.folders.iter().find(|f| f.id == folder_id) else {
+        return popover_shell_html(app, "");
+    };
+    let toggle_lbl = match (folder.collapsed, en) {
+        (true, true) => "Expand folder",
+        (true, false) => "Buka folder",
+        (false, true) => "Collapse folder",
+        (false, false) => "Tutup folder",
+    };
+    let rename_lbl = if en {
+        "Rename folder"
+    } else {
+        "Ganti nama folder"
+    };
+    let color_lbl = if en { "Folder Color" } else { "Warna Folder" };
+    let delete_lbl = if en {
+        "Delete folder (keep tabs)"
+    } else {
+        "Hapus folder (simpan tab)"
+    };
+    let body = format!(
+        r#"<div class="mi" onclick="send('fm:toggle:{folder_id}')"><span>{toggle_lbl}</span></div>
+<div class="mi" onclick="send('fm:rename:{folder_id}')"><span>{rename_lbl}</span></div>
+<div class="sep"></div>
+<div class="grp-lbl">{color_lbl}</div>
+{}
+<div class="sep"></div>
+<div class="mi danger" onclick="send('fm:delete:{folder_id}')"><span>{delete_lbl}</span></div>"#,
+        render_group_dots(folder.color, &format!("fm:color:{folder_id}:"), en),
+    );
     popover_shell_html(app, &body)
 }
 

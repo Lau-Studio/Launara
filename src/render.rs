@@ -1349,6 +1349,8 @@ impl Painter<'_> {
         let Some(geometry) = self.r.icon_geometry(icon, size_px) else {
             return;
         };
+        let stroke = self.r.active_stroke().cloned();
+        let stroke_w = tiered_stroke(shape, size) * 0.85;
         let opt_x = optical_offset_x(icon, size_px as f32);
         let Some(brush) = self.r.brush(&self.rt, self.popup, c, 1.0) else {
             return;
@@ -1370,6 +1372,8 @@ impl Painter<'_> {
                 &brush,
                 None::<&windows::Win32::Graphics::Direct2D::ID2D1Brush>,
             );
+            self.rt
+                .DrawGeometry(&geometry, &brush, self.s(stroke_w), stroke.as_ref());
             let identity: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
             self.rt
                 .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&identity));
@@ -1759,11 +1763,11 @@ fn build_icon(
                 p.line(8.0, 2.6);
                 p.line(13.6, 7.6);
                 p.end(false);
-                p.begin(4.0, 6.4, false);
+                p.begin(4.0, 6.4, true);
                 p.line(4.0, 13.2);
                 p.line(12.0, 13.2);
                 p.line(12.0, 6.4);
-                p.end(false);
+                p.end(true);
                 p.begin(6.5, 13.2, false);
                 p.line(6.5, 9.6);
                 p.line(9.5, 9.6);
@@ -1787,7 +1791,7 @@ fn build_icon(
                 p.end(false);
             }
             Icon::Lock => {
-                p.round_rect(3.4, 7.2, 9.2, 6.4, 1.4, false);
+                p.round_rect(3.4, 7.2, 9.2, 6.4, 1.4, true);
                 p.begin(5.5, 7.2, false);
                 p.line(5.5, 5.2);
                 p.arc(10.5, 5.2, 2.5, 2.5, false, true);
@@ -1796,7 +1800,7 @@ fn build_icon(
             }
             Icon::Kapsul => {
                 // Kapsul diagonal: dua busur ujung + garis sisi.
-                p.begin(10.8, 2.6, false);
+                p.begin(10.8, 2.6, true);
                 p.arc(13.4, 5.2, 2.6, 2.6, false, true);
                 p.line(5.2, 13.4);
                 p.arc(2.6, 10.8, 2.6, 2.6, false, true);
@@ -1807,14 +1811,14 @@ fn build_icon(
                 p.end(false);
             }
             Icon::Eye => {
-                p.begin(1.6, 8.0, false);
+                p.begin(1.6, 8.0, true);
                 p.bezier(4.2, 3.6, 11.8, 3.6, 14.4, 8.0);
                 p.bezier(11.8, 12.4, 4.2, 12.4, 1.6, 8.0);
                 p.end(true);
                 p.circle(8.0, 8.0, 2.1, false);
             }
             Icon::Shield => {
-                p.begin(8.0, 1.8, false);
+                p.begin(8.0, 1.8, true);
                 p.line(13.0, 3.8);
                 p.line(13.0, 8.0);
                 p.bezier(13.0, 11.4, 10.8, 13.4, 8.0, 14.4);
@@ -1833,7 +1837,7 @@ fn build_icon(
                 p.end(true);
             }
             Icon::Leaf => {
-                p.begin(13.4, 2.6, false);
+                p.begin(13.4, 2.6, true);
                 p.bezier(8.6, 2.4, 3.6, 4.4, 3.2, 9.4);
                 p.bezier(3.0, 12.2, 4.6, 13.4, 7.2, 13.2);
                 p.bezier(11.4, 12.8, 13.6, 8.2, 13.4, 2.6);
@@ -1843,17 +1847,17 @@ fn build_icon(
                 p.end(false);
             }
             Icon::Panel => {
-                p.round_rect(2.2, 2.8, 11.6, 10.4, 1.8, false);
+                p.round_rect(2.2, 2.8, 11.6, 10.4, 1.8, true);
                 p.begin(6.2, 2.8, false);
                 p.line(6.2, 13.2);
                 p.end(false);
             }
             Icon::Extensions => {
                 // Ikon 4 blok ekstensi (gaya Blocks, tajam di 16x16).
-                p.round_rect(2.4, 2.4, 4.6, 4.6, 1.0, false);
-                p.round_rect(2.4, 9.0, 4.6, 4.6, 1.0, false);
-                p.round_rect(9.0, 9.0, 4.6, 4.6, 1.0, false);
-                p.round_rect(9.4, 2.0, 4.4, 4.4, 1.0, false);
+                p.round_rect(2.4, 2.4, 4.6, 4.6, 1.0, true);
+                p.round_rect(2.4, 9.0, 4.6, 4.6, 1.0, true);
+                p.round_rect(9.0, 9.0, 4.6, 4.6, 1.0, true);
+                p.round_rect(9.4, 2.0, 4.4, 4.4, 1.0, true);
             }
             Icon::Star => {
                 // Bintang lima sudut dari pusat (8,8) r luar 6.2.
@@ -1880,7 +1884,7 @@ fn build_icon(
                     p.line(8.0 + ang.cos() * 6.2, 8.0 + ang.sin() * 6.2);
                     p.end(false);
                 }
-                p.circle(8.0, 8.0, 4.2, false);
+                p.circle(8.0, 8.0, 4.2, true);
             }
             Icon::Minimize => {
                 p.begin(3.5, 8.0, false);
@@ -1955,7 +1959,7 @@ fn build_icon(
                 p.end(false);
             }
             Icon::Pin => {
-                p.begin(9.8, 2.4, false);
+                p.begin(9.8, 2.4, true);
                 p.line(13.6, 6.2);
                 p.line(11.4, 8.4);
                 p.line(9.6, 8.0);
@@ -1988,8 +1992,8 @@ fn build_icon(
                 p.line(12.6, 2.4);
                 p.line(12.6, 10.0);
                 p.end(false);
-                p.circle(4.6, 11.8, 1.8, false);
-                p.circle(11.2, 10.4, 1.8, false);
+                p.circle(4.6, 11.8, 1.8, true);
+                p.circle(11.2, 10.4, 1.8, true);
             }
             Icon::Play => {
                 p.begin(5.2, 3.2, true);
@@ -2017,7 +2021,7 @@ fn build_icon(
                 p.end(true);
             }
             Icon::Clock => {
-                p.circle(8.0, 8.0, 5.6, false);
+                p.circle(8.0, 8.0, 5.6, true);
                 p.begin(8.0, 4.6, false);
                 p.line(8.0, 8.2);
                 p.line(10.6, 9.8);

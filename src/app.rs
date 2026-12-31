@@ -85,11 +85,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
     SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
     SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
+    WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD,
     WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     WS_OVERLAPPEDWINDOW, WS_POPUP, WS_VISIBLE,
 };
@@ -177,6 +177,22 @@ const TOOLTIP_TIMER_ID: usize = 2;
 const ZEN_TIMER_ID: usize = 3;
 /// Timer animasi slide-in/out sidebar peek (16 ms ~60fps).
 const PEEK_ANIM_TIMER_ID: usize = 4;
+/// Timer animasi drag tab & settle folder (16ms, hanya hidup saat drag/settle aktif).
+const DRAG_ANIM_TIMER_ID: usize = 5;
+
+/// Status drag tab di sidebar dengan tracking 1:1 kursor + FLIP settle halus.
+#[derive(Clone, Debug)]
+pub struct SidebarDragState {
+    pub tab_id: usize,
+    pub tab_idx: usize,
+    pub tab_h: i32,
+    pub start_y: i32,
+    pub grab_dy: i32,
+    pub cur_y: f32,
+    pub visual_y: f32,
+    pub dragging: bool,
+    pub hover_folder: Option<usize>,
+}
 
 pub struct Tab {
     pub id: usize,
@@ -212,6 +228,8 @@ pub struct Tab {
     pub pinned: bool,
     /// Warna grup tab (0 = tanpa grup, 1..=5 = warna aksen grup).
     pub group_color: u8,
+    /// Id folder tab (0 = di luar folder).
+    pub folder_id: usize,
     /// Burn Tab sementara: tidak disimpan ke `data.txt`, hangus saat ditutup.
     pub burn: bool,
     /// Tab sedang menampilkan halaman error sintetis (`NavigateToString`).
@@ -240,6 +258,7 @@ impl Tab {
             history: self.history.clone(),
             pinned: self.pinned,
             group_color: self.group_color,
+            folder_id: self.folder_id,
         }
     }
 }
@@ -253,6 +272,8 @@ pub enum EditMode {
     NewRuang,
     /// Mengganti nama ruang tertentu inline di sidebar kiri.
     RenameRuang(usize),
+    /// Mengganti nama folder tab inline di sidebar kiri.
+    RenameFolder(usize),
     /// Isian domain whitelist anti-tidur di panel Pengaturan.
     AwakeDomain,
     /// Isian klaim baru di panel Klaim.
@@ -739,8 +760,15 @@ pub struct App {
     pre_fs_state: Option<(bool, RECT)>,
     /// Offset gulir vertikal daftar Favorit + Tab di sidebar kiri (piksel).
     pub sidebar_scroll: i32,
-    /// State drag-and-drop urutan tab di sidebar: (indeks tab, y awal, sudah bergerak).
-    tab_drag: Option<(usize, i32, bool)>,
+    /// Drag & drop tab di sidebar dengan animasi halus 16ms.
+    pub sidebar_drag: Option<SidebarDragState>,
+    /// Folder tab collapsible per ruang.
+    pub folders: Vec<store::TabFolder>,
+    next_folder_id: usize,
+    /// Offset vertikal sementara per `tab.id` saat transisi reorder/settle (0% CPU saat kosong).
+    pub tab_anim_offsets: std::collections::HashMap<usize, f32>,
+    /// Timestamp frame terakhir animasi FLIP agar kecepatan konsisten di berbagai refresh rate.
+    drag_anim_last: Option<Instant>,
     edit_brush: windows::Win32::Graphics::Gdi::HBRUSH,
     edit_font: windows::Win32::Graphics::Gdi::HFONT,
 }
@@ -877,12 +905,29 @@ impl App {
         unsafe {
             let _ = ClientToScreen(self.hwnd, &mut pt);
             let c = theme::colors(self.theme);
-            let br = ((c.bar >> 16) & 0xff) as f32;
-            let bg = ((c.bar >> 8) & 0xff) as f32;
-            let bb = (c.bar & 0xff) as f32;
-            let hr = ((c.hover >> 16) & 0xff) as f32;
-            let hg = ((c.hover >> 8) & 0xff) as f32;
-            let hb = (c.hover & 0xff) as f32;
+            let chrome_bg = if self.is_private {
+                if c.is_light {
+                    if self.window_active {
+                        0xDDD6EC
+                    } else {
+                        0xE7E1F2
+                    }
+                } else if self.window_active {
+                    0x1b1726
+                } else {
+                    0x231f30
+                }
+            } else if self.window_active {
+                c.bar
+            } else {
+                c.frame_inactive
+            };
+            let br = ((chrome_bg >> 16) & 0xff) as f32;
+            let bg = ((chrome_bg >> 8) & 0xff) as f32;
+            let bb = (chrome_bg & 0xff) as f32;
+            let hr = ((c.border_subtle >> 16) & 0xff) as f32;
+            let hg = ((c.border_subtle >> 8) & 0xff) as f32;
+            let hb = (c.border_subtle & 0xff) as f32;
 
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
@@ -1170,7 +1215,9 @@ impl App {
     }
 
     fn on_peek_anim_timer(&mut self) {
-        if self.peek_target > self.peek_anim {
+        if self.reduced_motion {
+            self.peek_anim = self.peek_target;
+        } else if self.peek_target > self.peek_anim {
             self.peek_anim = (self.peek_anim + 0.12).min(1.0);
         } else {
             self.peek_anim = (self.peek_anim - 0.14).max(0.0);
@@ -2909,6 +2956,12 @@ return window.__lnrFindIdx+"/"+count;
                 .find(|(rid, _)| *rid == id)
                 .map(|(_, r)| *r)
                 .unwrap_or(lay.address),
+            EditMode::RenameFolder(id) => lay
+                .folder_headers
+                .iter()
+                .find(|(fid, _)| *fid == id)
+                .map(|(_, r)| *r)
+                .unwrap_or(lay.address),
             EditMode::AwakeDomain => lay.awake_input.unwrap_or(lay.address),
             EditMode::AiCustomUrl => lay.ai_input.or(lay.purpose_rect).unwrap_or(lay.address),
             EditMode::Find => lay.find_input.unwrap_or(lay.address),
@@ -3223,6 +3276,7 @@ return window.__lnrFindIdx+"/"+count;
             muted: false,
             pinned: false,
             group_color: 0,
+            folder_id: 0,
             burn: false,
             showing_error: false,
         });
@@ -3496,6 +3550,9 @@ return window.__lnrFindIdx+"/"+count;
             return;
         };
         tab.pinned = !tab.pinned;
+        if tab.pinned {
+            tab.folder_id = 0;
+        }
         self.dirty = true;
         self.invalidate_chrome();
     }
@@ -3545,6 +3602,7 @@ return window.__lnrFindIdx+"/"+count;
             self.split_dragging = false;
         }
         self.tabs[index].ruang = target_ruang;
+        self.tabs[index].folder_id = 0;
         if let Some(view) = &self.tabs[index].view {
             view.set_visible(false);
             let _ = view.try_suspend(self.hwnd, self.tabs[index].id);
@@ -3615,6 +3673,414 @@ return window.__lnrFindIdx+"/"+count;
         self.sync_active();
     }
 
+    /// Mulai timer animasi FLIP/settle (~10ms agar mulus di VSync 60Hz+, mati otomatis saat selesai).
+    fn start_drag_anim_timer(&mut self) {
+        if !self.reduced_motion {
+            self.drag_anim_last = Some(Instant::now());
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), DRAG_ANIM_TIMER_ID, 10, None);
+            }
+        }
+    }
+
+    fn snapshot_tab_tops(&self, is_peek: bool) -> std::collections::HashMap<usize, f32> {
+        let lay = if is_peek {
+            ui::layout_peek(self)
+        } else {
+            ui::layout(self)
+        };
+        let mut map = std::collections::HashMap::with_capacity(lay.tabs.len());
+        for &(idx, r) in &lay.tabs {
+            if let Some(t) = self.tabs.get(idx) {
+                let cur_off = self.tab_anim_offsets.get(&t.id).copied().unwrap_or(0.0);
+                map.insert(t.id, r.top as f32 + cur_off);
+            }
+        }
+        map
+    }
+
+    fn apply_tab_flip(
+        &mut self,
+        before: &std::collections::HashMap<usize, f32>,
+        is_peek: bool,
+        skip_tab_id: Option<usize>,
+    ) {
+        if self.reduced_motion {
+            self.tab_anim_offsets.clear();
+            return;
+        }
+        let lay = if is_peek {
+            ui::layout_peek(self)
+        } else {
+            ui::layout(self)
+        };
+        let mut any = false;
+        for &(idx, r) in &lay.tabs {
+            if let Some(t) = self.tabs.get(idx) {
+                if skip_tab_id == Some(t.id) {
+                    continue;
+                }
+                if let Some(&old_y) = before.get(&t.id) {
+                    let delta = old_y - r.top as f32;
+                    if delta.abs() >= 0.5 {
+                        self.tab_anim_offsets.insert(t.id, delta);
+                        any = true;
+                    }
+                }
+            }
+        }
+        if any {
+            self.start_drag_anim_timer();
+        }
+    }
+
+    fn begin_sidebar_drag(&mut self, tab_idx: usize, y: i32, is_peek: bool, capture_hwnd: HWND) {
+        let Some(tab) = self.tabs.get(tab_idx) else {
+            return;
+        };
+        let lay = if is_peek {
+            ui::layout_peek(self)
+        } else {
+            ui::layout(self)
+        };
+        let (top, h) = lay
+            .tabs
+            .iter()
+            .find(|(ti, _)| *ti == tab_idx)
+            .map(|(_, r)| (r.top, (r.bottom - r.top).max(self.scale(24))))
+            .unwrap_or((y, self.scale(30)));
+        unsafe {
+            let _ = SetCapture(capture_hwnd);
+        }
+        self.sidebar_drag = Some(SidebarDragState {
+            tab_id: tab.id,
+            tab_idx,
+            tab_h: h,
+            start_y: y,
+            grab_dy: y - top,
+            cur_y: top as f32,
+            visual_y: top as f32,
+            dragging: false,
+            hover_folder: None,
+        });
+    }
+
+    fn update_sidebar_drag(&mut self, y: i32, is_peek: bool) -> bool {
+        let Some(mut drag) = self.sidebar_drag.clone() else {
+            return false;
+        };
+        let Some(cur_idx) = self.tabs.iter().position(|t| t.id == drag.tab_id) else {
+            self.cancel_sidebar_drag();
+            return true;
+        };
+        drag.tab_idx = cur_idx;
+        if !drag.dragging && (y - drag.start_y).abs() >= self.scale(4) {
+            drag.dragging = true;
+        }
+        if !drag.dragging {
+            self.sidebar_drag = Some(drag);
+            return false;
+        }
+        let lay = if is_peek {
+            ui::layout_peek(self)
+        } else {
+            ui::layout(self)
+        };
+        let mut target_y = (y - drag.grab_dy) as f32;
+        if let Some(sr) = lay.sidebar_scroll_rect {
+            let min_y = sr.top as f32;
+            let max_y = (sr.bottom - drag.tab_h).max(sr.top) as f32;
+            target_y = target_y.clamp(min_y, max_y);
+        }
+        // Kartu tab yang diseret mengikuti kursor 1:1 tanpa lag timer.
+        drag.cur_y = target_y;
+        drag.visual_y = target_y;
+
+        let drag_mid_y = drag.visual_y + drag.tab_h as f32 * 0.5;
+        let in_scroll = lay
+            .sidebar_scroll_rect
+            .map(|sr| y >= sr.top && y < sr.bottom)
+            .unwrap_or(true);
+        let is_pinned = self.tabs[cur_idx].pinned;
+        drag.hover_folder = if in_scroll && !is_pinned {
+            lay.folder_headers
+                .iter()
+                .find(|(_, r)| drag_mid_y >= r.top as f32 && drag_mid_y < r.bottom as f32)
+                .map(|(fid, _)| *fid)
+        } else {
+            None
+        };
+        if in_scroll && drag.hover_folder.is_none() {
+            if let Some(from_r) = lay
+                .tabs
+                .iter()
+                .find(|(ti, _)| *ti == cur_idx)
+                .map(|(_, r)| *r)
+            {
+                let from_mid = (from_r.top + from_r.bottom) as f32 * 0.5;
+                // Hanya tukar ketika titik tengah kartu yang diseret melewati titik tengah tab target
+                // (mencegah osilasi/ping-pong di batas tab).
+                let candidate = if drag_mid_y > from_mid {
+                    lay.tabs
+                        .iter()
+                        .filter(|(ti, r)| *ti != cur_idx && r.top > from_r.top)
+                        .filter(|(_, r)| drag_mid_y >= (r.top + r.bottom) as f32 * 0.5)
+                        .max_by_key(|(_, r)| r.top)
+                        .copied()
+                } else {
+                    lay.tabs
+                        .iter()
+                        .filter(|(ti, r)| *ti != cur_idx && r.top < from_r.top)
+                        .filter(|(_, r)| drag_mid_y <= (r.top + r.bottom) as f32 * 0.5)
+                        .min_by_key(|(_, r)| r.top)
+                        .copied()
+                };
+                if let Some((target_idx, _)) = candidate {
+                    let before = self.snapshot_tab_tops(is_peek);
+                    if self.reorder_tab(cur_idx, target_idx) {
+                        drag.tab_idx = target_idx;
+                        drag.start_y = y;
+                        self.apply_tab_flip(&before, is_peek, Some(drag.tab_id));
+                    }
+                }
+            }
+        }
+        self.sidebar_drag = Some(drag);
+        self.invalidate_chrome();
+        true
+    }
+
+    fn finish_sidebar_drag(&mut self, is_peek: bool) -> bool {
+        let Some(d) = self.sidebar_drag.take() else {
+            return false;
+        };
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        if !d.dragging {
+            return false;
+        }
+        let before = self.snapshot_tab_tops(is_peek);
+        if let Some(fid) = d.hover_folder {
+            if let Some(idx) = self.tabs.iter().position(|t| t.id == d.tab_id) {
+                if !self.tabs[idx].pinned {
+                    self.assign_tab_to_folder(idx, fid);
+                }
+            }
+        }
+        self.apply_tab_flip(&before, is_peek, Some(d.tab_id));
+        // Animasi drop-settle halus dari posisi mengambang `d.visual_y` ke slot akhir.
+        if !self.reduced_motion {
+            let lay = if is_peek {
+                ui::layout_peek(self)
+            } else {
+                ui::layout(self)
+            };
+            if let Some((_, final_r)) = lay
+                .tabs
+                .iter()
+                .find(|(idx, _)| self.tabs.get(*idx).map(|t| t.id) == Some(d.tab_id))
+            {
+                let delta = d.visual_y - final_r.top as f32;
+                if delta.abs() >= 0.5 {
+                    self.tab_anim_offsets.insert(d.tab_id, delta);
+                    self.start_drag_anim_timer();
+                }
+            }
+        }
+        self.invalidate_chrome();
+        true
+    }
+
+    fn cancel_sidebar_drag(&mut self) {
+        if self.sidebar_drag.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            if self.tab_anim_offsets.is_empty() {
+                self.drag_anim_last = None;
+                unsafe {
+                    let _ = KillTimer(Some(self.hwnd), DRAG_ANIM_TIMER_ID);
+                }
+            }
+            self.invalidate_chrome();
+            if self.peek_shown && !self.peek_hwnd.is_invalid() {
+                unsafe {
+                    let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
+                }
+            }
+        }
+    }
+
+    fn on_drag_anim_timer(&mut self) {
+        let now = Instant::now();
+        let dt = self
+            .drag_anim_last
+            .replace(now)
+            .map(|prev| now.duration_since(prev).as_secs_f32())
+            .unwrap_or(1.0 / 60.0)
+            .clamp(0.001, 0.05);
+        // Peluruhan eksponensial bebas-framerate (~180ms ease-out mulus).
+        let decay = (-22.0_f32 * dt).exp();
+        let mut changed = false;
+        if !self.tab_anim_offsets.is_empty() {
+            self.tab_anim_offsets.retain(|_, off| {
+                *off *= decay;
+                changed = true;
+                off.abs() >= 0.35
+            });
+        }
+        if changed {
+            self.invalidate_chrome();
+            if self.peek_shown && !self.peek_hwnd.is_invalid() {
+                unsafe {
+                    let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
+                }
+            }
+        }
+        if self.tab_anim_offsets.is_empty() {
+            self.drag_anim_last = None;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), DRAG_ANIM_TIMER_ID);
+            }
+        }
+    }
+
+    pub fn visible_folders(&self) -> Vec<&store::TabFolder> {
+        self.folders
+            .iter()
+            .filter(|f| f.ruang == self.active_ruang)
+            .collect()
+    }
+
+    pub fn toggle_folder(&mut self, folder_id: usize) {
+        let is_peek = self.peek_shown && !self.sidebar_open;
+        let before = self.snapshot_tab_tops(is_peek);
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == folder_id) {
+            f.collapsed = !f.collapsed;
+            self.dirty = true;
+            self.apply_tab_flip(&before, is_peek, None);
+            self.invalidate_chrome();
+        }
+    }
+
+    pub fn create_empty_folder(&mut self) {
+        if !self.sidebar_open && !self.zen_mode {
+            self.sidebar_open = true;
+            self.zen_peek = false;
+            self.sync_peek();
+        }
+        let id = self.next_folder_id;
+        self.next_folder_id += 1;
+        let name = format!("Folder {}", self.visible_folders().len() + 1);
+        self.folders.push(store::TabFolder {
+            id,
+            ruang: self.active_ruang,
+            name: name.clone(),
+            color: 0,
+            collapsed: false,
+        });
+        self.dirty = true;
+        self.start_edit(EditMode::RenameFolder(id), &name, 0);
+        self.invalidate_chrome();
+    }
+
+    pub fn create_folder_for_tab(&mut self, tab_idx: usize) {
+        let Some(ruang) = self.tabs.get(tab_idx).map(|t| t.ruang) else {
+            return;
+        };
+        if !self.sidebar_open && !self.zen_mode {
+            self.sidebar_open = true;
+            self.zen_peek = false;
+            self.sync_peek();
+        }
+        let id = self.next_folder_id;
+        self.next_folder_id += 1;
+        let count = self.folders.iter().filter(|f| f.ruang == ruang).count();
+        let name = format!("Folder {}", count + 1);
+        self.folders.push(store::TabFolder {
+            id,
+            ruang,
+            name: name.clone(),
+            color: 0,
+            collapsed: false,
+        });
+        if let Some(t) = self.tabs.get_mut(tab_idx) {
+            t.pinned = false;
+            t.folder_id = id;
+        }
+        self.dirty = true;
+        self.start_edit(EditMode::RenameFolder(id), &name, 0);
+        self.invalidate_chrome();
+    }
+
+    pub fn assign_tab_to_folder(&mut self, tab_idx: usize, folder_id: usize) {
+        let Some(t) = self.tabs.get_mut(tab_idx) else {
+            return;
+        };
+        if folder_id != 0 {
+            t.pinned = false;
+        }
+        t.folder_id = folder_id;
+        if folder_id != 0 {
+            if let Some(f) = self.folders.iter_mut().find(|f| f.id == folder_id) {
+                f.collapsed = false;
+            }
+        }
+        self.dirty = true;
+        self.invalidate_chrome();
+    }
+
+    pub fn rename_folder(&mut self, folder_id: usize, name: &str) {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == folder_id) {
+            f.name = trimmed.to_string();
+            self.dirty = true;
+            self.invalidate_chrome();
+        }
+    }
+
+    pub fn set_folder_color(&mut self, folder_id: usize, color: u8) {
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == folder_id) {
+            f.color = color.min(5);
+            self.dirty = true;
+            self.invalidate_chrome();
+        }
+    }
+
+    pub fn delete_folder(&mut self, folder_id: usize) {
+        // Jangan pernah tutup tab anggota; cukup keluarkan ke luar folder.
+        for t in &mut self.tabs {
+            if t.folder_id == folder_id {
+                t.folder_id = 0;
+            }
+        }
+        self.folders.retain(|f| f.id != folder_id);
+        self.dirty = true;
+        self.invalidate_chrome();
+    }
+
+    fn show_folder_context_menu(&mut self, folder_id: usize, client_x: i32, client_y: i32) {
+        if !self.folders.iter().any(|f| f.id == folder_id) {
+            return;
+        }
+        let pop_w = self.scale(224);
+        let pop_h = self.scale(216);
+        let mut pt = POINT {
+            x: client_x,
+            y: client_y,
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        let html = crate::panel_ui::render_folder_menu_html(self, folder_id);
+        self.popover_mode = 3;
+        self.show_themed_popover(pt, pop_w, pop_h, &html);
+    }
+
     /// Geser posisi tab `from` ke indeks `to` (drag-and-drop sidebar)
     /// tanpa merusak `self.active`. Hanya mengizinkan geser dalam grup pin yang sama.
     fn reorder_tab(&mut self, from: usize, to: usize) -> bool {
@@ -3627,7 +4093,11 @@ return window.__lnrFindIdx+"/"+count;
             return false;
         }
         let active_id = self.tabs.get(self.active).map(|t| t.id);
-        let tab = self.tabs.remove(from);
+        let target_folder = self.tabs[to].folder_id;
+        let mut tab = self.tabs.remove(from);
+        if !tab.pinned {
+            tab.folder_id = target_folder;
+        }
         self.tabs.insert(to, tab);
         if let Some(aid) = active_id {
             if let Some(pos) = self.tabs.iter().position(|t| t.id == aid) {
@@ -3645,16 +4115,28 @@ return window.__lnrFindIdx+"/"+count;
         }
         let cur_ruang = self.tabs[index].ruang;
         let extra_ruangs = self.ruangs.iter().filter(|r| r.id != cur_ruang).count() as i32;
+        let extra_folders = self
+            .folders
+            .iter()
+            .filter(|f| f.ruang == cur_ruang && f.id != self.tabs[index].folder_id)
+            .count() as i32
+            + if self.tabs[index].folder_id != 0 {
+                1
+            } else {
+                0
+            }
+            + 1;
         let pop_w = self.scale(236);
         let pop_h = self
             .scale(
-                340 + if extra_ruangs > 0 {
-                    11 + extra_ruangs * 32
-                } else {
-                    0
-                },
+                352 + extra_folders * 30
+                    + if extra_ruangs > 0 {
+                        11 + extra_ruangs * 32
+                    } else {
+                        0
+                    },
             )
-            .min(self.scale(500));
+            .min(self.scale(560));
         let mut pt = POINT {
             x: client_x,
             y: client_y,
@@ -3849,6 +4331,7 @@ return window.__lnrFindIdx+"/"+count;
         if index >= self.tabs.len() {
             return;
         }
+        self.cancel_sidebar_drag();
         let was_active = index == self.active;
         let mut tab = self.tabs.remove(index);
         let closed_id = tab.id;
@@ -3983,6 +4466,7 @@ return window.__lnrFindIdx+"/"+count;
         if ruang == self.active_ruang || !self.ruangs.iter().any(|r| r.id == ruang) {
             return;
         }
+        self.cancel_sidebar_drag();
         self.disarm_and_cleanup_zap_silent();
         if self.edit_mode != EditMode::Address {
             self.end_edit();
@@ -4065,6 +4549,7 @@ return window.__lnrFindIdx+"/"+count;
             }
         }
         self.ruangs.retain(|r| r.id != ruang);
+        self.folders.retain(|f| f.ruang != ruang);
         self.kapsuls.retain(|k| k.ruang != ruang);
         self.klaims.retain(|k| k.ruang != ruang);
         self.pantaus.retain(|p| p.ruang != ruang);
@@ -4958,6 +5443,13 @@ return window.__lnrFindIdx+"/"+count;
                     "Nama ruang..."
                 }
             }
+            EditMode::RenameFolder(_) => {
+                if en {
+                    "Folder name..."
+                } else {
+                    "Nama folder..."
+                }
+            }
             EditMode::AwakeDomain => {
                 if en {
                     "Domain (e.g. web.whatsapp.com)"
@@ -5102,6 +5594,8 @@ return window.__lnrFindIdx+"/"+count;
             Hit::Tab(i) => self.switch_tab(i),
             Hit::CloseTab(i) => self.close_tab(i),
             Hit::MuteTab(i) => self.toggle_mute_tab(i),
+            Hit::FolderHeader(fid) => self.toggle_folder(fid),
+            Hit::NewFolder => self.create_empty_folder(),
             Hit::FindPrev => self.run_find(-1),
             Hit::FindNext => self.run_find(1),
             Hit::FindClose => self.close_find(),
@@ -6428,12 +6922,14 @@ impl App {
                     state: d.state,
                 })
                 .collect(),
+            folders: self.folders.clone(),
             next_tab_id: self.next_id,
             next_ruang_id: self.next_ruang_id,
             next_kapsul_id: self.next_kapsul_id,
             next_klaim_id: self.next_klaim_id,
             next_pantau_id: self.next_pantau_id,
             next_prompt_id: self.next_prompt_id,
+            next_folder_id: self.next_folder_id,
         };
         // Perilaku awal halaman baru: data sesi lama yang tidak
         // dipulihkan dipertahankan apa adanya, tidak terhapus oleh
@@ -6995,14 +7491,18 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 }
                 app.pressed = hit;
                 if let Hit::Tab(i) = hit {
-                    app.tab_drag = Some((i, y, false));
+                    app.begin_sidebar_drag(i, y, true, hwnd);
                 }
                 app.on_click(hit);
                 app.invalidate();
                 LRESULT(0)
             }
+            WM_CAPTURECHANGED => {
+                app.cancel_sidebar_drag();
+                LRESULT(0)
+            }
             WM_LBUTTONUP => {
-                let dragged = app.tab_drag.map(|(_, _, d)| d).unwrap_or(false);
+                let dragged = app.finish_sidebar_drag(true);
                 if matches!(app.pressed, Hit::Tab(_))
                     && !dragged
                     && !app.sidebar_open
@@ -7013,7 +7513,6 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     app.sync_peek();
                 }
                 app.pressed = Hit::None;
-                app.tab_drag = None;
                 app.invalidate();
                 LRESULT(0)
             }
@@ -7029,36 +7528,22 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_RBUTTONUP => {
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
-                if let Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) =
-                    ui::peek_hit_test(app, x, y)
-                {
-                    app.show_tab_context_menu(i, x, y);
+                match ui::peek_hit_test(app, x, y) {
+                    Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => {
+                        app.show_tab_context_menu(i, x, y);
+                    }
+                    Hit::FolderHeader(fid) => {
+                        app.show_folder_context_menu(fid, x, y);
+                    }
+                    _ => {}
                 }
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
-                if let Some((drag_idx, start_y, mut dragging)) = app.tab_drag {
-                    if !dragging && (y - start_y).abs() >= app.scale(5) {
-                        dragging = true;
-                        app.tab_drag = Some((drag_idx, start_y, true));
-                    }
-                    if dragging {
-                        let lay = ui::layout_peek(app);
-                        if let Some((target_idx, _)) = lay
-                            .tabs
-                            .iter()
-                            .find(|(_, r)| y >= r.top && y < r.bottom)
-                            .copied()
-                        {
-                            if target_idx != drag_idx && app.reorder_tab(drag_idx, target_idx) {
-                                app.tab_drag = Some((target_idx, y, true));
-                                let _ = InvalidateRect(Some(hwnd), None, false);
-                            }
-                        }
-                        return LRESULT(0);
-                    }
+                if app.update_sidebar_drag(y, true) {
+                    return LRESULT(0);
                 }
                 let hit = ui::peek_hit_test(app, x, y);
                 if hit != app.hover {
@@ -7211,8 +7696,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         match msg {
             WM_ACTIVATE => {
                 app.window_active = (wparam.0 & 0xFFFF) != 0;
+                app.sync_corner_mask();
                 app.invalidate();
                 DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_CAPTURECHANGED => {
+                app.cancel_sidebar_drag();
+                LRESULT(0)
             }
             WM_SETTINGCHANGE => {
                 app.reduced_motion = query_reduced_motion();
@@ -7463,7 +7953,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     }
                 } else {
                     if let Hit::Tab(i) = hit {
-                        app.tab_drag = Some((i, y, false));
+                        app.begin_sidebar_drag(i, y, false, hwnd);
                     }
                     app.on_click(hit);
                 }
@@ -7473,19 +7963,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_LBUTTONUP => {
                 app.pressed = Hit::None;
                 app.scroll_drag = None;
-                app.tab_drag = None;
+                let _ = app.finish_sidebar_drag(false);
                 let _ = ReleaseCapture();
                 app.invalidate();
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
-                // Klik kanan bookmark menghapusnya; klik kanan tab membuka menu konteks.
+                // Klik kanan bookmark menghapusnya; klik kanan tab/folder membuka menu konteks.
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 match ui::hit_test(app, x, y) {
                     Hit::Bookmark(i) | Hit::BookmarkDelete(i) => app.delete_bookmark(i),
                     Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => {
                         app.show_tab_context_menu(i, x, y);
+                    }
+                    Hit::FolderHeader(fid) => {
+                        app.show_folder_context_menu(fid, x, y);
                     }
                     _ => {}
                 }
@@ -7507,26 +8000,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     app.drag_scrollbar(y);
                     return LRESULT(0);
                 }
-                if let Some((drag_idx, start_y, mut dragging)) = app.tab_drag {
-                    if !dragging && (y - start_y).abs() >= app.scale(5) {
-                        dragging = true;
-                        app.tab_drag = Some((drag_idx, start_y, true));
-                    }
-                    if dragging {
-                        let lay = ui::layout(app);
-                        if let Some((target_idx, _)) = lay
-                            .tabs
-                            .iter()
-                            .find(|(_, r)| y >= r.top && y < r.bottom)
-                            .copied()
-                        {
-                            if target_idx != drag_idx && app.reorder_tab(drag_idx, target_idx) {
-                                app.tab_drag = Some((target_idx, y, true));
-                                app.invalidate_chrome();
-                            }
-                        }
-                        return LRESULT(0);
-                    }
+                if app.update_sidebar_drag(y, false) {
+                    return LRESULT(0);
                 }
                 let hit = ui::hit_test(app, x, y);
                 if hit != app.hover {
@@ -7751,6 +8226,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     EditMode::NewRuang => {
                         let name = app.address_text();
                         app.edit_mode = EditMode::Address;
+                        app.sync_address_cue_banner();
                         app.ruang_menu_open = false;
                         app.add_ruang(&name);
                         let url = app
@@ -7765,7 +8241,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     EditMode::RenameRuang(id) => {
                         let name = app.address_text();
                         app.edit_mode = EditMode::Address;
+                        app.sync_address_cue_banner();
                         app.rename_ruang(id, &name);
+                        let url = app
+                            .tabs
+                            .get(app.active)
+                            .map(|t| t.url.clone())
+                            .unwrap_or_default();
+                        app.layout_children();
+                        app.set_address_text(&url);
+                        app.invalidate();
+                        let _ = SetFocus(Some(hwnd));
+                    }
+                    EditMode::RenameFolder(id) => {
+                        let name = app.address_text();
+                        app.edit_mode = EditMode::Address;
+                        app.sync_address_cue_banner();
+                        app.rename_folder(id, &name);
                         let url = app
                             .tabs
                             .get(app.active)
@@ -7940,6 +8432,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     app.on_zen_timer();
                 } else if wparam.0 == PEEK_ANIM_TIMER_ID {
                     app.on_peek_anim_timer();
+                } else if wparam.0 == DRAG_ANIM_TIMER_ID {
+                    app.on_drag_anim_timer();
                 } else {
                     app.on_timer();
                 }
@@ -8411,12 +8905,14 @@ pub fn run() -> Result<(), String> {
                 izins: data_full.izins.clone(),
                 prompts: data_full.prompts.clone(),
                 downloads: data_full.downloads.clone(),
+                folders: data_full.folders.clone(),
                 next_tab_id: data_full.next_tab_id,
                 next_ruang_id: data_full.next_ruang_id.max(pribadi.id + 1),
                 next_kapsul_id: data_full.next_kapsul_id,
                 next_klaim_id: data_full.next_klaim_id,
                 next_pantau_id: data_full.next_pantau_id,
                 next_prompt_id: data_full.next_prompt_id,
+                next_folder_id: data_full.next_folder_id,
             };
             (fresh, Some(data_full))
         };
@@ -8615,7 +9111,11 @@ pub fn run() -> Result<(), String> {
             browser_fullscreen: false,
             pre_fs_state: None,
             sidebar_scroll: 0,
-            tab_drag: None,
+            sidebar_drag: None,
+            folders: data.folders.clone(),
+            next_folder_id: data.next_folder_id,
+            tab_anim_offsets: std::collections::HashMap::new(),
+            drag_anim_last: None,
             edit_brush: CreateSolidBrush(colorref(theme::colors(theme_index).field)),
             edit_font: Default::default(),
         });
@@ -8672,6 +9172,7 @@ pub fn run() -> Result<(), String> {
                 muted: false,
                 pinned: rec.pinned,
                 group_color: rec.group_color,
+                folder_id: rec.folder_id,
                 burn: false,
                 showing_error: false,
             });

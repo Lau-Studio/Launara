@@ -109,6 +109,18 @@ pub struct TabRecord {
     pub pinned: bool,
     /// Warna grup tab (0 = tanpa grup, 1..=5 = warna aksen grup).
     pub group_color: u8,
+    /// Id folder tab (0 = di luar folder).
+    pub folder_id: usize,
+}
+
+/// Folder/grup tab collapsible di sidebar (inspirasi Arc, clean-room).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabFolder {
+    pub id: usize,
+    pub ruang: usize,
+    pub name: String,
+    pub color: u8,
+    pub collapsed: bool,
 }
 
 /// Catatan riwayat unduhan persisten.
@@ -170,12 +182,15 @@ pub struct Data {
     pub prompts: Vec<crate::prompt::Prompt>,
     /// Riwayat unduhan persisten (terbaru di belakang, maks 100).
     pub downloads: Vec<DownloadRecord>,
+    /// Folder tab collapsible per ruang (v2.3.0).
+    pub folders: Vec<TabFolder>,
     pub next_tab_id: usize,
     pub next_ruang_id: usize,
     pub next_kapsul_id: usize,
     pub next_klaim_id: usize,
     pub next_pantau_id: usize,
     pub next_prompt_id: usize,
+    pub next_folder_id: usize,
 }
 
 pub const ARSIP_MAKS: usize = 200;
@@ -204,12 +219,14 @@ impl Default for Data {
             izins: Vec::new(),
             prompts: Vec::new(),
             downloads: Vec::new(),
+            folders: Vec::new(),
             next_tab_id: 1,
             next_ruang_id: 2,
             next_kapsul_id: 1,
             next_klaim_id: 1,
             next_pantau_id: 1,
             next_prompt_id: 1,
+            next_folder_id: 1,
         }
     }
 }
@@ -486,7 +503,7 @@ fn unesc(s: &str) -> String {
 
 fn render_tab(kind: &str, t: &TabRecord, out: &mut String) {
     out.push_str(&format!(
-        "{kind}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "{kind}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         t.id,
         t.ruang,
         t.parent,
@@ -499,6 +516,7 @@ fn render_tab(kind: &str, t: &TabRecord, out: &mut String) {
         esc(&t.parent_title),
         if t.pinned { "1" } else { "0" },
         t.group_color,
+        t.folder_id,
     ));
 }
 
@@ -506,17 +524,28 @@ fn render_tab(kind: &str, t: &TabRecord, out: &mut String) {
 pub fn render(data: &Data) -> String {
     let mut out = String::from("launara-data\t1\n");
     out.push_str(&format!(
-        "meta\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        "meta\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
         data.active_ruang,
         data.next_tab_id,
         data.next_ruang_id,
         data.next_kapsul_id,
         data.next_klaim_id,
         data.next_pantau_id,
-        data.next_prompt_id
+        data.next_prompt_id,
+        data.next_folder_id
     ));
     for r in &data.ruangs {
         out.push_str(&format!("ruang\t{}\t{}\n", r.id, esc(&r.name)));
+    }
+    for f in &data.folders {
+        out.push_str(&format!(
+            "folder\t{}\t{}\t{}\t{}\t{}\n",
+            f.id,
+            f.ruang,
+            esc(&f.name),
+            f.color,
+            if f.collapsed { 1 } else { 0 }
+        ));
     }
     for t in &data.tabs {
         render_tab("tab", t, &mut out);
@@ -655,6 +684,10 @@ fn parse_tab(fields: &[&str]) -> Option<TabRecord> {
             .and_then(|s| s.parse::<u8>().ok())
             .unwrap_or(0)
             .min(5),
+        folder_id: fields
+            .get(13)
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0),
     })
 }
 
@@ -681,6 +714,10 @@ pub fn parse(content: &str) -> Data {
                 if fields.len() >= 8 {
                     data.next_prompt_id = fields[7].parse().unwrap_or(1).max(1);
                 }
+                // Field id folder v2.3.0 opsional: file lama tetap terbaca.
+                if fields.len() >= 9 {
+                    data.next_folder_id = fields[8].parse().unwrap_or(1).max(1);
+                }
             }
             Some("ruang") if fields.len() >= 3 => {
                 if let Ok(id) = fields[1].parse::<usize>() {
@@ -689,6 +726,25 @@ pub fn parse(content: &str) -> Data {
                         id,
                         name: unesc(fields[2]),
                     });
+                }
+            }
+            Some("folder") if fields.len() >= 6 => {
+                if let (Ok(id), Ok(ruang)) =
+                    (fields[1].parse::<usize>(), fields[2].parse::<usize>())
+                {
+                    if id > 0 {
+                        let name = unesc(fields[3]);
+                        let color = fields[4].parse::<u8>().unwrap_or(0).min(5);
+                        let collapsed = fields[5] == "1";
+                        data.folders.push(TabFolder {
+                            id,
+                            ruang,
+                            name,
+                            color,
+                            collapsed,
+                        });
+                        data.next_folder_id = data.next_folder_id.max(id + 1);
+                    }
                 }
             }
             Some("tab") => {
@@ -1091,6 +1147,7 @@ mod tests {
             }],
             pinned: true,
             group_color: 2,
+            folder_id: 0,
         });
         d.tabs.push(TabRecord {
             id: 2,
@@ -1106,6 +1163,7 @@ mod tests {
             history: Vec::new(),
             pinned: false,
             group_color: 0,
+            folder_id: 0,
         });
         d.bookmarks.push(Bookmark {
             title: "Contoh\tTab".to_string(),
@@ -1131,6 +1189,7 @@ mod tests {
             history: Vec::new(),
             pinned: false,
             group_color: 0,
+            folder_id: 0,
         });
         d.downloads.push(DownloadRecord {
             uri: "https://example.com/file.pdf".to_string(),
@@ -1146,6 +1205,32 @@ mod tests {
     fn bulat_balik_format() {
         let d = contoh();
         assert_eq!(parse(&render(&d)), d);
+    }
+
+    #[test]
+    fn tab_folder_roundtrip_and_backward_compat() {
+        let mut d = contoh();
+        d.folders.push(TabFolder {
+            id: 1,
+            ruang: 2,
+            name: "Riset\tv2.3".to_string(),
+            color: 3,
+            collapsed: true,
+        });
+        d.next_folder_id = 2;
+        d.tabs[1].folder_id = 1;
+        let round = parse(&render(&d));
+        assert_eq!(round.folders, d.folders);
+        assert_eq!(round.next_folder_id, 2);
+        assert_eq!(round.tabs[1].folder_id, 1);
+
+        // Baris tab format lama (13 field tanpa folder_id) tetap terbaca sebagai 0.
+        let legacy = "launara-data\t1\nmeta\t1\t2\t2\nruang\t1\tPribadi\ntab\t1\t1\t0\tM\t100\thttps://a.test/\tA\t\t\t\t0\t0\n";
+        let parsed = parse(legacy);
+        assert_eq!(parsed.tabs.len(), 1);
+        assert_eq!(parsed.tabs[0].folder_id, 0);
+        assert!(parsed.folders.is_empty());
+        assert_eq!(parsed.next_folder_id, 1);
     }
 
     #[test]

@@ -60,6 +60,8 @@ pub enum Hit {
     Tab(usize),
     CloseTab(usize),
     MuteTab(usize),
+    FolderHeader(usize),
+    NewFolder,
     NewTab,
     Back,
     Forward,
@@ -182,6 +184,11 @@ pub struct Layout {
     pub sidebar_scroll_max: i32,
     pub sidebar_fav_header: Option<RECT>,
     pub sidebar_tabs_header: Option<RECT>,
+    pub new_folder_btn: Option<RECT>,
+    /// (id folder, rect header) untuk folder tab di ruang aktif.
+    pub folder_headers: Vec<(usize, RECT)>,
+    /// Garis panduan pohon vertikal untuk folder yang sedang dibuka (x, y_top, y_bot).
+    pub folder_guides: Vec<(i32, i32, i32)>,
     pub sidebar_ruang_header: Option<RECT>,
     pub sidebar_ruang_add: Option<RECT>,
     pub sidebar_ruang_input: Option<RECT>,
@@ -393,6 +400,9 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
     let mut tabs = Vec::new();
     let mut bookmarks = Vec::new();
     let mut ruang_pills = Vec::new();
+    let mut folder_headers = Vec::new();
+    let mut folder_guides = Vec::new();
+    let mut new_folder_btn = None;
     let mut sidebar_header = None;
     let mut sidebar_scroll_rect = None;
     let mut sidebar_scroll_max = 0;
@@ -557,7 +567,37 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             y += s(20) + app.bookmarks.len() as i32 * s(26) + s(6);
         }
         let vis_tabs = app.visible_tabs();
-        y += s(20) + vis_tabs.len() as i32 * s(32) + s(6);
+        let vis_folders = app.visible_folders();
+        let pinned_tabs: Vec<usize> = vis_tabs
+            .iter()
+            .copied()
+            .filter(|&i| app.tabs[i].pinned)
+            .collect();
+        let ungrouped_tabs: Vec<usize> = vis_tabs
+            .iter()
+            .copied()
+            .filter(|&i| {
+                !app.tabs[i].pinned
+                    && (app.tabs[i].folder_id == 0
+                        || !vis_folders.iter().any(|f| f.id == app.tabs[i].folder_id))
+            })
+            .collect();
+        let mut folder_h_total = 0;
+        for f in &vis_folders {
+            folder_h_total += s(30);
+            if !f.collapsed {
+                let cnt = vis_tabs
+                    .iter()
+                    .filter(|&&i| !app.tabs[i].pinned && app.tabs[i].folder_id == f.id)
+                    .count() as i32;
+                folder_h_total += cnt * s(32);
+            }
+        }
+        y += s(20)
+            + pinned_tabs.len() as i32 * s(32)
+            + folder_h_total
+            + ungrouped_tabs.len() as i32 * s(32)
+            + s(6);
         let total_h = y - content_top;
         sidebar_scroll_max = (total_h - scroll_view_h).max(0);
         let scroll_off = app.sidebar_scroll.clamp(0, sidebar_scroll_max);
@@ -574,10 +614,34 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
             y += s(6);
         }
 
-        // Bagian Tab Terbuka (Vertical Tabs gaya Linear)
-        sidebar_tabs_header = Some(rect(sb.left + s(12), y, sb.right - s(12), y + s(18)));
+        // Bagian Tab Terbuka (Vertical Tabs + Folder Collapsible)
+        sidebar_tabs_header = Some(rect(sb.left + s(12), y, sb.right - s(30), y + s(18)));
+        new_folder_btn = Some(rect(sb.right - s(26), y, sb.right - s(8), y + s(18)));
         y += s(20);
-        for idx in vis_tabs {
+        for idx in pinned_tabs {
+            tabs.push((idx, rect(sb.left + s(8), y, sb.right - s(8), y + s(30))));
+            y += s(32);
+        }
+        for f in &vis_folders {
+            let hdr = rect(sb.left + s(8), y, sb.right - s(8), y + s(28));
+            folder_headers.push((f.id, hdr));
+            y += s(30);
+            if !f.collapsed {
+                let guide_top = y;
+                let mut had_child = false;
+                for &idx in &vis_tabs {
+                    if !app.tabs[idx].pinned && app.tabs[idx].folder_id == f.id {
+                        tabs.push((idx, rect(sb.left + s(20), y, sb.right - s(8), y + s(30))));
+                        y += s(32);
+                        had_child = true;
+                    }
+                }
+                if had_child {
+                    folder_guides.push((sb.left + s(14), guide_top, y - s(4)));
+                }
+            }
+        }
+        for idx in ungrouped_tabs {
             tabs.push((idx, rect(sb.left + s(8), y, sb.right - s(8), y + s(30))));
             y += s(32);
         }
@@ -1026,6 +1090,9 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         sidebar_scroll_max,
         sidebar_fav_header,
         sidebar_tabs_header,
+        new_folder_btn,
+        folder_headers,
+        folder_guides,
         sidebar_ruang_header,
         sidebar_ruang_add,
         sidebar_ruang_input,
@@ -1265,6 +1332,16 @@ fn hit_test_inner(app: &App, x: i32, y: i32, force_peek: bool) -> Hit {
         .map(|sr| contains(&sr, x, y))
         .unwrap_or(true);
     if in_sb_scroll {
+        if let Some(nb) = lay.new_folder_btn {
+            if contains(&nb, x, y) {
+                return Hit::NewFolder;
+            }
+        }
+        for (fid, r) in &lay.folder_headers {
+            if contains(r, x, y) {
+                return Hit::FolderHeader(*fid);
+            }
+        }
         for (idx, r) in &lay.tabs {
             if contains(r, x, y) {
                 let show_close = *idx == app.active
@@ -1403,6 +1480,12 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
         Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => {
             lay.tabs.iter().find(|(idx, _)| *idx == i).map(|(_, r)| *r)
         }
+        Hit::FolderHeader(fid) => lay
+            .folder_headers
+            .iter()
+            .find(|(id, _)| *id == fid)
+            .map(|(_, r)| *r),
+        Hit::NewFolder => lay.new_folder_btn,
         Hit::Bookmark(i) | Hit::BookmarkDelete(i) => lay.bookmarks.get(i).copied(),
         Hit::PanelTab(i) => lay.panel_tabs.get(i).copied(),
         Hit::PanelEntry(i) | Hit::PanelEntryDelete(i) => lay.panel_entries.get(i).copied(),
@@ -1419,6 +1502,12 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
 /// Teks tooltip saat kursor berhenti sejenak di atas tombol/ikon chrome.
 pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
     let s = match hit {
+        Hit::NewFolder => tr(app, "Buat folder tab baru", "Create new tab folder"),
+        Hit::FolderHeader(_) => tr(
+            app,
+            "Klik untuk buka/tutup · Klik kanan untuk opsi folder",
+            "Click to toggle · Right-click for folder options",
+        ),
         Hit::ToggleSidebar => {
             if app.sidebar_open {
                 tr(app, "Sembunyikan sidebar (Ctrl+B)", "Hide sidebar (Ctrl+B)")
@@ -1663,7 +1752,13 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     let c: Colors = theme::colors(app.theme);
     let st = theme::style(app.theme);
     let chrome_bg = if app.is_private {
-        if app.window_active {
+        if c.is_light {
+            if app.window_active {
+                0xDDD6EC
+            } else {
+                0xE7E1F2
+            }
+        } else if app.window_active {
             0x1b1726
         } else {
             0x231f30
@@ -1698,6 +1793,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         // Garis pemisah rel kiri: saat top strip aktif (chrome_h > 0), mulai setelah
         // radius lengkung sudut 10px supaya menyambung mulus ke busur sudut anti-aliased.
         let corner_rad = if !peek
+            && !st.dwm_square
             && !app.zen_mode
             && lay.find_bar.is_none()
             && !app.settings_open
@@ -1724,7 +1820,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             1.0,
             line_alpha,
         );
-        p.logo(&lay.logo, c.bar, c.grad_a, c.grad_b);
+        p.logo(&lay.logo, chrome_bg, c.grad_a, c.grad_b);
         // Tombol toggle sidebar kiri
         {
             let r = &lay.toggle_sidebar;
@@ -1776,12 +1872,12 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 || (tab == PanelTab::Ai && app.panel_tab == PanelTab::Prompt));
         let hover = app.hover == Hit::RailPanel(*tab_idx);
         if active {
-            p.round_fill(r, 8.0, c.field);
-            p.round_outline(r, 8.0, c.hover, 1.0);
+            p.round_fill(r, st.r(8.0), c.field);
+            p.round_outline(r, st.r(8.0), c.border_subtle, st.border_w);
             let ind = rect(r.left - s(5), r.top + s(8), r.left - s(2), r.bottom - s(8));
-            p.gradient_round(&ind, 2.0, c.grad_a, c.grad_b);
+            p.gradient_round(&ind, st.r(2.0), c.grad_a, c.grad_b);
         } else if hover {
-            p.round_fill_alpha(r, 8.0, c.hover, 0.55);
+            p.round_fill_alpha(r, st.r(8.0), c.hover, 0.55);
         }
         let icon = match tab {
             PanelTab::Ai => Icon::Sparkle,
@@ -1882,6 +1978,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             p.fill(&sb, chrome_bg);
         }
         let sb_line_y0 = if !peek
+            && !st.dwm_square
             && !app.zen_mode
             && lay.find_bar.is_none()
             && !app.settings_open
@@ -2021,7 +2118,7 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             }
         }
 
-        // Bagian Tab Terbuka (Vertical Tabs gaya Linear)
+        // Bagian Tab Terbuka (Vertical Tabs + Folder Collapsible)
         if let Some(th) = lay.sidebar_tabs_header {
             p.text(
                 tr(app, "Tab Terbuka", "Open Tabs"),
@@ -2032,14 +2129,136 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 Align::Left,
             );
         }
-        for (vis_idx, (i, r)) in lay.tabs.iter().enumerate() {
-            let i = *i;
+        if let Some(nb) = lay.new_folder_btn {
+            if app.hover == Hit::NewFolder {
+                p.round_fill_alpha(&nb, st.r(5.0), c.hover, 0.7);
+            }
+            let (cx, cy) = center(&nb);
+            p.icon(
+                Icon::Plus,
+                cx,
+                cy,
+                11.0,
+                if app.hover == Hit::NewFolder {
+                    c.text
+                } else {
+                    c.dim
+                },
+            );
+        }
+        for &(gx, gy0, gy1) in &lay.folder_guides {
+            if gy1 > gy0 {
+                p.line(gx, gy0, gx, gy1, c.border_subtle, 1.0);
+            }
+        }
+        let drag_hover_folder = app
+            .sidebar_drag
+            .as_ref()
+            .filter(|d| d.dragging)
+            .and_then(|d| d.hover_folder);
+        for (fid, r) in &lay.folder_headers {
+            let Some(folder) = app.folders.iter().find(|f| f.id == *fid) else {
+                continue;
+            };
+            let hover = app.hover == Hit::FolderHeader(*fid);
+            let is_drop = drag_hover_folder == Some(*fid);
+            if is_drop {
+                p.round_fill_alpha(r, st.r(6.0), c.field, 0.9);
+                p.round_outline(r, st.r(6.0), c.accent, 2.0);
+            } else if hover {
+                p.round_fill_alpha(r, st.r(6.0), c.hover, 0.45);
+            }
+            let cy = (r.top + r.bottom) / 2;
+            let dot_col = match folder.color {
+                1 => 0x6366F1,
+                2 => 0x10B981,
+                3 => 0xF59E0B,
+                4 => 0xF43F5E,
+                5 => 0x06B6D4,
+                _ => c.accent,
+            };
+            p.icon(
+                if folder.collapsed {
+                    Icon::Forward
+                } else {
+                    Icon::ChevronDown
+                },
+                r.left + s(10),
+                cy,
+                10.5,
+                c.dim,
+            );
+            p.ellipse_fill(r.left + s(23), cy, 3.5, 3.5, dot_col);
+            let count = app
+                .tabs
+                .iter()
+                .filter(|t| t.ruang == app.active_ruang && !t.pinned && t.folder_id == *fid)
+                .count();
+            if app.edit_mode != crate::app::EditMode::RenameFolder(*fid) {
+                let name_r = rect(r.left + s(32), r.top, r.right - s(28), r.bottom);
+                p.text(
+                    &folder.name,
+                    &name_r,
+                    if hover || is_drop { c.text } else { c.dim },
+                    12.0,
+                    Weight::SemiBold,
+                    Align::Left,
+                );
+            }
+            let cnt_r = rect(r.right - s(26), r.top, r.right - s(6), r.bottom);
+            p.text(
+                &count.to_string(),
+                &cnt_r,
+                c.dim,
+                10.5,
+                Weight::Normal,
+                Align::Right,
+            );
+        }
+        let dragging_idx = app
+            .sidebar_drag
+            .as_ref()
+            .filter(|d| d.dragging)
+            .map(|d| d.tab_idx);
+        let mut draw_order: Vec<(usize, usize, RECT, bool)> = lay
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(vis_idx, (idx, r))| {
+                let is_drag = dragging_idx == Some(*idx);
+                let mut draw_r = *r;
+                if is_drag {
+                    // Gambar slot placeholder halus di posisi mendarat tab.
+                    p.round_fill_alpha(r, st.r(7.0), c.accent, 0.10);
+                    p.round_outline(r, st.r(7.0), c.border_subtle, 1.0);
+                    if let Some(d) = &app.sidebar_drag {
+                        let h = draw_r.bottom - draw_r.top;
+                        draw_r.top = d.visual_y.round() as i32;
+                        draw_r.bottom = draw_r.top + h;
+                    }
+                } else if let Some(&off) = app.tab_anim_offsets.get(&app.tabs[*idx].id) {
+                    let dy = off.round() as i32;
+                    draw_r.top += dy;
+                    draw_r.bottom += dy;
+                }
+                (vis_idx, *idx, draw_r, is_drag)
+            })
+            .collect();
+        draw_order.sort_by_key(|(_, _, _, is_drag)| if *is_drag { 1u8 } else { 0u8 });
+        for (vis_idx, i, r_val, is_drag) in draw_order {
+            let r = &r_val;
             let tab = &app.tabs[i];
             let active = i == app.active;
             let hover = app.hover == Hit::Tab(i)
                 || app.hover == Hit::CloseTab(i)
                 || app.hover == Hit::MuteTab(i);
-            if active {
+            if is_drag {
+                let sh2 = rect(r.left - s(2), r.top + s(4), r.right + s(2), r.bottom + s(6));
+                let sh1 = rect(r.left - s(1), r.top + s(2), r.right + s(1), r.bottom + s(3));
+                p.round_fill_alpha(&sh2, st.r(8.0), 0x000000, 0.08);
+                p.round_fill_alpha(&sh1, st.r(7.5), 0x000000, 0.14);
+                p.themed_card(r, st, 7.0, c.field, c.accent);
+            } else if active {
                 p.themed_card(
                     r,
                     st,

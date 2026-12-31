@@ -47,9 +47,14 @@ fn b64_encode(data: &[u8]) -> String {
 }
 
 /// Cari wallpaper kustom di `<data_dir>/wallpaper.{png,jpg,jpeg,webp}` (maks 6 MB).
-fn load_wallpaper_css(data_dir: Option<&Path>) -> String {
+fn load_wallpaper_css(data_dir: Option<&Path>, is_light: bool) -> String {
     let Some(dir) = data_dir else {
         return String::new();
+    };
+    let scrim = if is_light {
+        "linear-gradient(rgba(247,249,252,.72),rgba(228,235,242,.82))"
+    } else {
+        "linear-gradient(rgba(0,0,0,.56),rgba(0,0,0,.66))"
     };
     for (ext, mime) in [
         ("png", "image/png"),
@@ -63,7 +68,7 @@ fn load_wallpaper_css(data_dir: Option<&Path>) -> String {
                 if let Ok(bytes) = std::fs::read(&p) {
                     let b64 = b64_encode(&bytes);
                     return format!(
-                        "background-image:linear-gradient(rgba(0,0,0,.56),rgba(0,0,0,.66)),url('data:{mime};base64,{b64}');background-size:cover;background-position:center;"
+                        "background-image:{scrim},url('data:{mime};base64,{b64}');background-size:cover;background-position:center;"
                     );
                 }
             }
@@ -143,7 +148,7 @@ pub fn render_home_html(
             esc(ruang_name)
         )
     };
-    let wallpaper_css = load_wallpaper_css(data_dir);
+    let wallpaper_css = load_wallpaper_css(data_dir, c.is_light);
 
     format!(
         r#"<!doctype html><!--launara-home--><html><head><meta charset="utf-8"><title>Launara</title><style>
