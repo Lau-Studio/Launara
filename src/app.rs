@@ -72,25 +72,26 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect,
-    GetCursorPos, GetForegroundWindow, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, IsIconic, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
-    MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
-    SetCursor, SetForegroundWindow, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CW_USEDEFAULT,
-    EN_KILLFOCUS, EN_SETFOCUS, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetAncestor,
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW, GetParent, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
+    IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, MoveWindow,
+    PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS,
+    GA_ROOTOWNER, GWLP_USERDATA, GW_OWNER, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION,
     HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, HWND_TOP, IDC_ARROW,
     IDC_HAND, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, NCCALCSIZE_PARAMS, SIZE_MAXIMIZED,
     SIZE_MINIMIZED, SIZE_RESTORED, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA, WM_CTLCOLOREDIT, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
-    WS_VISIBLE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW,
+    WS_POPUP, WS_VISIBLE,
 };
 
 /// Tag `COPYDATASTRUCT.dwData` untuk meneruskan URL `%1` antar-proses Launara.
@@ -682,6 +683,7 @@ pub struct App {
     pub zen_peek: bool,
     zen_edge_ticks: u8,
     zen_leave_ticks: u8,
+    peek_require_leave: bool,
     /// Progres animasi slide sidebar peek (0.0 = tersembunyi, 1.0 = terbuka penuh).
     peek_anim: f32,
     peek_target: f32,
@@ -1006,12 +1008,13 @@ impl App {
     pub(super) fn sync_peek_timer(&mut self) {
         unsafe {
             if self.zen_mode || !self.sidebar_open {
-                let _ = SetTimer(Some(self.hwnd), ZEN_TIMER_ID, 100, None);
+                let _ = SetTimer(Some(self.hwnd), ZEN_TIMER_ID, 80, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), ZEN_TIMER_ID);
                 self.zen_peek = false;
                 self.zen_edge_ticks = 0;
                 self.zen_leave_ticks = 0;
+                self.peek_require_leave = false;
             }
         }
     }
@@ -1079,18 +1082,19 @@ impl App {
             let mut origin = POINT { x: 0, y: 0 };
             unsafe {
                 let _ = ClientToScreen(self.hwnd, &mut origin);
-                if !self.peek_shown {
+                let visible = IsWindowVisible(self.peek_hwnd).as_bool();
+                if !self.peek_shown || !visible {
                     self.peek_anim = 0.0;
                     let cur_w = self.peek_width_for(&lay, 0.05);
                     self.peek_cur_w = cur_w;
                     let _ = SetWindowPos(
                         self.peek_hwnd,
-                        None,
+                        Some(HWND_TOP),
                         origin.x,
                         origin.y,
                         cur_w,
                         ph,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                     let sheet = MARGINS {
                         cxLeftWidth: -1,
@@ -1113,12 +1117,12 @@ impl App {
                     self.peek_cur_w = full_w;
                     let _ = SetWindowPos(
                         self.peek_hwnd,
-                        None,
+                        Some(HWND_TOP),
                         origin.x,
                         origin.y,
                         full_w,
                         ph,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
                 let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
@@ -3344,15 +3348,22 @@ return window.__lnrFindIdx+"/"+count;
     /// Pantau posisi kursor saat mode FullScreen atau sidebar tersembunyi:
     /// diam di tepi kiri / rel ikon -> peek sidebar; keluar -> sembunyikan otomatis.
     fn on_zen_timer(&mut self) {
-        if (!self.zen_mode && self.sidebar_open) || self.settings_open || self.firstrun_open {
+        if (!self.zen_mode && self.sidebar_open)
+            || self.settings_open
+            || self.firstrun_open
+            || self.is_fullscreen()
+        {
             return;
         }
         let mut pt = POINT::default();
         unsafe {
             let fg = GetForegroundWindow();
-            if IsIconic(self.hwnd).as_bool()
-                || (fg != self.hwnd && fg != self.peek_hwnd && fg != self.popup)
-            {
+            let own_fg = fg == self.hwnd
+                || fg == self.peek_hwnd
+                || fg == self.popup
+                || GetAncestor(fg, GA_ROOTOWNER) == self.hwnd
+                || GetWindow(fg, GW_OWNER).ok() == Some(self.hwnd);
+            if IsIconic(self.hwnd).as_bool() || !own_fg {
                 if self.zen_peek || self.peek_shown {
                     self.hide_peek_immediate();
                 } else {
@@ -3369,18 +3380,31 @@ return window.__lnrFindIdx+"/"+count;
             self.zen_edge_ticks = 0;
             return;
         }
+        let sidebar_edit_busy = matches!(
+            self.edit_mode,
+            EditMode::NewRuang | EditMode::RenameRuang(_)
+        );
         if !self.zen_peek {
-            if !self.zen_mode && (self.ruang_menu_open || self.edit_mode != EditMode::Address) {
+            if !self.zen_mode && (self.ruang_menu_open || sidebar_edit_busy) {
                 self.zen_edge_ticks = 0;
                 return;
             }
             let edge_w = if self.zen_mode {
-                self.scale(8)
+                self.scale(14)
             } else {
                 self.scale(ui::RAIL_W)
             };
-            let need_ticks = if self.zen_mode { 3 } else { 2 };
-            if pt.x >= 0 && pt.x <= edge_w {
+            let min_x = -self.scale(6);
+            let need_ticks = 2;
+            if self.peek_require_leave {
+                if pt.x > edge_w {
+                    self.peek_require_leave = false;
+                } else {
+                    self.zen_edge_ticks = 0;
+                    return;
+                }
+            }
+            if pt.x >= min_x && pt.x <= edge_w {
                 self.zen_edge_ticks = self.zen_edge_ticks.saturating_add(1);
                 if self.zen_edge_ticks >= need_ticks {
                     self.zen_peek = true;
@@ -3395,7 +3419,7 @@ return window.__lnrFindIdx+"/"+count;
             let busy = self.address_focused
                 || self.ruang_menu_open
                 || !self.suggestions.is_empty()
-                || self.edit_mode != EditMode::Address;
+                || sidebar_edit_busy;
             let lay = ui::layout_peek(self);
             let leave_ticks = if self.zen_mode { 4 } else { 3 };
             if !busy && pt.x > lay.left_w + self.scale(16) {
@@ -5062,6 +5086,7 @@ return window.__lnrFindIdx+"/"+count;
             Hit::BookmarkStar => self.add_current_bookmark(),
             Hit::ToggleSidebar => {
                 self.sidebar_open = !self.sidebar_open;
+                self.peek_require_leave = !self.sidebar_open;
                 self.ruang_menu_open = false;
                 self.sync_peek_timer();
                 self.sync_peek();
@@ -8472,6 +8497,7 @@ pub fn run() -> Result<(), String> {
             zen_peek: false,
             zen_edge_ticks: 0,
             zen_leave_ticks: 0,
+            peek_require_leave: false,
             peek_anim: 0.0,
             peek_target: 0.0,
             peek_anim_running: false,
