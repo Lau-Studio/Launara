@@ -2,6 +2,29 @@
 
 All notable changes to **Launara** are documented in this file.
 
+## v2.2.2
+
+### Bug Fixes
+- **Fullscreen Lockup & White Screen Fix (`src/app.rs`, `src/app/shortcuts.rs`, `src/webview.rs`):**
+  - Forwarded `Esc` and `F11` through `is_browser_accelerator` during HTML/browser fullscreen so pressing `Esc` or `F11` always exits fullscreen cleanly (even inside embedded video/iframes).
+  - Called `SW_RESTORE` before entering monitor fullscreen when maximized (preventing `WM_NCCALCSIZE` inset bugs and no-op `SW_MAXIMIZE` on exit), and called `SW_MAXIMIZE` + `SWP_FRAMECHANGED` + `sync_peek()` when exiting.
+  - Exited `html_fullscreen` automatically when switching away from the fullscreen tab, guarded missing/discarded fullscreen views in `layout_children()`, and processed delayed `EVENT_FULLSCREEN` exit events from background tabs.
+  - Always painted `content_host` (`WM_PAINT`) with the active theme's background color (`c.bar`) to eliminate blank white flashes/screens during transitions.
+
+### New Features
+- **Zero-Telemetry Bug Reporter & Crash/Freeze Detector (`src/bug_report.rs`, `.github/ISSUE_TEMPLATE/bug_report.yml`):**
+  - Added an in-memory 30-event ring buffer of sanitized breadcrumbs (no URLs, titles, history, or personal data).
+  - Added a global `panic::set_hook` writing `last_crash.txt` & capped `crash.log` (64 KB); on next startup, Launara automatically shows a non-intrusive Bug Report popup if a crash/freeze occurred.
+  - Added a lightweight UI freeze watchdog thread (10s unresponsive detection, 10-minute cooldown) that logs `ui_freeze` and pops up a recovery report card.
+  - Added runtime error popup triggers (10-minute per-kind cooldown) for WebView2 `ProcessFailed` and repeated Direct2D target loss (`d2d_recreate`).
+  - Added **Report Bug** to the Quick Menu (`...`) and Command Palette (`Ctrl+Shift+P`), with 1-click **Report on GitHub** (pre-filled issue URL) and **Copy Info** buttons.
+
+### Verification
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --all-targets -- -D warnings`: 0 warnings
+- `cargo test --bin launara`: 113/113 PASS
+- Standalone installer: `launara-setup.exe` + `SHA256SUMS.txt` (SHA-256 verified, zero ZIP archives)
+
 ## v2.2.1
 
 ### Hotfixes

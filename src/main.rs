@@ -9,6 +9,7 @@
 
 mod ai_byok;
 mod app;
+mod bug_report;
 mod bukti;
 mod extensions;
 mod hemat;

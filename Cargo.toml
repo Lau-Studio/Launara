@@ -1,6 +1,6 @@
 [package]
 name = "launara"
-version = "2.2.1"
+version = "2.2.2"
 edition = "2021"
 description = "Launara — native Windows browser by Lau Studio (v2.2: Launara Music, Ad Blocker & Zap Mode, Split View, Command Palette, CRX3 Extensions, 0-warning clean-room Rust)"
 license = "MIT"

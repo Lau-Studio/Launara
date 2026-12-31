@@ -148,6 +148,7 @@ const WM_BYOK_DONE: u32 = WM_APP + 13;
 const WM_LAZY_INIT: u32 = WM_APP + 14;
 const WM_UPDATE_DONE: u32 = WM_APP + 15;
 const WM_EXT_DONE: u32 = WM_APP + 16;
+const WM_HEARTBEAT_PING: u32 = WM_APP + 17;
 
 static UPDATE_RESULT: std::sync::Mutex<Option<crate::updater::UpdateOutcome>> =
     std::sync::Mutex::new(None);
@@ -642,7 +643,10 @@ pub struct App {
     ext_popup_hwnd: Option<HWND>,
     ext_popover_hwnd: Option<HWND>,
     ext_popover_view: Option<webview::PanelView>,
-    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu, 4=command_palette, 5=music_island
+    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu, 4=command_palette, 5=music_island, 6=bug_report
+    pending_bug_diag: Option<String>,
+    pending_bug_incident: bool,
+    d2d_recreate_burst: (u8, Option<Instant>),
     pub music: crate::music::MusicState,
     music_tx: std::sync::mpsc::Sender<crate::music::MusicJobResult>,
     music_rx: std::sync::mpsc::Receiver<crate::music::MusicJobResult>,
@@ -976,6 +980,27 @@ impl App {
         }
         self.renderer = Some(renderer);
         if recreate {
+            let now = Instant::now();
+            let (cnt, start) = self.d2d_recreate_burst;
+            let next = match start {
+                Some(t) if now.duration_since(t) <= Duration::from_secs(10) => {
+                    (cnt.saturating_add(1), Some(t))
+                }
+                _ => (1, Some(now)),
+            };
+            self.d2d_recreate_burst = next;
+            if next.0 >= 3 {
+                self.d2d_recreate_burst = (0, None);
+                if let Some(dir) = launara_data_dir() {
+                    if let Some(summary) = crate::bug_report::record_runtime_error(
+                        &dir,
+                        "d2d_recreate",
+                        "Repeated Direct2D render target loss",
+                    ) {
+                        self.show_bug_report_popover(Some(summary));
+                    }
+                }
+            }
             self.invalidate();
         } else {
             // Direct2D HwndRenderTarget menimpa kontrol anak GDI (EDIT),
@@ -3299,6 +3324,7 @@ return window.__lnrFindIdx+"/"+count;
     /// pulihkan posisi/maximized sebelumnya saat keluar fullscreen.
     fn apply_fullscreen_window(&mut self) {
         let want = self.is_fullscreen();
+        crate::bug_report::record_breadcrumb(if want { "enter_fs" } else { "exit_fs" });
         webview::set_fullscreen_active(want);
         unsafe {
             if want && self.pre_fs_state.is_none() {
@@ -3719,12 +3745,78 @@ return window.__lnrFindIdx+"/"+count;
         self.show_themed_popover(pt, pop_w, pop_h, &html);
     }
 
+    pub(super) fn show_bug_report_popover(&mut self, incident: Option<String>) {
+        let is_auto = incident.is_some();
+        let ram_mb = self.ram_bytes.map(|b| b / (1024 * 1024)).unwrap_or(0);
+        let ctx = crate::bug_report::DiagContext {
+            version: env!("CARGO_PKG_VERSION"),
+            dpi: self.dpi,
+            theme: theme::THEMES[self.theme.min(theme::THEMES.len() - 1)].name,
+            tab_count: self.tabs.len(),
+            ram_mb,
+            incident,
+        };
+        let diag = crate::bug_report::build_diagnostic_text(&ctx);
+        let url = crate::bug_report::build_github_issue_url(&ctx);
+        self.pending_bug_diag = Some(format!("{diag}\n__URL__\n{url}"));
+        self.pending_bug_incident = is_auto;
+        let pop_w = self.scale(348);
+        let pop_h = self.scale(292);
+        let mut pt = POINT {
+            x: (self.client_w - pop_w - self.scale(16)).max(self.scale(8)),
+            y: (self.client_h - pop_h - self.scale(16)).max(self.scale(8)),
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        let html = crate::panel_ui::render_bug_report_popover_html(self, is_auto, &diag);
+        self.popover_mode = 6;
+        self.show_themed_popover(pt, pop_w, pop_h, &html);
+    }
+
+    pub(super) fn open_bug_report_github(&mut self) {
+        let url = self
+            .pending_bug_diag
+            .as_deref()
+            .and_then(|s| s.split_once("\n__URL__\n").map(|(_, u)| u.to_string()));
+        if let Some(u) = url {
+            self.new_tab(&u, Origin::Manual, 0);
+        } else {
+            let ctx = crate::bug_report::DiagContext {
+                version: env!("CARGO_PKG_VERSION"),
+                dpi: self.dpi,
+                theme: theme::THEMES[self.theme.min(theme::THEMES.len() - 1)].name,
+                tab_count: self.tabs.len(),
+                ram_mb: self.ram_bytes.map(|b| b / (1024 * 1024)).unwrap_or(0),
+                incident: None,
+            };
+            let u = crate::bug_report::build_github_issue_url(&ctx);
+            self.new_tab(&u, Origin::Manual, 0);
+        }
+        self.pending_bug_diag = None;
+        self.pending_bug_incident = false;
+    }
+
+    pub(super) fn copy_bug_report_diag(&mut self) {
+        if let Some(diag) = self
+            .pending_bug_diag
+            .as_deref()
+            .map(|s| s.split_once("\n__URL__\n").map(|(d, _)| d).unwrap_or(s))
+        {
+            self.clipboard_set(diag);
+            self.toast(
+                self.tr("Diagnostik disalin", "Diagnostics copied")
+                    .to_string(),
+            );
+        }
+    }
+
     /// Menu cepat dari tombol titik tiga (`...`) di header sidebar — kartu popover modern sinkron tema.
     fn show_quick_menu(&mut self) {
         let lay = ui::layout(self);
         let anchor = lay.ruang_button;
         let pop_w = self.scale(244);
-        let pop_h = self.scale(556);
+        let pop_h = self.scale(588);
         let mut pt = POINT {
             x: anchor.left,
             y: anchor.bottom + self.scale(4),
@@ -4249,6 +4341,10 @@ return window.__lnrFindIdx+"/"+count;
     /// Denyut berkala 2 detik: perbarui meter RAM, tidurkan tab idle
     /// bila Mode Hemat aktif, dan selesaikan laporan hemat tertunda.
     fn on_timer(&mut self) {
+        if let Some(freeze) = crate::bug_report::take_freeze_recovered() {
+            crate::bug_report::record_breadcrumb("ui_freeze_recovered");
+            self.show_bug_report_popover(Some(freeze));
+        }
         if webview::has_active_downloads() {
             webview::poll_active_downloads();
             self.on_download_events();
@@ -5138,6 +5234,7 @@ return window.__lnrFindIdx+"/"+count;
             Hit::BookmarkDelete(i) => self.delete_bookmark(i),
             Hit::BookmarkStar => self.add_current_bookmark(),
             Hit::ToggleSidebar => {
+                crate::bug_report::record_breadcrumb("toggle_sidebar");
                 self.sidebar_open = !self.sidebar_open;
                 self.peek_require_leave = !self.sidebar_open;
                 self.ruang_menu_open = false;
@@ -5935,6 +6032,7 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if kind == webview::EVENT_PROCESS_FAILED {
+            crate::bug_report::record_breadcrumb("webview_process_failed");
             // Pemulihan otomatis saat proses renderer halaman utama crash.
             if let Some(view) = &self.tabs[index].view {
                 view.reload();
@@ -5948,6 +6046,15 @@ return window.__lnrFindIdx+"/"+count;
                     },
                     Instant::now() + Duration::from_secs(5),
                 ));
+            }
+            if let Some(dir) = launara_data_dir() {
+                if let Some(summary) = crate::bug_report::record_runtime_error(
+                    &dir,
+                    "webview_crash",
+                    "WebView2 renderer process failed",
+                ) {
+                    self.show_bug_report_popover(Some(summary));
+                }
             }
             self.invalidate_chrome();
             return;
@@ -7863,6 +7970,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 LRESULT(0)
             }
+            WM_HEARTBEAT_PING => {
+                crate::bug_report::pong();
+                LRESULT(0)
+            }
             WM_LAZY_INIT => {
                 let urls = std::mem::take(&mut app.pending_startup_urls);
                 if !app.firstrun_open || !urls.is_empty() {
@@ -7886,6 +7997,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     app.ram_bytes = app.measure_ram();
                     if app.auto_update_check && !app.is_private {
                         app.trigger_update_check_silent();
+                    }
+                    if !app.is_private {
+                        if let Some(dir) = launara_data_dir() {
+                            if let Some(crash) = crate::bug_report::take_pending_crash(&dir) {
+                                app.show_bug_report_popover(Some(crash));
+                            }
+                        }
                     }
                     app.invalidate();
                 }
@@ -7962,6 +8080,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_DESTROY => {
+                crate::bug_report::stop_freeze_watchdog();
                 let _ = KillTimer(Some(hwnd), TIMER_ID);
                 let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
                 let _ = KillTimer(Some(hwnd), ZEN_TIMER_ID);
@@ -8066,6 +8185,10 @@ pub fn run() -> Result<(), String> {
             let _ = CUSTOM_DATA_DIR.set(dir.clone());
         }
         let resolved_data_dir = launara_data_dir();
+        if let Some(ref dir) = resolved_data_dir {
+            crate::bug_report::install_panic_hook(dir.clone());
+        }
+        crate::bug_report::record_breadcrumb("startup");
         let default_appdata_dir =
             std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("Launara"));
         let is_isolated = custom_dir.is_some()
@@ -8522,6 +8645,9 @@ pub fn run() -> Result<(), String> {
             ext_popover_hwnd: None,
             ext_popover_view: None,
             popover_mode: 0,
+            pending_bug_diag: None,
+            pending_bug_incident: false,
+            d2d_recreate_burst: (0, None),
             music: launara_data_dir()
                 .map(|d| crate::music::store::load(&d))
                 .unwrap_or_default(),
@@ -8675,6 +8801,15 @@ pub fn run() -> Result<(), String> {
         app.layout_children();
         app.invalidate();
         let _ = PostMessageW(Some(hwnd), WM_LAZY_INIT, WPARAM(0), LPARAM(0));
+        if !is_private {
+            if let Some(ref dir) = resolved_data_dir {
+                crate::bug_report::start_freeze_watchdog(
+                    hwnd.0 as isize,
+                    WM_HEARTBEAT_PING,
+                    dir.clone(),
+                );
+            }
+        }
 
         // Message loop + pintasan keyboard tingkat chrome.
         // Catatan: tombol yang ditekan saat fokus di dalam halaman web
