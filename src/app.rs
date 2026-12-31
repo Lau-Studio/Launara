@@ -2804,6 +2804,7 @@ return window.__lnrFindIdx+"/"+count;
     /// letak chrome saat ini.
     fn layout_children(&mut self) {
         if self.is_fullscreen() {
+            self.hide_peek_immediate();
             unsafe {
                 let _ = ShowWindow(self.edit, SW_HIDE);
                 let _ = ShowWindow(self.edit_multi, SW_HIDE);
@@ -2826,12 +2827,20 @@ return window.__lnrFindIdx+"/"+count;
                 let _ = ShowWindow(self.content_host, SW_SHOW);
             }
             self.sync_corner_mask();
-            let html_fs_idx = if self.html_fullscreen {
+            let mut html_fs_idx = if self.html_fullscreen {
                 self.html_fullscreen_tab
                     .and_then(|id| self.tabs.iter().position(|t| t.id == id))
             } else {
                 None
             };
+            if self.html_fullscreen
+                && !html_fs_idx.is_some_and(|i| self.tabs.get(i).is_some_and(|t| t.view.is_some()))
+            {
+                self.html_fullscreen = false;
+                self.html_fullscreen_tab = None;
+                webview::set_fullscreen_active(self.browser_fullscreen);
+                html_fs_idx = None;
+            }
             if let Some(fs_idx) = html_fs_idx {
                 for (i, tab) in self.tabs.iter().enumerate() {
                     if let Some(view) = &tab.view {
@@ -3263,15 +3272,43 @@ return window.__lnrFindIdx+"/"+count;
         self.html_fullscreen || self.browser_fullscreen
     }
 
+    /// Keluar dari semua mode fullscreen (HTML maupun browser/F11).
+    pub(super) fn exit_all_fullscreen(&mut self) {
+        if self.html_fullscreen {
+            let fs_idx = self
+                .html_fullscreen_tab
+                .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+                .or(Some(self.active));
+            if let Some(idx) = fs_idx {
+                if let Some(tab) = self.tabs.get(idx) {
+                    if let Some(view) = &tab.view {
+                        view.run_script_fire_and_forget(
+                            "try{if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});}catch(e){}",
+                        );
+                    }
+                }
+            }
+        }
+        self.html_fullscreen = false;
+        self.html_fullscreen_tab = None;
+        self.browser_fullscreen = false;
+        self.apply_fullscreen_window();
+    }
+
     /// Terapkan ukuran jendela monitor penuh saat masuk fullscreen, atau
     /// pulihkan posisi/maximized sebelumnya saat keluar fullscreen.
     fn apply_fullscreen_window(&mut self) {
         let want = self.is_fullscreen();
+        webview::set_fullscreen_active(want);
         unsafe {
             if want && self.pre_fs_state.is_none() {
+                let was_max = IsZoomed(self.hwnd).as_bool() || self.is_maximized;
                 let mut rc = RECT::default();
                 let _ = GetWindowRect(self.hwnd, &mut rc);
-                self.pre_fs_state = Some((self.is_maximized, rc));
+                self.pre_fs_state = Some((was_max, rc));
+                if was_max {
+                    let _ = ShowWindow(self.hwnd, SW_RESTORE);
+                }
                 let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -3293,6 +3330,15 @@ return window.__lnrFindIdx+"/"+count;
                 if let Some((was_max, rc)) = self.pre_fs_state.take() {
                     if was_max {
                         let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
+                        let _ = SetWindowPos(
+                            self.hwnd,
+                            None,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                        );
                     } else {
                         let _ = SetWindowPos(
                             self.hwnd,
@@ -3312,7 +3358,11 @@ return window.__lnrFindIdx+"/"+count;
             self.client_h = client.bottom - client.top;
         }
         self.layout_children();
+        self.sync_peek();
         self.invalidate();
+        unsafe {
+            let _ = InvalidateRect(Some(self.content_host), None, false);
+        }
     }
 
     /// Faktor zoom bawaan dari Pengaturan (mis. 125 -> 1.25).
@@ -3921,6 +3971,9 @@ return window.__lnrFindIdx+"/"+count;
 
     fn switch_tab(&mut self, index: usize) {
         if index < self.tabs.len() && index != self.active {
+            if self.html_fullscreen && self.html_fullscreen_tab != Some(self.tabs[index].id) {
+                self.exit_all_fullscreen();
+            }
             self.disarm_and_cleanup_zap_silent();
             if self.edit_mode == EditMode::Purpose {
                 self.end_edit();
@@ -5932,28 +5985,27 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if kind == webview::EVENT_FULLSCREEN {
-            if index == self.active || self.split_index() == Some(index) {
-                let tab_id_cur = self.tabs[index].id;
-                let fs = self.tabs[index]
-                    .view
-                    .as_ref()
-                    .map(|v| v.contains_fullscreen())
-                    .unwrap_or(false);
-                if fs {
-                    self.html_fullscreen_tab = Some(tab_id_cur);
-                    if !self.html_fullscreen {
-                        self.html_fullscreen = true;
-                        self.apply_fullscreen_window();
-                    } else {
-                        self.layout_children();
-                    }
-                } else if self.html_fullscreen
-                    && (self.html_fullscreen_tab == Some(tab_id_cur)
-                        || self.html_fullscreen_tab.is_none())
-                {
-                    self.html_fullscreen = false;
-                    self.html_fullscreen_tab = None;
+            let tab_id_cur = self.tabs[index].id;
+            let fs = self.tabs[index]
+                .view
+                .as_ref()
+                .map(|v| v.contains_fullscreen())
+                .unwrap_or(false);
+            if !fs
+                && self.html_fullscreen
+                && (self.html_fullscreen_tab == Some(tab_id_cur)
+                    || self.html_fullscreen_tab.is_none())
+            {
+                self.html_fullscreen = false;
+                self.html_fullscreen_tab = None;
+                self.apply_fullscreen_window();
+            } else if fs && (index == self.active || self.split_index() == Some(index)) {
+                self.html_fullscreen_tab = Some(tab_id_cur);
+                if !self.html_fullscreen {
+                    self.html_fullscreen = true;
                     self.apply_fullscreen_window();
+                } else {
+                    self.layout_children();
                 }
             }
             return;
@@ -6699,13 +6751,16 @@ extern "system" fn content_host_proc(
                 let hdc = BeginPaint(hwnd, &mut ps);
                 if let Some(app_ptr) = parent_app {
                     let app = &*app_ptr;
+                    let mut cr = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut cr);
+                    let c = theme::colors(app.theme);
+                    let surface_br = CreateSolidBrush(colorref(c.bar));
+                    let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &cr, surface_br);
+                    let _ = DeleteObject(surface_br.into());
                     if app.split_index().is_some() {
-                        let mut cr = RECT::default();
-                        let _ = GetClientRect(hwnd, &mut cr);
                         let div_w = app.scale(6).max(4);
                         let (_, div_r, _) =
                             compute_split_rects(cr.right, cr.bottom, app.split_ratio, div_w);
-                        let c = theme::colors(app.theme);
                         let bg_br = CreateSolidBrush(colorref(c.bar));
                         let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &div_r, bg_br);
                         let _ = DeleteObject(bg_br.into());
