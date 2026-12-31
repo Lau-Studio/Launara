@@ -634,6 +634,24 @@ impl App {
             self.execute_palette_cmd(cmd);
             return;
         }
+        if let Some(action) = msg.strip_prefix("bug:") {
+            match action {
+                "github" => {
+                    self.hide_extensions_popover();
+                    self.open_bug_report_github();
+                }
+                "copy" => {
+                    self.copy_bug_report_diag();
+                }
+                "close" => {
+                    self.pending_bug_diag = None;
+                    self.pending_bug_incident = false;
+                    self.hide_extensions_popover();
+                }
+                _ => {}
+            }
+            return;
+        }
         // --- Menu Cepat (`...`) sinkron tema ---
         if let Some(action) = msg.strip_prefix("qm:") {
             self.hide_extensions_popover();
@@ -680,6 +698,7 @@ impl App {
                         self.show_panel(PanelTab::Ekstensi);
                     }
                 }
+                "report_bug" => self.show_bug_report_popover(None),
                 "settings" => {
                     self.settings_open = !self.settings_open;
                     self.layout_children();

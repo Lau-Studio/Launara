@@ -127,6 +127,12 @@ pub fn build_palette_items(app: &App) -> Vec<PaletteItem> {
         ),
         ("act:settings", "Buka Pengaturan", "Open Settings", "Ctrl+,"),
         (
+            "act:report_bug",
+            "Laporkan Bug / Diagnostik",
+            "Report Bug / Diagnostics",
+            "",
+        ),
+        (
             "act:panel_ext",
             "Panel Ekstensi",
             "Toggle Extensions Panel",
@@ -615,6 +621,7 @@ impl App {
                     v.run_script_fire_and_forget(webview::PIP_TOGGLE_JS);
                 }
             }
+            "act:report_bug" => self.show_bug_report_popover(None),
             "act:settings" => {
                 self.settings_open = !self.settings_open;
                 self.ruang_menu_open = false;

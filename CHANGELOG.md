@@ -2,6 +2,44 @@
 
 All notable changes to **Launara** are documented in this file.
 
+## v2.2.2
+
+### Bug Fixes
+- **Fullscreen Lockup & White Screen Fix (`src/app.rs`, `src/app/shortcuts.rs`, `src/webview.rs`):**
+  - Forwarded `Esc` and `F11` through `is_browser_accelerator` during HTML/browser fullscreen so pressing `Esc` or `F11` always exits fullscreen cleanly (even inside embedded video/iframes).
+  - Called `SW_RESTORE` before entering monitor fullscreen when maximized (preventing `WM_NCCALCSIZE` inset bugs and no-op `SW_MAXIMIZE` on exit), and called `SW_MAXIMIZE` + `SWP_FRAMECHANGED` + `sync_peek()` when exiting.
+  - Exited `html_fullscreen` automatically when switching away from the fullscreen tab, guarded missing/discarded fullscreen views in `layout_children()`, and processed delayed `EVENT_FULLSCREEN` exit events from background tabs.
+  - Always painted `content_host` (`WM_PAINT`) with the active theme's background color (`c.bar`) to eliminate blank white flashes/screens during transitions.
+
+### New Features
+- **Zero-Telemetry Bug Reporter & Crash/Freeze Detector (`src/bug_report.rs`, `.github/ISSUE_TEMPLATE/bug_report.yml`):**
+  - Added an in-memory 30-event ring buffer of sanitized breadcrumbs (no URLs, titles, history, or personal data).
+  - Added a global `panic::set_hook` writing `last_crash.txt` & capped `crash.log` (64 KB); on next startup, Launara automatically shows a non-intrusive Bug Report popup if a crash/freeze occurred.
+  - Added a lightweight UI freeze watchdog thread (10s unresponsive detection, 10-minute cooldown) that logs `ui_freeze` and pops up a recovery report card.
+  - Added runtime error popup triggers (10-minute per-kind cooldown) for WebView2 `ProcessFailed` and repeated Direct2D target loss (`d2d_recreate`).
+  - Added **Report Bug** to the Quick Menu (`...`) and Command Palette (`Ctrl+Shift+P`), with 1-click **Report on GitHub** (pre-filled issue URL) and **Copy Info** buttons.
+
+### Verification
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --all-targets -- -D warnings`: 0 warnings
+- `cargo test --bin launara`: 113/113 PASS
+- Standalone installer: `launara-setup.exe` + `SHA256SUMS.txt` (SHA-256 verified, zero ZIP archives)
+
+## v2.2.1
+
+### Hotfixes
+- **Auto-Hide Sidebar Peek Reliability (`src/app.rs`):** Fixed cases where moving the cursor to the left edge failed to reveal the sidebar when hidden (`Ctrl+B` / `Ctrl+Shift+B`):
+  - Expanded foreground window check to recognize Launara-owned popups (`GetAncestor(..., GA_ROOTOWNER)` & `GetWindow(..., GW_OWNER)`) instead of hiding peek whenever an owned popup is active.
+  - Checked `IsWindowVisible(peek_hwnd)` and raised `peek_hwnd` with `HWND_TOP` + `SWP_NOACTIVATE | SWP_SHOWWINDOW` so it is never buried behind sibling owned popups.
+  - Narrowed `edit_mode` suppression to sidebar-only inline edits (`NewRuang` / `RenameRuang`) so `Ctrl+F` Find and right-side panel inputs no longer block sidebar peek.
+  - Added left-edge tolerance (`-6px`), widened Zen Mode trigger zone (`14px`), tightened polling to `80ms` (`2` ticks), added `is_fullscreen()` guard, and added `peek_require_leave` on `Hit::ToggleSidebar` to prevent instant bounce-open when hiding.
+
+### Verification
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --all-targets -- -D warnings`: 0 warnings
+- `cargo test --bin launara`: 108/108 PASS
+- Standalone installer: `launara-setup.exe` + `SHA256SUMS.txt` (SHA-256 verified, zero ZIP archives)
+
 ## v2.2.0
 
 ### Highlights

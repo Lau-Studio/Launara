@@ -83,9 +83,19 @@ pub const ACCEL_ALT: isize = 4;
 
 /// Pintasan tingkat browser yang tetap aktif walau fokus di dalam WebView2.
 /// Sengaja tidak mencegat Ctrl+C/V/X/A/Z atau tombol ketik halaman.
+static FULLSCREEN_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_fullscreen_active(on: bool) {
+    FULLSCREEN_ACTIVE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn is_fullscreen_active() -> bool {
+    FULLSCREEN_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn is_browser_accelerator(ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
-    if !ctrl && !shift && !alt && vk == 0x1B && is_zap_picker_armed() {
-        // Esc saat Element Picker (Zap Mode) aktif membatalkan picker walau fokus di iframe.
+    if !ctrl && !shift && !alt && vk == 0x1B && (is_zap_picker_armed() || is_fullscreen_active()) {
+        // Esc saat Element Picker (Zap Mode) atau fullscreen aktif diteruskan ke host.
         return true;
     }
     if !ctrl && !alt && matches!(vk, 0x74 | 0x75 | 0x7A) {

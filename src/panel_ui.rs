@@ -2314,6 +2314,7 @@ pub fn render_quick_menu_html(app: &App) -> String {
 <div class="mi" onclick="send('qm:kapsul')"><span>{}</span></div>
 <div class="mi" onclick="send('qm:ai')"><span>{}</span>{ai_chk}</div>
 <div class="mi" onclick="send('qm:extensions')"><span>{}</span>{ext_chk}</div>
+<div class="mi" onclick="send('qm:report_bug')"><span>{}</span></div>
 <div class="mi" onclick="send('qm:settings')"><span>{}</span>{set_chk}</div>"#,
         if en {
             "Command Palette"
@@ -2377,7 +2378,54 @@ pub fn render_quick_menu_html(app: &App) -> String {
         },
         if en { "AI Panel" } else { "Panel AI" },
         if en { "Extensions" } else { "Ekstensi" },
+        if en { "Report Bug" } else { "Laporkan Bug" },
         if en { "Settings" } else { "Pengaturan" },
+    );
+    popover_shell_html(app, &body)
+}
+
+/// Render HTML kartu popup Pelaporan Bug / Diagnostik sinkron tema Launara.
+pub fn render_bug_report_popover_html(
+    app: &App,
+    auto_incident: bool,
+    diag_preview: &str,
+) -> String {
+    let en = app.language.is_en();
+    let title = if auto_incident {
+        if en {
+            "Launara detected an issue"
+        } else {
+            "Launara mendeteksi kendala teknis"
+        }
+    } else if en {
+        "Report a Bug"
+    } else {
+        "Laporkan Bug"
+    };
+    let sub = if en {
+        "Share non-personal diagnostics (no URLs, history, or personal data)."
+    } else {
+        "Info diagnostik tanpa URL, riwayat, atau data pribadi."
+    };
+    let btn_gh = if en {
+        "Report on GitHub"
+    } else {
+        "Laporkan ke GitHub"
+    };
+    let btn_copy = if en { "Copy Info" } else { "Salin Info" };
+    let btn_close = if en { "Close" } else { "Tutup" };
+    let body = format!(
+        r#"<div style="padding:10px 10px 8px;display:flex;flex-direction:column;gap:8px">
+  <div style="font-size:13px;font-weight:700">{title}</div>
+  <div style="font-size:11px;opacity:.75;line-height:1.35">{sub}</div>
+  <pre style="margin:0;padding:8px;border-radius:6px;background:rgba(127,127,127,.12);font-size:10.5px;line-height:1.35;max-height:150px;overflow:auto;white-space:pre-wrap;word-break:break-word">{}</pre>
+  <div style="display:flex;gap:6px;justify-content:flex-end;padding-top:2px">
+    <button onclick="send('bug:close')" style="padding:6px 10px;border-radius:6px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font-size:11px;cursor:pointer">{btn_close}</button>
+    <button onclick="send('bug:copy')" style="padding:6px 10px;border-radius:6px;border:1px solid rgba(127,127,127,.35);background:transparent;color:inherit;font-size:11px;cursor:pointer">{btn_copy}</button>
+    <button onclick="send('bug:github')" style="padding:6px 12px;border-radius:6px;border:none;background:#e4e4e7;color:#111113;font-size:11px;font-weight:600;cursor:pointer">{btn_gh}</button>
+  </div>
+</div>"#,
+        esc(diag_preview)
     );
     popover_shell_html(app, &body)
 }

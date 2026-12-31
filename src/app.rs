@@ -73,19 +73,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect,
-    GetCursorPos, GetForegroundWindow, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, IsIconic, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
-    MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
-    SetCursor, SetForegroundWindow, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    SetWindowTextW, ShowWindow, SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow,
-    CS_DBLCLKS, CW_USEDEFAULT, EN_KILLFOCUS, EN_SETFOCUS, GWLP_USERDATA, HTBOTTOM, HTBOTTOMLEFT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetAncestor,
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW, GetParent, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic,
+    IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, LoadIconW, MessageBoxW, MoveWindow,
+    PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CW_USEDEFAULT,
+    EN_KILLFOCUS, EN_SETFOCUS, GA_ROOTOWNER, GWLP_USERDATA, GW_OWNER, HTBOTTOM, HTBOTTOMLEFT,
     HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     HWND_TOP, IDC_ARROW, IDC_HAND, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, NCCALCSIZE_PARAMS,
     SIZE_MAXIMIZED, SIZE_MINIMIZED, SIZE_RESTORED, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CYFRAME,
     SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WINDOW_EX_STYLE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_COMMAND, WM_COPYDATA,
     WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOVE,
@@ -149,6 +150,7 @@ const WM_BYOK_DONE: u32 = WM_APP + 13;
 const WM_LAZY_INIT: u32 = WM_APP + 14;
 const WM_UPDATE_DONE: u32 = WM_APP + 15;
 const WM_EXT_DONE: u32 = WM_APP + 16;
+const WM_HEARTBEAT_PING: u32 = WM_APP + 17;
 
 static UPDATE_RESULT: std::sync::Mutex<Option<crate::updater::UpdateOutcome>> =
     std::sync::Mutex::new(None);
@@ -675,7 +677,7 @@ pub struct App {
     ext_popup_hwnd: Option<HWND>,
     ext_popover_hwnd: Option<HWND>,
     ext_popover_view: Option<webview::PanelView>,
-    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu, 4=command_palette, 5=music_island, 6=pet
+    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu, 4=command_palette, 5=music_island, 6=pet, 7=bug_report
     /// Kartu rincian melayang Link Peek (*Intip Tautan*), 0 WebView2 (~0 MB RAM).
     link_peek_hwnd: Option<HWND>,
     link_peek_url: String,
@@ -696,6 +698,9 @@ pub struct App {
     link_peek_cache: Vec<(String, Instant, ui::link_peek_view::LinkMeta)>,
     /// Jeda hover (ms) Link Peek dari Pengaturan (500 / 700 / 1000 / 0 = mati).
     pub link_peek_delay_ms: u16,
+    pending_bug_diag: Option<String>,
+    pending_bug_incident: bool,
+    d2d_recreate_burst: (u8, Option<Instant>),
     pub music: crate::music::MusicState,
     music_tx: std::sync::mpsc::Sender<crate::music::MusicJobResult>,
     music_rx: std::sync::mpsc::Receiver<crate::music::MusicJobResult>,
@@ -749,6 +754,7 @@ pub struct App {
     pub zen_peek: bool,
     zen_edge_ticks: u8,
     zen_leave_ticks: u8,
+    peek_require_leave: bool,
     /// Progres animasi slide sidebar peek (0.0 = tersembunyi, 1.0 = terbuka penuh).
     peek_anim: f32,
     peek_target: f32,
@@ -1071,6 +1077,27 @@ impl App {
         }
         self.renderer = Some(renderer);
         if recreate {
+            let now = Instant::now();
+            let (cnt, start) = self.d2d_recreate_burst;
+            let next = match start {
+                Some(t) if now.duration_since(t) <= Duration::from_secs(10) => {
+                    (cnt.saturating_add(1), Some(t))
+                }
+                _ => (1, Some(now)),
+            };
+            self.d2d_recreate_burst = next;
+            if next.0 >= 3 {
+                self.d2d_recreate_burst = (0, None);
+                if let Some(dir) = launara_data_dir() {
+                    if let Some(summary) = crate::bug_report::record_runtime_error(
+                        &dir,
+                        "d2d_recreate",
+                        "Repeated Direct2D render target loss",
+                    ) {
+                        self.show_bug_report_popover(Some(summary));
+                    }
+                }
+            }
             self.invalidate();
         } else {
             // Direct2D HwndRenderTarget menimpa kontrol anak GDI (EDIT),
@@ -1103,12 +1130,13 @@ impl App {
     pub(super) fn sync_peek_timer(&mut self) {
         unsafe {
             if self.zen_mode || !self.sidebar_open {
-                let _ = SetTimer(Some(self.hwnd), ZEN_TIMER_ID, 100, None);
+                let _ = SetTimer(Some(self.hwnd), ZEN_TIMER_ID, 80, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), ZEN_TIMER_ID);
                 self.zen_peek = false;
                 self.zen_edge_ticks = 0;
                 self.zen_leave_ticks = 0;
+                self.peek_require_leave = false;
             }
         }
     }
@@ -1176,18 +1204,19 @@ impl App {
             let mut origin = POINT { x: 0, y: 0 };
             unsafe {
                 let _ = ClientToScreen(self.hwnd, &mut origin);
-                if !self.peek_shown {
+                let visible = IsWindowVisible(self.peek_hwnd).as_bool();
+                if !self.peek_shown || !visible {
                     self.peek_anim = 0.0;
                     let cur_w = self.peek_width_for(&lay, 0.05);
                     self.peek_cur_w = cur_w;
                     let _ = SetWindowPos(
                         self.peek_hwnd,
-                        None,
+                        Some(HWND_TOP),
                         origin.x,
                         origin.y,
                         cur_w,
                         ph,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                     let sheet = MARGINS {
                         cxLeftWidth: -1,
@@ -1210,12 +1239,12 @@ impl App {
                     self.peek_cur_w = full_w;
                     let _ = SetWindowPos(
                         self.peek_hwnd,
-                        None,
+                        Some(HWND_TOP),
                         origin.x,
                         origin.y,
                         full_w,
                         ph,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
                 let _ = InvalidateRect(Some(self.peek_hwnd), None, false);
@@ -2907,6 +2936,7 @@ return window.__lnrFindIdx+"/"+count;
     /// letak chrome saat ini.
     fn layout_children(&mut self) {
         if self.is_fullscreen() {
+            self.hide_peek_immediate();
             unsafe {
                 let _ = ShowWindow(self.edit, SW_HIDE);
                 let _ = ShowWindow(self.edit_multi, SW_HIDE);
@@ -2929,12 +2959,20 @@ return window.__lnrFindIdx+"/"+count;
                 let _ = ShowWindow(self.content_host, SW_SHOW);
             }
             self.sync_corner_mask();
-            let html_fs_idx = if self.html_fullscreen {
+            let mut html_fs_idx = if self.html_fullscreen {
                 self.html_fullscreen_tab
                     .and_then(|id| self.tabs.iter().position(|t| t.id == id))
             } else {
                 None
             };
+            if self.html_fullscreen
+                && !html_fs_idx.is_some_and(|i| self.tabs.get(i).is_some_and(|t| t.view.is_some()))
+            {
+                self.html_fullscreen = false;
+                self.html_fullscreen_tab = None;
+                webview::set_fullscreen_active(self.browser_fullscreen);
+                html_fs_idx = None;
+            }
             if let Some(fs_idx) = html_fs_idx {
                 for (i, tab) in self.tabs.iter().enumerate() {
                     if let Some(view) = &tab.view {
@@ -3375,15 +3413,44 @@ return window.__lnrFindIdx+"/"+count;
         self.html_fullscreen || self.browser_fullscreen
     }
 
+    /// Keluar dari semua mode fullscreen (HTML maupun browser/F11).
+    pub(super) fn exit_all_fullscreen(&mut self) {
+        if self.html_fullscreen {
+            let fs_idx = self
+                .html_fullscreen_tab
+                .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+                .or(Some(self.active));
+            if let Some(idx) = fs_idx {
+                if let Some(tab) = self.tabs.get(idx) {
+                    if let Some(view) = &tab.view {
+                        view.run_script_fire_and_forget(
+                            "try{if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});}catch(e){}",
+                        );
+                    }
+                }
+            }
+        }
+        self.html_fullscreen = false;
+        self.html_fullscreen_tab = None;
+        self.browser_fullscreen = false;
+        self.apply_fullscreen_window();
+    }
+
     /// Terapkan ukuran jendela monitor penuh saat masuk fullscreen, atau
     /// pulihkan posisi/maximized sebelumnya saat keluar fullscreen.
     fn apply_fullscreen_window(&mut self) {
         let want = self.is_fullscreen();
+        crate::bug_report::record_breadcrumb(if want { "enter_fs" } else { "exit_fs" });
+        webview::set_fullscreen_active(want);
         unsafe {
             if want && self.pre_fs_state.is_none() {
+                let was_max = IsZoomed(self.hwnd).as_bool() || self.is_maximized;
                 let mut rc = RECT::default();
                 let _ = GetWindowRect(self.hwnd, &mut rc);
-                self.pre_fs_state = Some((self.is_maximized, rc));
+                self.pre_fs_state = Some((was_max, rc));
+                if was_max {
+                    let _ = ShowWindow(self.hwnd, SW_RESTORE);
+                }
                 let mon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
                 let mut mi = MONITORINFO {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -3405,6 +3472,15 @@ return window.__lnrFindIdx+"/"+count;
                 if let Some((was_max, rc)) = self.pre_fs_state.take() {
                     if was_max {
                         let _ = ShowWindow(self.hwnd, SW_MAXIMIZE);
+                        let _ = SetWindowPos(
+                            self.hwnd,
+                            None,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                        );
                     } else {
                         let _ = SetWindowPos(
                             self.hwnd,
@@ -3424,9 +3500,13 @@ return window.__lnrFindIdx+"/"+count;
             self.client_h = client.bottom - client.top;
         }
         self.layout_children();
+        self.sync_peek();
         self.pet_invalidate_ledges();
         self.pet_sync_and_paint();
         self.invalidate();
+        unsafe {
+            let _ = InvalidateRect(Some(self.content_host), None, false);
+        }
     }
 
     /// Faktor zoom bawaan dari Pengaturan (mis. 125 -> 1.25).
@@ -3464,15 +3544,22 @@ return window.__lnrFindIdx+"/"+count;
     /// Pantau posisi kursor saat mode FullScreen atau sidebar tersembunyi:
     /// diam di tepi kiri / rel ikon -> peek sidebar; keluar -> sembunyikan otomatis.
     fn on_zen_timer(&mut self) {
-        if (!self.zen_mode && self.sidebar_open) || self.settings_open || self.firstrun_open {
+        if (!self.zen_mode && self.sidebar_open)
+            || self.settings_open
+            || self.firstrun_open
+            || self.is_fullscreen()
+        {
             return;
         }
         let mut pt = POINT::default();
         unsafe {
             let fg = GetForegroundWindow();
-            if IsIconic(self.hwnd).as_bool()
-                || (fg != self.hwnd && fg != self.peek_hwnd && fg != self.popup)
-            {
+            let own_fg = fg == self.hwnd
+                || fg == self.peek_hwnd
+                || fg == self.popup
+                || GetAncestor(fg, GA_ROOTOWNER) == self.hwnd
+                || GetWindow(fg, GW_OWNER).ok() == Some(self.hwnd);
+            if IsIconic(self.hwnd).as_bool() || !own_fg {
                 if self.zen_peek || self.peek_shown {
                     self.hide_peek_immediate();
                 } else {
@@ -3489,18 +3576,31 @@ return window.__lnrFindIdx+"/"+count;
             self.zen_edge_ticks = 0;
             return;
         }
+        let sidebar_edit_busy = matches!(
+            self.edit_mode,
+            EditMode::NewRuang | EditMode::RenameRuang(_) | EditMode::RenameFolder(_)
+        );
         if !self.zen_peek {
-            if !self.zen_mode && (self.ruang_menu_open || self.edit_mode != EditMode::Address) {
+            if !self.zen_mode && (self.ruang_menu_open || sidebar_edit_busy) {
                 self.zen_edge_ticks = 0;
                 return;
             }
             let edge_w = if self.zen_mode {
-                self.scale(8)
+                self.scale(14)
             } else {
                 self.scale(ui::RAIL_W)
             };
-            let need_ticks = if self.zen_mode { 3 } else { 2 };
-            if pt.x >= 0 && pt.x <= edge_w {
+            let min_x = -self.scale(6);
+            let need_ticks = 2;
+            if self.peek_require_leave {
+                if pt.x > edge_w {
+                    self.peek_require_leave = false;
+                } else {
+                    self.zen_edge_ticks = 0;
+                    return;
+                }
+            }
+            if pt.x >= min_x && pt.x <= edge_w {
                 self.zen_edge_ticks = self.zen_edge_ticks.saturating_add(1);
                 if self.zen_edge_ticks >= need_ticks {
                     self.zen_peek = true;
@@ -3515,7 +3615,7 @@ return window.__lnrFindIdx+"/"+count;
             let busy = self.address_focused
                 || self.ruang_menu_open
                 || !self.suggestions.is_empty()
-                || self.edit_mode != EditMode::Address;
+                || sidebar_edit_busy;
             let lay = ui::layout_peek(self);
             let leave_ticks = if self.zen_mode { 4 } else { 3 };
             if !busy && pt.x > lay.left_w + self.scale(16) {
@@ -4193,12 +4293,78 @@ return window.__lnrFindIdx+"/"+count;
         self.show_themed_popover(pt, pop_w, pop_h, &html);
     }
 
+    pub(super) fn show_bug_report_popover(&mut self, incident: Option<String>) {
+        let is_auto = incident.is_some();
+        let ram_mb = self.ram_bytes.map(|b| b / (1024 * 1024)).unwrap_or(0);
+        let ctx = crate::bug_report::DiagContext {
+            version: env!("CARGO_PKG_VERSION"),
+            dpi: self.dpi,
+            theme: theme::THEMES[self.theme.min(theme::THEMES.len() - 1)].name,
+            tab_count: self.tabs.len(),
+            ram_mb,
+            incident,
+        };
+        let diag = crate::bug_report::build_diagnostic_text(&ctx);
+        let url = crate::bug_report::build_github_issue_url(&ctx);
+        self.pending_bug_diag = Some(format!("{diag}\n__URL__\n{url}"));
+        self.pending_bug_incident = is_auto;
+        let pop_w = self.scale(348);
+        let pop_h = self.scale(292);
+        let mut pt = POINT {
+            x: (self.client_w - pop_w - self.scale(16)).max(self.scale(8)),
+            y: (self.client_h - pop_h - self.scale(16)).max(self.scale(8)),
+        };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        let html = crate::panel_ui::render_bug_report_popover_html(self, is_auto, &diag);
+        self.popover_mode = 7;
+        self.show_themed_popover(pt, pop_w, pop_h, &html);
+    }
+
+    pub(super) fn open_bug_report_github(&mut self) {
+        let url = self
+            .pending_bug_diag
+            .as_deref()
+            .and_then(|s| s.split_once("\n__URL__\n").map(|(_, u)| u.to_string()));
+        if let Some(u) = url {
+            self.new_tab(&u, Origin::Manual, 0);
+        } else {
+            let ctx = crate::bug_report::DiagContext {
+                version: env!("CARGO_PKG_VERSION"),
+                dpi: self.dpi,
+                theme: theme::THEMES[self.theme.min(theme::THEMES.len() - 1)].name,
+                tab_count: self.tabs.len(),
+                ram_mb: self.ram_bytes.map(|b| b / (1024 * 1024)).unwrap_or(0),
+                incident: None,
+            };
+            let u = crate::bug_report::build_github_issue_url(&ctx);
+            self.new_tab(&u, Origin::Manual, 0);
+        }
+        self.pending_bug_diag = None;
+        self.pending_bug_incident = false;
+    }
+
+    pub(super) fn copy_bug_report_diag(&mut self) {
+        if let Some(diag) = self
+            .pending_bug_diag
+            .as_deref()
+            .map(|s| s.split_once("\n__URL__\n").map(|(d, _)| d).unwrap_or(s))
+        {
+            self.clipboard_set(diag);
+            self.toast(
+                self.tr("Diagnostik disalin", "Diagnostics copied")
+                    .to_string(),
+            );
+        }
+    }
+
     /// Menu cepat dari tombol titik tiga (`...`) di header sidebar — kartu popover modern sinkron tema.
     fn show_quick_menu(&mut self) {
         let lay = ui::layout(self);
         let anchor = lay.ruang_button;
         let pop_w = self.scale(244);
-        let pop_h = self.scale(556);
+        let pop_h = self.scale(588);
         let mut pt = POINT {
             x: anchor.left,
             y: anchor.bottom + self.scale(4),
@@ -4907,6 +5073,9 @@ return window.__lnrFindIdx+"/"+count;
     fn switch_tab(&mut self, index: usize) {
         if index < self.tabs.len() && index != self.active {
             self.close_link_peek();
+            if self.html_fullscreen && self.html_fullscreen_tab != Some(self.tabs[index].id) {
+                self.exit_all_fullscreen();
+            }
             self.disarm_and_cleanup_zap_silent();
             if self.edit_mode == EditMode::Purpose {
                 self.end_edit();
@@ -5184,6 +5353,10 @@ return window.__lnrFindIdx+"/"+count;
     /// Denyut berkala 2 detik: perbarui meter RAM, tidurkan tab idle
     /// bila Mode Hemat aktif, dan selesaikan laporan hemat tertunda.
     fn on_timer(&mut self) {
+        if let Some(freeze) = crate::bug_report::take_freeze_recovered() {
+            crate::bug_report::record_breadcrumb("ui_freeze_recovered");
+            self.show_bug_report_popover(Some(freeze));
+        }
         if webview::has_active_downloads() {
             webview::poll_active_downloads();
             self.on_download_events();
@@ -6160,7 +6333,9 @@ return window.__lnrFindIdx+"/"+count;
             Hit::BookmarkDelete(i) => self.delete_bookmark(i),
             Hit::BookmarkStar => self.add_current_bookmark(),
             Hit::ToggleSidebar => {
+                crate::bug_report::record_breadcrumb("toggle_sidebar");
                 self.sidebar_open = !self.sidebar_open;
+                self.peek_require_leave = !self.sidebar_open;
                 self.ruang_menu_open = false;
                 self.sync_peek_timer();
                 self.sync_peek();
@@ -7019,6 +7194,7 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if kind == webview::EVENT_PROCESS_FAILED {
+            crate::bug_report::record_breadcrumb("webview_process_failed");
             // Pemulihan otomatis saat proses renderer halaman utama crash.
             if let Some(view) = &self.tabs[index].view {
                 view.reload();
@@ -7032,6 +7208,15 @@ return window.__lnrFindIdx+"/"+count;
                     },
                     Instant::now() + Duration::from_secs(5),
                 ));
+            }
+            if let Some(dir) = launara_data_dir() {
+                if let Some(summary) = crate::bug_report::record_runtime_error(
+                    &dir,
+                    "webview_crash",
+                    "WebView2 renderer process failed",
+                ) {
+                    self.show_bug_report_popover(Some(summary));
+                }
             }
             self.invalidate_chrome();
             return;
@@ -7069,28 +7254,27 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if kind == webview::EVENT_FULLSCREEN {
-            if index == self.active || self.split_index() == Some(index) {
-                let tab_id_cur = self.tabs[index].id;
-                let fs = self.tabs[index]
-                    .view
-                    .as_ref()
-                    .map(|v| v.contains_fullscreen())
-                    .unwrap_or(false);
-                if fs {
-                    self.html_fullscreen_tab = Some(tab_id_cur);
-                    if !self.html_fullscreen {
-                        self.html_fullscreen = true;
-                        self.apply_fullscreen_window();
-                    } else {
-                        self.layout_children();
-                    }
-                } else if self.html_fullscreen
-                    && (self.html_fullscreen_tab == Some(tab_id_cur)
-                        || self.html_fullscreen_tab.is_none())
-                {
-                    self.html_fullscreen = false;
-                    self.html_fullscreen_tab = None;
+            let tab_id_cur = self.tabs[index].id;
+            let fs = self.tabs[index]
+                .view
+                .as_ref()
+                .map(|v| v.contains_fullscreen())
+                .unwrap_or(false);
+            if !fs
+                && self.html_fullscreen
+                && (self.html_fullscreen_tab == Some(tab_id_cur)
+                    || self.html_fullscreen_tab.is_none())
+            {
+                self.html_fullscreen = false;
+                self.html_fullscreen_tab = None;
+                self.apply_fullscreen_window();
+            } else if fs && (index == self.active || self.split_index() == Some(index)) {
+                self.html_fullscreen_tab = Some(tab_id_cur);
+                if !self.html_fullscreen {
+                    self.html_fullscreen = true;
                     self.apply_fullscreen_window();
+                } else {
+                    self.layout_children();
                 }
             }
             return;
@@ -7851,13 +8035,16 @@ extern "system" fn content_host_proc(
                 let hdc = BeginPaint(hwnd, &mut ps);
                 if let Some(app_ptr) = parent_app {
                     let app = &*app_ptr;
+                    let mut cr = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut cr);
+                    let c = theme::colors(app.theme);
+                    let surface_br = CreateSolidBrush(colorref(c.bar));
+                    let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &cr, surface_br);
+                    let _ = DeleteObject(surface_br.into());
                     if app.split_index().is_some() {
-                        let mut cr = RECT::default();
-                        let _ = GetClientRect(hwnd, &mut cr);
                         let div_w = app.scale(6).max(4);
                         let (_, div_r, _) =
                             compute_split_rects(cr.right, cr.bottom, app.split_ratio, div_w);
-                        let c = theme::colors(app.theme);
                         let bg_br = CreateSolidBrush(colorref(c.bar));
                         let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &div_r, bg_br);
                         let _ = DeleteObject(bg_br.into());
@@ -9165,6 +9352,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 LRESULT(0)
             }
+            WM_HEARTBEAT_PING => {
+                crate::bug_report::pong();
+                LRESULT(0)
+            }
             WM_LAZY_INIT => {
                 let urls = std::mem::take(&mut app.pending_startup_urls);
                 if !app.firstrun_open || !urls.is_empty() {
@@ -9188,6 +9379,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     app.ram_bytes = app.measure_ram();
                     if app.auto_update_check && !app.is_private {
                         app.trigger_update_check_silent();
+                    }
+                    if !app.is_private {
+                        if let Some(dir) = launara_data_dir() {
+                            if let Some(crash) = crate::bug_report::take_pending_crash(&dir) {
+                                app.show_bug_report_popover(Some(crash));
+                            }
+                        }
                     }
                     app.invalidate();
                 }
@@ -9270,6 +9468,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_DESTROY => {
+                crate::bug_report::stop_freeze_watchdog();
                 let _ = KillTimer(Some(hwnd), TIMER_ID);
                 let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
                 let _ = KillTimer(Some(hwnd), ZEN_TIMER_ID);
@@ -9380,6 +9579,10 @@ pub fn run() -> Result<(), String> {
             let _ = CUSTOM_DATA_DIR.set(dir.clone());
         }
         let resolved_data_dir = launara_data_dir();
+        if let Some(ref dir) = resolved_data_dir {
+            crate::bug_report::install_panic_hook(dir.clone());
+        }
+        crate::bug_report::record_breadcrumb("startup");
         let default_appdata_dir =
             std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("Launara"));
         let is_isolated = custom_dir.is_some()
@@ -9882,6 +10085,9 @@ pub fn run() -> Result<(), String> {
             link_peek_closed_at: None,
             link_peek_cache: Vec::new(),
             link_peek_delay_ms: cfg.link_peek_delay_ms,
+            pending_bug_diag: None,
+            pending_bug_incident: false,
+            d2d_recreate_burst: (0, None),
             music: launara_data_dir()
                 .map(|d| crate::music::store::load(&d))
                 .unwrap_or_default(),
@@ -9935,6 +10141,7 @@ pub fn run() -> Result<(), String> {
             zen_peek: false,
             zen_edge_ticks: 0,
             zen_leave_ticks: 0,
+            peek_require_leave: false,
             peek_anim: 0.0,
             peek_target: 0.0,
             peek_anim_running: false,
@@ -10067,6 +10274,15 @@ pub fn run() -> Result<(), String> {
         app.pet_sync_and_paint();
         app.invalidate();
         let _ = PostMessageW(Some(hwnd), WM_LAZY_INIT, WPARAM(0), LPARAM(0));
+        if !is_private {
+            if let Some(ref dir) = resolved_data_dir {
+                crate::bug_report::start_freeze_watchdog(
+                    hwnd.0 as isize,
+                    WM_HEARTBEAT_PING,
+                    dir.clone(),
+                );
+            }
+        }
 
         // Message loop + pintasan keyboard tingkat chrome.
         // Catatan: tombol yang ditekan saat fokus di dalam halaman web

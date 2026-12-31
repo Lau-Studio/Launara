@@ -11,10 +11,9 @@ pub(super) fn handle_shortcut(app: &mut App, vk: usize) -> bool {
         let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
         let alt = GetKeyState(VK_MENU.0 as i32) < 0;
         let focus = GetFocus();
-        // Esc menutup fullscreen browser / Pengaturan / fokus chrome.
-        if vk == VK_ESCAPE.0 as usize && app.browser_fullscreen {
-            app.browser_fullscreen = false;
-            app.apply_fullscreen_window();
+        // Esc menutup fullscreen browser / HTML / Pengaturan / fokus chrome.
+        if vk == VK_ESCAPE.0 as usize && app.is_fullscreen() {
+            app.exit_all_fullscreen();
             return true;
         }
         if vk == VK_ESCAPE.0 as usize && focus == app.hwnd {
@@ -102,9 +101,13 @@ pub(super) fn dispatch_browser_shortcut(
                 true
             }
             (false, false, 0x7A) => {
-                // F11: toggle fullscreen browser.
-                app.browser_fullscreen = !app.browser_fullscreen;
-                app.apply_fullscreen_window();
+                // F11: toggle fullscreen browser (atau keluar dari HTML fullscreen).
+                if app.is_fullscreen() {
+                    app.exit_all_fullscreen();
+                } else {
+                    app.browser_fullscreen = true;
+                    app.apply_fullscreen_window();
+                }
                 true
             }
             (true, false, 0x09) => {
@@ -124,6 +127,11 @@ pub(super) fn dispatch_browser_shortcut(
             (false, false, 0x1B) if !shift && webview::is_zap_picker_armed() => {
                 // Esc saat Zap Mode aktif: batalkan Element Picker dari WebView2/iframe.
                 app.cancel_element_picker();
+                true
+            }
+            (false, false, 0x1B) if !shift && app.is_fullscreen() => {
+                // Esc saat fullscreen browser/HTML aktif dari dalam WebView2/iframe.
+                app.exit_all_fullscreen();
                 true
             }
             (true, false, 0x21) => {
