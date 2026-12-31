@@ -121,6 +121,27 @@ pub(super) fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsG
                     (Hit::ZoomChoice(9), 66),
                 ],
             );
+            y += s(8);
+            headers.push((
+                tr(
+                    app,
+                    "Intip Tautan (hover link luar · Shift+Hover instan · klik kanan)",
+                    "Link Peek (hover external · Shift+Hover instant · right-click)",
+                )
+                .to_string(),
+                rect(in_l, y, in_r, y + s(24)),
+            ));
+            y += s(30);
+            y = chips(
+                &mut hits,
+                y,
+                &[
+                    (Hit::LinkPeekChoice(0), 78),
+                    (Hit::LinkPeekChoice(1), 78),
+                    (Hit::LinkPeekChoice(2), 86),
+                    (Hit::LinkPeekChoice(3), 78),
+                ],
+            );
             y += s(6);
             cards.push(rect(left, card2_top, right, y));
             y += s(20);
@@ -490,7 +511,7 @@ pub(super) fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsG
                 rect(in_l, y, in_r, y + s(28)),
             ));
             y += s(34);
-            for i in 0..10usize {
+            for i in 0..11usize {
                 hits.push((Hit::ShortcutRow(i), rect(in_l, y, in_r, y + row_h)));
                 y += row_h;
             }
@@ -1158,6 +1179,15 @@ pub(super) fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors
                     c,
                 );
             }
+            Hit::LinkPeekChoice(i) => {
+                let ms = settings::LINK_PEEK_DELAY_CHOICES[i];
+                let label = if ms == 0 {
+                    tr(app, "Mati", "Off").to_string()
+                } else {
+                    format!("{ms} ms")
+                };
+                chip(p, app, r, &label, app.link_peek_delay_ms == ms, hover, c);
+            }
             Hit::LanguageChoice(en) => chip(
                 p,
                 app,
@@ -1214,7 +1244,15 @@ pub(super) fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors
                         tr(app, "Tangkap Kapsul Bukti", "Capture Evidence Capsule"),
                         "Ctrl+Shift+K",
                     ),
-                    _ => (tr(app, "Panel AI", "AI Panel"), "Ctrl+Shift+A"),
+                    9 => (tr(app, "Panel AI", "AI Panel"), "Ctrl+Shift+A"),
+                    _ => (
+                        tr(
+                            app,
+                            "Intip tautan instan (termasuk situs sama)",
+                            "Instant link peek (including same-site)",
+                        ),
+                        "Shift+Hover",
+                    ),
                 };
                 setting_row(p, app, r, label, key, false, c);
             }

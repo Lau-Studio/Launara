@@ -139,6 +139,15 @@ pub fn take_panel_messages() -> Vec<String> {
     }
 }
 
+pub fn post_panel_message(target: HWND, msg: String) {
+    if let Ok(mut q) = PANEL_MESSAGES.lock() {
+        q.push(msg);
+    }
+    unsafe {
+        let _ = PostMessageW(Some(target), WM_PANEL_MSG, WPARAM(0), LPARAM(0));
+    }
+}
+
 /// Pesan kustom: event WebView2 untuk tab `wparam` (id tab),
 /// jenisnya di `lparam` (konstanta EVENT_* di bawah).
 pub const WM_TAB_EVENT: u32 = WM_APP + 1;
@@ -205,9 +214,141 @@ pub fn classify_process_failed_kind(kind: i32) -> Option<isize> {
 
 static CONTEXT_KAPSULS: std::sync::Mutex<Vec<(usize, String)>> = std::sync::Mutex::new(Vec::new());
 static CONTEXT_MENU_EN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static LINK_PEEK_DELAY_MS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(700);
+static LINK_PEEK_NONCE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
 pub fn set_context_menu_en(en: bool) {
     CONTEXT_MENU_EN.store(en, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn set_link_peek_delay_ms(ms: u16) {
+    LINK_PEEK_DELAY_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn link_peek_delay_ms() -> u16 {
+    LINK_PEEK_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn link_peek_nonce() -> u64 {
+    *LINK_PEEK_NONCE.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15);
+        let pid = std::process::id() as u64;
+        let mut x = nanos ^ (pid.wrapping_mul(0xBF58_476D_1CE4_E5B9));
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^ (x >> 31)
+    })
+}
+
+/// Validasi ketat URL untuk Link Peek (case-insensitive `http://` atau `https://`, <= 2048 byte,
+/// tanpa karakter kontrol, dan menolak alamat lokal/intranet untuk mencegah SSRF).
+pub fn is_peekable_url(url: &str) -> bool {
+    let u = url.trim();
+    if u.len() < 10 || u.len() > 2048 {
+        return false;
+    }
+    if u.bytes().any(|b| b < 0x20 || b == 0x7F) {
+        return false;
+    }
+    let Some((_, host, _, _)) = crate::ui::link_peek_view::parse_http_url(u) else {
+        return false;
+    };
+    !crate::ui::link_peek_view::is_private_or_local_host(&host)
+}
+
+/// Skrip event-driven Link Peek (0 polling, 0 timer saat diam).
+/// - Hover biasa: hanya tautan teks murni ke domain eksternal (bukan kartu/media/nav/header/footer/aside).
+/// - `Shift + Hover`: intip instan (~120ms), termasuk tautan same-domain (mis. Wikipedia / GitHub Issues).
+pub fn build_link_peek_init_js(delay_ms: u16) -> String {
+    let nonce = link_peek_nonce();
+    format!(
+        r#"(function(){{
+if(window!==window.top||window.__launaraPeekInit)return;
+window.__launaraPeekInit=1;
+window.__launaraPeekDelay={delay_ms};
+var T=null,A=null,H='',SX=0,SY=0;
+function clr(){{if(T){{clearTimeout(T);T=null;}}A=null;H='';}}
+function isMediaOrCtrl(el){{
+  if(!el||!el.tagName)return true;
+  var t=el.tagName.toUpperCase();
+  return t==='IMG'||t==='VIDEO'||t==='SVG'||t==='PATH'||t==='CANVAS'||t==='PICTURE'||t==='INPUT'||t==='BUTTON'||t==='SELECT'||t==='TEXTAREA'||t==='IFRAME';
+}}
+function validLink(a,target,allowSame){{
+  if(!a||!a.href||isMediaOrCtrl(target))return '';
+  if(a.hasAttribute('download'))return '';
+  if(a.isContentEditable||a.closest('[contenteditable="true"]'))return '';
+  var role=(a.getAttribute('role')||'').toLowerCase();
+  if(role==='button'||role==='tab'||role==='menuitem'||a.hasAttribute('aria-haspopup'))return '';
+  if(a.closest('nav,header,footer,aside,[role="navigation"],[role="banner"],[role="menubar"],[role="menu"],[role="tablist"],[role="toolbar"]'))return '';
+  if(a.querySelector('div,img,video,picture,svg,canvas,figure,article,section,ul,ol,table,form,button,input'))return '';
+  var cs=window.getComputedStyle?window.getComputedStyle(a):null;
+  if(cs){{
+    var dp=cs.display||'';
+    if(dp.indexOf('flex')>=0||dp.indexOf('grid')>=0)return '';
+  }}
+  var txt=(a.innerText||a.textContent||'').trim();
+  if(txt.length<2)return '';
+  var r=a.getBoundingClientRect();
+  if(r.width<=0||r.height<=0||r.height>60)return '';
+  var h=a.href;
+  if(!/^https?:\/\//i.test(h)||h.length>2048)return '';
+  try{{
+    var u=new URL(h);
+    var lh=u.hostname.toLowerCase().replace(/^www\./,'');
+    var ch=(location.hostname||'').toLowerCase().replace(/^www\./,'');
+    if(!lh)return '';
+    if(!allowSame&&lh===ch)return '';
+    if(allowSame&&h.split('#')[0]===location.href.split('#')[0])return '';
+  }}catch(_e){{return '';}}
+  return h;
+}}
+function arm(a,h,x,y,d){{
+  clr();
+  A=a;H=h;SX=x;SY=y;
+  T=setTimeout(function(){{
+    var url=H,lbl=A?(A.innerText||A.textContent||'').replace(/\s+/g,' ').trim().slice(0,120):'';
+    clr();
+    if(url&&window.chrome&&window.chrome.webview){{
+      window.chrome.webview.postMessage('peek:{nonce:016x}:'+url+(lbl?'\t'+lbl:''));
+    }}
+  }},d);
+}}
+document.addEventListener('pointerover',function(e){{
+  var d=window.__launaraPeekDelay|0;
+  if(d<=0||e.buttons!==0||e.pointerType==='touch')return;
+  var shift=!!e.shiftKey;
+  var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;
+  var h=validLink(a,e.target,shift);
+  if(!h){{if(A&&(!a||a!==A))clr();return;}}
+  if(a===A&&h===H)return;
+  arm(a,h,e.clientX,e.clientY,shift?120:d);
+}},true);
+document.addEventListener('pointermove',function(e){{
+  if(!A||!T)return;
+  var d=window.__launaraPeekDelay|0;
+  if(d<=0){{clr();return;}}
+  if(Math.abs(e.clientX-SX)>5||Math.abs(e.clientY-SY)>5){{
+    arm(A,H,e.clientX,e.clientY,e.shiftKey?120:d);
+  }}
+}},{{capture:true,passive:true}});
+document.addEventListener('pointerout',function(e){{
+  if(!A)return;
+  var rel=e.relatedTarget;
+  if(!rel||!A.contains(rel))clr();
+}},true);
+document.addEventListener('pointerdown',clr,true);
+document.addEventListener('wheel',clr,{{capture:true,passive:true}});
+document.addEventListener('scroll',clr,{{capture:true,passive:true}});
+document.addEventListener('keydown',function(e){{if(e.key!=='Shift')clr();}},true);
+window.addEventListener('blur',clr);
+document.addEventListener('visibilitychange',clr);
+}})();"#,
+    )
 }
 
 pub fn take_context_kapsuls() -> Vec<(usize, String)> {
@@ -1744,6 +1885,7 @@ pub struct TabView {
     token_nav_starting: i64,
     token_web_msg: i64,
     yt_script: std::sync::Arc<std::sync::Mutex<YtDocScriptState>>,
+    link_peek_script_id: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 #[derive(Default)]
@@ -2508,6 +2650,53 @@ pub fn create_tab_view(
                                 }
                             }
                         }
+                        let mut has_link = windows::core::BOOL(0);
+                        if target.HasLinkUri(&mut has_link).is_ok() && has_link.as_bool() {
+                            let mut link_pw = PWSTR::null();
+                            let link_uri = if target.LinkUri(&mut link_pw).is_ok() {
+                                CoTaskMemPWSTR::from(link_pw).to_string()
+                            } else {
+                                String::new()
+                            };
+                            if is_peekable_url(&link_uri) {
+                                let label =
+                                    if CONTEXT_MENU_EN.load(std::sync::atomic::Ordering::Relaxed) {
+                                        "Peek Link"
+                                    } else {
+                                        "Intip Tautan"
+                                    };
+                                let label_w = CoTaskMemPWSTR::from(label);
+                                if let Ok(item) = env9.CreateContextMenuItem(
+                                    *label_w.as_ref().as_pcwstr(),
+                                    None,
+                                    COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_COMMAND,
+                                ) {
+                                    let mut click_tok = 0i64;
+                                    let uri_owned = link_uri;
+                                    let target_hwnd = parent;
+                                    let _ = item.add_CustomItemSelected(
+                                        &CustomItemSelectedEventHandler::create(Box::new(
+                                            move |_, _| {
+                                                if let Ok(mut q) = PANEL_MESSAGES.lock() {
+                                                    q.push(format!("peek:ctx:{uri_owned}"));
+                                                }
+                                                let _ = PostMessageW(
+                                                    Some(target_hwnd),
+                                                    WM_PANEL_MSG,
+                                                    WPARAM(0),
+                                                    LPARAM(0),
+                                                );
+                                                Ok(())
+                                            },
+                                        )),
+                                        &mut click_tok,
+                                    );
+                                    if let Ok(items) = args.MenuItems() {
+                                        let _ = items.InsertValueAtIndex(0, &item);
+                                    }
+                                }
+                            }
+                        }
                         Ok(())
                     })),
                     &mut tok,
@@ -2551,6 +2740,19 @@ pub fn create_tab_view(
                                 q.push(s);
                             }
                             let _ = PostMessageW(Some(parent), WM_PANEL_MSG, WPARAM(0), LPARAM(0));
+                        } else if let Some(payload) =
+                            s.strip_prefix(&format!("peek:{:016x}:", link_peek_nonce()))
+                        {
+                            let (url, lbl) = payload.split_once('\t').unwrap_or((payload, ""));
+                            if is_peekable_url(url) && link_peek_delay_ms() > 0 {
+                                let clean_lbl: String =
+                                    lbl.chars().filter(|c| !c.is_control()).take(120).collect();
+                                if let Ok(mut q) = PANEL_MESSAGES.lock() {
+                                    q.push(format!("peek:hover:{url}\t{clean_lbl}"));
+                                }
+                                let _ =
+                                    PostMessageW(Some(parent), WM_PANEL_MSG, WPARAM(0), LPARAM(0));
+                            }
                         } else if s == "adblock:zap_cancel" {
                             if let Ok(mut target) = ZAP_PICKER_TARGET.lock() {
                                 if target.as_ref().is_some_and(|(tid, _)| *tid == tab_id) {
@@ -2667,6 +2869,29 @@ pub fn create_tab_view(
         );
     }
 
+    // Daftarkan skrip Link Peek (event-driven, 0 polling) untuk semua navigasi dokumen.
+    let link_peek_script_id = std::sync::Arc::new(std::sync::Mutex::new(None));
+    {
+        let peek_js = build_link_peek_init_js(link_peek_delay_ms());
+        let peek_wide = CoTaskMemPWSTR::from(peek_js.as_str());
+        let id_slot = link_peek_script_id.clone();
+        let peek_handler =
+            AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |hr, id| {
+                if hr.is_ok() {
+                    if let Ok(mut g) = id_slot.lock() {
+                        *g = Some(id.to_string());
+                    }
+                }
+                Ok(())
+            }));
+        unsafe {
+            let _ = webview.AddScriptToExecuteOnDocumentCreated(
+                *peek_wide.as_ref().as_pcwstr(),
+                &peek_handler,
+            );
+        }
+    }
+
     let view = TabView {
         controller,
         webview,
@@ -2690,6 +2915,7 @@ pub fn create_tab_view(
         token_nav_starting,
         token_web_msg,
         yt_script: std::sync::Arc::new(std::sync::Mutex::new(YtDocScriptState::default())),
+        link_peek_script_id,
     };
     let yt_allow = BLOCKER_ALLOW.lock().map(|l| l.clone()).unwrap_or_default();
     let yt_js = build_yt_doc_start_js(
@@ -3005,6 +3231,38 @@ impl TabView {
                 .webview
                 .ExecuteScript(*js.as_ref().as_pcwstr(), &handler);
         }
+    }
+
+    /// Perbarui jeda Link Peek untuk dokumen aktif sekaligus navigasi berikutnya pada tab ini.
+    pub fn update_link_peek_delay(&self, delay_ms: u16) {
+        if let Ok(mut g) = self.link_peek_script_id.lock() {
+            if let Some(old_id) = g.take() {
+                let id_w = CoTaskMemPWSTR::from(old_id.as_str());
+                unsafe {
+                    let _ = self
+                        .webview
+                        .RemoveScriptToExecuteOnDocumentCreated(*id_w.as_ref().as_pcwstr());
+                }
+            }
+        }
+        let peek_js = build_link_peek_init_js(delay_ms);
+        let peek_wide = CoTaskMemPWSTR::from(peek_js.as_str());
+        let id_slot = self.link_peek_script_id.clone();
+        let handler =
+            AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |hr, id| {
+                if hr.is_ok() {
+                    if let Ok(mut g) = id_slot.lock() {
+                        *g = Some(id.to_string());
+                    }
+                }
+                Ok(())
+            }));
+        unsafe {
+            let _ = self
+                .webview
+                .AddScriptToExecuteOnDocumentCreated(*peek_wide.as_ref().as_pcwstr(), &handler);
+        }
+        self.run_script_fire_and_forget(&format!("window.__launaraPeekDelay={delay_ms};"));
     }
 
     /// Pasang ekstensi browser (folder berisi `manifest.json`) ke profil WebView2 tab ini
@@ -3745,5 +4003,22 @@ mod tests {
         assert!(js.contains("\"music.youtube.com\""));
         assert!(js.contains("hdr.delete('content-encoding')"));
         assert!(js.contains("hdr.delete('content-length')"));
+    }
+
+    #[test]
+    fn link_peek_url_validation_and_js() {
+        assert!(super::is_peekable_url("https://example.com/article"));
+        assert!(super::is_peekable_url("HTTPS://DOCS.RS/windows"));
+        assert!(!super::is_peekable_url("http://localhost:8080/test"));
+        assert!(!super::is_peekable_url("http://127.0.0.1/admin"));
+        assert!(!super::is_peekable_url("http://192.168.1.1/"));
+        assert!(!super::is_peekable_url("javascript:alert(1)"));
+        assert!(!super::is_peekable_url("file:///C:/Windows/win.ini"));
+        assert!(!super::is_peekable_url("data:text/html,hi"));
+        assert!(!super::is_peekable_url("https://example.com/\x00bad"));
+        let js = super::build_link_peek_init_js(700);
+        assert!(js.contains("window.__launaraPeekDelay=700;"));
+        assert!(js.contains("pointerover"));
+        assert!(!js.contains("setInterval"));
     }
 }

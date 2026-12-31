@@ -179,6 +179,11 @@ const ZEN_TIMER_ID: usize = 3;
 const PEEK_ANIM_TIMER_ID: usize = 4;
 /// Timer animasi drag tab & settle folder (16ms, hanya hidup saat drag/settle aktif).
 const DRAG_ANIM_TIMER_ID: usize = 5;
+/// Timer pantau kursor keluar kartu Link Peek (80ms, mati otomatis begitu kartu tutup).
+const LINK_PEEK_LEAVE_TIMER_ID: usize = 6;
+
+static LINK_PEEK_META_RESULT: std::sync::Mutex<Option<(u64, ui::link_peek_view::LinkMeta)>> =
+    std::sync::Mutex::new(None);
 
 /// Status drag tab di sidebar dengan tracking 1:1 kursor + FLIP settle halus.
 #[derive(Clone, Debug)]
@@ -669,6 +674,26 @@ pub struct App {
     ext_popover_hwnd: Option<HWND>,
     ext_popover_view: Option<webview::PanelView>,
     popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu, 4=command_palette, 5=music_island
+    /// Kartu rincian melayang Link Peek (*Intip Tautan*), 0 WebView2 (~0 MB RAM).
+    link_peek_hwnd: Option<HWND>,
+    link_peek_url: String,
+    link_peek_meta: ui::link_peek_view::LinkMeta,
+    link_peek_loading: bool,
+    link_peek_expanded: bool,
+    link_peek_pinned: bool,
+    link_peek_read_scroll: i32,
+    link_peek_seq: u64,
+    link_peek_hover: ui::link_peek_view::PeekBtn,
+    link_peek_origin: POINT,
+    link_peek_entered: bool,
+    link_peek_fade_start: Option<Instant>,
+    link_peek_grace_until: Option<Instant>,
+    link_peek_copied_until: Option<Instant>,
+    link_peek_closed_at: Option<Instant>,
+    /// Cache LRU lokal 64 URL terakhir (maks 3 thumbnail gambar -> <1.2 MB RAM; nonaktif di InPrivate/Burn).
+    link_peek_cache: Vec<(String, Instant, ui::link_peek_view::LinkMeta)>,
+    /// Jeda hover (ms) Link Peek dari Pengaturan (500 / 700 / 1000 / 0 = mati).
+    pub link_peek_delay_ms: u16,
     pub music: crate::music::MusicState,
     music_tx: std::sync::mpsc::Sender<crate::music::MusicJobResult>,
     music_rx: std::sync::mpsc::Receiver<crate::music::MusicJobResult>,
@@ -4310,6 +4335,465 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
+    pub(super) fn is_link_peek_in_cooldown(&self) -> bool {
+        self.link_peek_closed_at
+            .map(|t| t.elapsed() < Duration::from_millis(500))
+            .unwrap_or(false)
+    }
+
+    pub(super) fn invalidate_link_peek(&self) {
+        if let Some(h) = self.link_peek_hwnd {
+            unsafe {
+                let _ = InvalidateRect(Some(h), None, false);
+            }
+        }
+    }
+
+    pub(super) fn link_peek_effective_url(&self) -> String {
+        if !self.link_peek_meta.final_url.is_empty()
+            && webview::is_peekable_url(&self.link_peek_meta.final_url)
+        {
+            self.link_peek_meta.final_url.clone()
+        } else {
+            self.link_peek_url.clone()
+        }
+    }
+
+    pub(super) fn link_peek_copy_url(&self) -> String {
+        if !self.link_peek_meta.canonical_url.is_empty()
+            && webview::is_peekable_url(&self.link_peek_meta.canonical_url)
+        {
+            self.link_peek_meta.canonical_url.clone()
+        } else {
+            self.link_peek_effective_url()
+        }
+    }
+
+    pub(super) fn link_peek_context(&self) -> ui::link_peek_view::PeekContext {
+        let eff = self.link_peek_effective_url();
+        let norm = |u: &str| u.trim_end_matches('/').to_ascii_lowercase();
+        let eff_n = norm(&eff);
+        let orig_n = norm(&self.link_peek_url);
+        let dup_tab_idx = self.tabs.iter().position(|t| {
+            let tn = norm(&t.url);
+            !tn.is_empty() && (tn == eff_n || tn == orig_n)
+        });
+        let is_bookmarked = self.bookmarks.iter().any(|b| {
+            let bn = norm(&b.url);
+            bn == eff_n || bn == orig_n
+        });
+        let copied_feedback = self
+            .link_peek_copied_until
+            .map(|until| Instant::now() < until)
+            .unwrap_or(false);
+        ui::link_peek_view::PeekContext {
+            dup_tab_idx,
+            is_bookmarked,
+            pinned: self.link_peek_pinned,
+            copied_feedback,
+            read_scroll: self.link_peek_read_scroll,
+        }
+    }
+
+    fn monitor_work_rect_for(&self, pt: POINT) -> RECT {
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.hwnd, &mut wr);
+            let hmon = windows::Win32::Graphics::Gdi::MonitorFromPoint(
+                pt,
+                windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+            );
+            let mut mi = windows::Win32::Graphics::Gdi::MONITORINFO {
+                cbSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if windows::Win32::Graphics::Gdi::GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return mi.rcWork;
+            }
+        }
+        wr
+    }
+
+    fn resize_link_peek_card(&self) {
+        let Some(h) = self.link_peek_hwnd else {
+            return;
+        };
+        let (peek_w, peek_h) = ui::link_peek_view::card_size(
+            self.dpi,
+            self.link_peek_meta.preview_img.is_some(),
+            self.link_peek_expanded,
+        );
+        let mut pr = RECT::default();
+        unsafe {
+            if GetWindowRect(h, &mut pr).is_ok() {
+                let work = self.monitor_work_rect_for(POINT {
+                    x: pr.left,
+                    y: pr.top,
+                });
+                let pad = self.scale(10);
+                let max_x = (work.right - peek_w - pad).max(work.left + pad);
+                let max_y = (work.bottom - peek_h - pad).max(work.top + pad);
+                let px = pr.left.clamp(work.left + pad, max_x);
+                let py = pr.top.clamp(work.top + pad, max_y);
+                let _ = SetWindowPos(
+                    h,
+                    Some(windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST),
+                    px,
+                    py,
+                    peek_w,
+                    peek_h,
+                    windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
+    pub(super) fn toggle_link_peek_reader(&mut self) {
+        if self.link_peek_hwnd.is_none() || self.link_peek_meta.reader_text.trim().is_empty() {
+            return;
+        }
+        self.link_peek_expanded = !self.link_peek_expanded;
+        self.link_peek_read_scroll = 0;
+        // Cegah kartu langsung tertutup ketika ukuran menyusut menjauh dari kursor.
+        self.link_peek_entered = false;
+        self.link_peek_grace_until = Some(Instant::now() + Duration::from_millis(450));
+        self.resize_link_peek_card();
+        self.invalidate_link_peek();
+    }
+
+    pub(super) fn open_link_peek(&mut self, url: &str, initial_title: &str) {
+        if !webview::is_peekable_url(url) {
+            return;
+        }
+        let clean = self.apply_privacy(url);
+        if !webview::is_peekable_url(&clean) {
+            return;
+        }
+        self.close_link_peek();
+
+        let active_is_burn = self.tabs.get(self.active).map(|t| t.burn).unwrap_or(false);
+        let allow_cache = !self.is_private && !active_is_burn;
+        // Cek cache LRU 64 URL (TTL 10 menit; nonaktif di InPrivate & Burn Tab).
+        let cached = if allow_cache {
+            let ttl = Duration::from_secs(600);
+            self.link_peek_cache.retain(|(_, ts, _)| ts.elapsed() < ttl);
+            if let Some(pos) = self
+                .link_peek_cache
+                .iter()
+                .position(|(u, _, _)| u == &clean)
+            {
+                let entry = self.link_peek_cache.remove(pos);
+                let meta = entry.2.clone();
+                self.link_peek_cache
+                    .push((entry.0, Instant::now(), entry.2));
+                Some(meta)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let has_img = cached
+            .as_ref()
+            .and_then(|m| m.preview_img.as_ref())
+            .is_some();
+        let (peek_w, peek_h) = ui::link_peek_view::card_size(self.dpi, has_img, false);
+        let mut cur = POINT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut cur);
+        }
+        let work = self.monitor_work_rect_for(cur);
+        let pad = self.scale(10);
+        let off_x = self.scale(10);
+        let off_y = self.scale(14);
+        let max_x = (work.right - peek_w - pad).max(work.left + pad);
+        let max_y = (work.bottom - peek_h - pad).max(work.top + pad);
+        // Cek flip kiri SEBELUM clamp agar tepi kanan benar-benar melipat ke kiri kursor.
+        let px = if cur.x + off_x + peek_w > work.right - pad {
+            (cur.x - peek_w - off_x).clamp(work.left + pad, max_x)
+        } else {
+            (cur.x + off_x).clamp(work.left + pad, max_x)
+        };
+        let py = if cur.y + off_y + peek_h > work.bottom - pad {
+            (cur.y - peek_h - self.scale(10)).clamp(work.top + pad, max_y)
+        } else {
+            (cur.y + off_y).clamp(work.top + pad, max_y)
+        };
+
+        let instance = unsafe {
+            GetModuleHandleW(None)
+                .map(|h| HINSTANCE(h.0))
+                .unwrap_or_default()
+        };
+        let Ok(h) = (unsafe {
+            CreateWindowExW(
+                windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW
+                    | windows::Win32::UI::WindowsAndMessaging::WS_EX_TOPMOST
+                    | windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE
+                    | windows::Win32::UI::WindowsAndMessaging::WS_EX_LAYERED,
+                w!("LaunaraLinkPeek"),
+                w!(""),
+                WS_POPUP | WS_CLIPCHILDREN,
+                px,
+                py,
+                peek_w,
+                peek_h,
+                Some(self.hwnd),
+                None,
+                Some(instance),
+                None,
+            )
+        }) else {
+            return;
+        };
+        unsafe {
+            SetWindowLongPtrW(h, GWLP_USERDATA, self as *mut App as isize);
+            let corner: i32 = if theme::style(self.theme).dwm_square {
+                DWMWCP_DONOTROUND.0
+            } else {
+                DWMWCP_ROUND.0
+            };
+            let _ = DwmSetWindowAttribute(
+                h,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+            let init_alpha = if self.reduced_motion { 255u8 } else { 28u8 };
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes(
+                h,
+                colorref(0),
+                init_alpha,
+                windows::Win32::UI::WindowsAndMessaging::LWA_ALPHA,
+            );
+        }
+
+        self.link_peek_seq = self.link_peek_seq.wrapping_add(1);
+        let seq = self.link_peek_seq;
+        ui::link_peek_view::set_active_peek_seq(seq);
+        self.link_peek_url = clean.clone();
+        self.link_peek_expanded = false;
+        self.link_peek_pinned = false;
+        self.link_peek_read_scroll = 0;
+        self.link_peek_grace_until = None;
+        self.link_peek_copied_until = None;
+        self.link_peek_hover = ui::link_peek_view::PeekBtn::None;
+        self.link_peek_origin = cur;
+        self.link_peek_entered = false;
+        self.link_peek_fade_start = if self.reduced_motion {
+            None
+        } else {
+            Some(Instant::now())
+        };
+        self.link_peek_hwnd = Some(h);
+
+        let need_fetch = if let Some(meta) = cached {
+            self.link_peek_meta = meta;
+            self.link_peek_loading = false;
+            false
+        } else {
+            self.link_peek_meta = ui::link_peek_view::LinkMeta {
+                final_url: clean.clone(),
+                title: initial_title.trim().to_string(),
+                security: ui::link_peek_view::classify_url_security(&clean),
+                ..Default::default()
+            };
+            self.link_peek_loading = true;
+            true
+        };
+
+        let tick_ms = if self.link_peek_fade_start.is_some() {
+            16
+        } else {
+            80
+        };
+        unsafe {
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            let _ = InvalidateRect(Some(h), None, false);
+            let _ = SetTimer(Some(self.hwnd), LINK_PEEK_LEAVE_TIMER_ID, tick_ms, None);
+        }
+
+        if need_fetch && ui::link_peek_view::try_acquire_fetch_slot() {
+            let target_hwnd_val = self.hwnd.0 as usize;
+            let is_en = self.language.is_en();
+            let block_trackers = self.block_trackers;
+            std::thread::spawn(move || {
+                let _guard = ui::link_peek_view::FetchSlotGuard;
+                let meta = ui::link_peek_view::fetch_link_meta(&clean, is_en, seq, block_trackers);
+                if let Ok(mut slot) = LINK_PEEK_META_RESULT.lock() {
+                    if slot.as_ref().is_none_or(|(prev, _)| seq >= *prev) {
+                        *slot = Some((seq, meta));
+                    }
+                }
+                let hwnd = HWND(target_hwnd_val as *mut core::ffi::c_void);
+                webview::post_panel_message(hwnd, "peek:meta_ready".to_string());
+            });
+        }
+    }
+
+    pub(super) fn apply_link_peek_meta(&mut self) {
+        let Some((seq, mut meta)) = LINK_PEEK_META_RESULT.lock().ok().and_then(|mut s| s.take())
+        else {
+            return;
+        };
+        if seq != self.link_peek_seq {
+            return;
+        }
+        if self.link_peek_hwnd.is_none() {
+            return;
+        }
+        if meta.title.trim().is_empty() && !self.link_peek_meta.title.trim().is_empty() {
+            meta.title = self.link_peek_meta.title.clone();
+        }
+        let had_img = self.link_peek_meta.preview_img.is_some();
+        let has_img = meta.preview_img.is_some();
+        self.link_peek_meta = meta.clone();
+        self.link_peek_loading = false;
+
+        let active_is_burn = self.tabs.get(self.active).map(|t| t.burn).unwrap_or(false);
+        if !self.is_private && !active_is_burn && !self.link_peek_url.is_empty() {
+            self.link_peek_cache
+                .retain(|(u, _, _)| u != &self.link_peek_url);
+            if self.link_peek_cache.len() >= 64 {
+                self.link_peek_cache.remove(0);
+            }
+            self.link_peek_cache
+                .push((self.link_peek_url.clone(), Instant::now(), meta));
+            // Anggaran RAM ketat (<1.2 MB): hanya simpan `preview_img` pada 3 entri terbaru.
+            let len = self.link_peek_cache.len();
+            if len > 3 {
+                for (_, _, m) in &mut self.link_peek_cache[..len - 3] {
+                    m.preview_img = None;
+                }
+            }
+        }
+
+        if has_img != had_img {
+            self.resize_link_peek_card();
+        }
+        self.invalidate_link_peek();
+    }
+
+    pub(super) fn close_link_peek(&mut self) {
+        let had = self.link_peek_hwnd.is_some();
+        self.link_peek_seq = self.link_peek_seq.wrapping_add(1);
+        ui::link_peek_view::set_active_peek_seq(self.link_peek_seq);
+        self.link_peek_loading = false;
+        self.link_peek_expanded = false;
+        self.link_peek_pinned = false;
+        self.link_peek_read_scroll = 0;
+        self.link_peek_entered = false;
+        self.link_peek_fade_start = None;
+        self.link_peek_grace_until = None;
+        self.link_peek_copied_until = None;
+        self.link_peek_meta.favicon = None;
+        self.link_peek_meta.preview_img = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), LINK_PEEK_LEAVE_TIMER_ID);
+        }
+        if let Some(h) = self.link_peek_hwnd.take() {
+            unsafe {
+                SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+                if windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(h)).as_bool() {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
+        self.link_peek_hover = ui::link_peek_view::PeekBtn::None;
+        if had {
+            self.link_peek_closed_at = Some(Instant::now());
+        }
+    }
+
+    fn on_link_peek_leave_timer(&mut self) {
+        let Some(h) = self.link_peek_hwnd else {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), LINK_PEEK_LEAVE_TIMER_ID);
+            }
+            return;
+        };
+        if let Some(until) = self.link_peek_copied_until {
+            if Instant::now() >= until {
+                self.link_peek_copied_until = None;
+                self.invalidate_link_peek();
+            }
+        }
+        // Animasi fade-in halus (~120ms cubic ease-out), lalu turun ke 80ms hemat CPU.
+        if let Some(start) = self.link_peek_fade_start {
+            let t = (start.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - t).powi(3);
+            let alpha = (28.0 + 227.0 * ease).round() as u8;
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetLayeredWindowAttributes(
+                    h,
+                    colorref(0),
+                    alpha,
+                    windows::Win32::UI::WindowsAndMessaging::LWA_ALPHA,
+                );
+            }
+            if t >= 1.0 {
+                self.link_peek_fade_start = None;
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd), LINK_PEEK_LEAVE_TIMER_ID, 80, None);
+                }
+            }
+        }
+        if self.link_peek_pinned {
+            return;
+        }
+        if self
+            .link_peek_grace_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return;
+        }
+        let mut cur = POINT::default();
+        let mut pr = RECT::default();
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg != self.hwnd && fg != h {
+                self.close_link_peek();
+                return;
+            }
+            if GetCursorPos(&mut cur).is_err() || GetWindowRect(h, &mut pr).is_err() {
+                self.close_link_peek();
+                return;
+            }
+        }
+        let in_popup = cur.x >= pr.left && cur.x < pr.right && cur.y >= pr.top && cur.y < pr.bottom;
+        if in_popup {
+            self.link_peek_entered = true;
+            return;
+        }
+        if self.link_peek_entered {
+            self.close_link_peek();
+            return;
+        }
+        let grace = self.scale(26);
+        let near_origin = (cur.x - self.link_peek_origin.x).abs() <= grace
+            && (cur.y - self.link_peek_origin.y).abs() <= grace;
+        let pad = self.scale(10);
+        let bridge_l = pr.left.min(self.link_peek_origin.x) - pad;
+        let bridge_r = pr.right.max(self.link_peek_origin.x) + pad;
+        let bridge_t = pr.top.min(self.link_peek_origin.y) - pad;
+        let bridge_b = pr.bottom.max(self.link_peek_origin.y) + pad;
+        let in_bridge =
+            cur.x >= bridge_l && cur.x <= bridge_r && cur.y >= bridge_t && cur.y <= bridge_b;
+        if !near_origin && !in_bridge {
+            self.close_link_peek();
+        }
+    }
+
+    fn sync_link_peek_delay(&self) {
+        webview::set_link_peek_delay_ms(self.link_peek_delay_ms);
+        for tab in &self.tabs {
+            if let Some(view) = &tab.view {
+                view.update_link_peek_delay(self.link_peek_delay_ms);
+            }
+        }
+    }
+
     fn refresh_ext_popover(&self) {
         if self.popover_mode != 1 {
             return;
@@ -4331,6 +4815,7 @@ return window.__lnrFindIdx+"/"+count;
         if index >= self.tabs.len() {
             return;
         }
+        self.close_link_peek();
         self.cancel_sidebar_drag();
         let was_active = index == self.active;
         let mut tab = self.tabs.remove(index);
@@ -4402,6 +4887,7 @@ return window.__lnrFindIdx+"/"+count;
 
     fn switch_tab(&mut self, index: usize) {
         if index < self.tabs.len() && index != self.active {
+            self.close_link_peek();
             self.disarm_and_cleanup_zap_silent();
             if self.edit_mode == EditMode::Purpose {
                 self.end_edit();
@@ -5090,6 +5576,7 @@ return window.__lnrFindIdx+"/"+count;
             language: self.language,
             ai_service: self.ai_service,
             ai_custom_url: self.ai_custom_url.clone(),
+            link_peek_delay_ms: self.link_peek_delay_ms,
         }
     }
 
@@ -5317,6 +5804,8 @@ return window.__lnrFindIdx+"/"+count;
     /// profil WebView2. Tab dan ruang yang sedang terbuka tetap
     /// terbuka; yang dihapus catatan tersimpannya.
     fn clear_browsing_data(&mut self) {
+        self.close_link_peek();
+        self.link_peek_cache.clear();
         if self.edit_mode != EditMode::Address {
             self.cancel_edit_state();
         }
@@ -5807,6 +6296,21 @@ return window.__lnrFindIdx+"/"+count;
                     }
                 }
                 self.toast(format!("{} {pct}%", self.tr("Zoom bawaan", "Default zoom")));
+                self.invalidate();
+            }
+            Hit::LinkPeekChoice(i) => {
+                let ms = settings::LINK_PEEK_DELAY_CHOICES
+                    [i.min(settings::LINK_PEEK_DELAY_CHOICES.len() - 1)];
+                self.link_peek_delay_ms = ms;
+                self.sync_link_peek_delay();
+                self.save_config();
+                let lbl = if ms == 0 {
+                    self.tr("Intip Tautan dimatikan", "Link Peek disabled")
+                        .to_string()
+                } else {
+                    format!("{} {ms} ms", self.tr("Intip Tautan:", "Link Peek:"))
+                };
+                self.toast(lbl);
                 self.invalidate();
             }
             Hit::ShortcutRow(_) => {}
@@ -6407,6 +6911,7 @@ return window.__lnrFindIdx+"/"+count;
         if kind == webview::EVENT_BROWSER_PROCESS_EXITED {
             // Proses browser induk WebView2 keluar: buang environment & semua controller mati,
             // lalu buat ulang environment dan hidupkan kembali tab yang sedang terlihat.
+            self.close_link_peek();
             self.env = None;
             self.ext_synced_profiles.clear();
             self.ai_view = None;
@@ -7422,6 +7927,192 @@ extern "system" fn ext_popover_proc(
     }
 }
 
+/// Wndproc jendela pratinjau melayang Link Peek (*Intip Tautan*).
+/// Tutup otomatis saat klik luar (`WM_ACTIVATE` non-aktif) atau tombol `Esc`.
+extern "system" fn link_peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        let Some(app_ptr) = app_from_hwnd(hwnd) else {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        };
+        let app = &mut *app_ptr;
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let ctx = app.link_peek_context();
+                ui::link_peek_view::paint_card(
+                    hdc,
+                    rc.right - rc.left,
+                    rc.bottom - rc.top,
+                    app.dpi,
+                    app.theme,
+                    app.language.is_en(),
+                    &app.link_peek_url,
+                    &app.link_peek_meta,
+                    &ctx,
+                    app.link_peek_loading,
+                    app.link_peek_expanded,
+                    app.link_peek_hover,
+                );
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            windows::Win32::UI::WindowsAndMessaging::WM_MOUSEACTIVATE => LRESULT(3), // MA_NOACTIVATE
+            windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR => {
+                let cursor_id = if app.link_peek_hover != ui::link_peek_view::PeekBtn::None {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                };
+                if let Ok(cur) = LoadCursorW(None, cursor_id) {
+                    SetCursor(Some(cur));
+                }
+                LRESULT(1)
+            }
+            WM_MOUSEWHEEL => {
+                if app.link_peek_expanded {
+                    let delta = ((wparam.0 >> 16) as i16) as i32;
+                    let step = app.scale(32);
+                    app.link_peek_read_scroll =
+                        (app.link_peek_read_scroll - (delta / 120) * step).clamp(0, app.scale(600));
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_MBUTTONUP => {
+                webview::post_panel_message(app.hwnd, "peek:open_bg".to_string());
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                app.link_peek_entered = true;
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let ctx = app.link_peek_context();
+                let sec = if app.link_peek_loading {
+                    ui::link_peek_view::classify_url_security(&app.link_peek_effective_url())
+                } else {
+                    app.link_peek_meta.security
+                };
+                let has_chips = !ui::link_peek_view::build_meta_chips(
+                    &app.link_peek_meta,
+                    &ctx,
+                    sec,
+                    app.language.is_en(),
+                )
+                .is_empty();
+                let lay = ui::link_peek_view::layout_card(
+                    rc.right - rc.left,
+                    rc.bottom - rc.top,
+                    app.dpi,
+                    app.language.is_en(),
+                    app.link_peek_meta.preview_img.is_some(),
+                    has_chips,
+                    !app.link_peek_meta.reader_text.trim().is_empty(),
+                    app.link_peek_expanded,
+                );
+                let hit = ui::link_peek_view::hit_test_card(&lay, x, y);
+                if hit != app.link_peek_hover {
+                    app.link_peek_hover = hit;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut tme);
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                if app.link_peek_hover != ui::link_peek_view::PeekBtn::None {
+                    app.link_peek_hover = ui::link_peek_view::PeekBtn::None;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                let in_grace = app
+                    .link_peek_grace_until
+                    .is_some_and(|until| Instant::now() < until);
+                if app.link_peek_entered && !app.link_peek_pinned && !in_grace {
+                    webview::post_panel_message(app.hwnd, "peek:close".to_string());
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let ctx = app.link_peek_context();
+                let sec = if app.link_peek_loading {
+                    ui::link_peek_view::classify_url_security(&app.link_peek_effective_url())
+                } else {
+                    app.link_peek_meta.security
+                };
+                let has_chips = !ui::link_peek_view::build_meta_chips(
+                    &app.link_peek_meta,
+                    &ctx,
+                    sec,
+                    app.language.is_en(),
+                )
+                .is_empty();
+                let lay = ui::link_peek_view::layout_card(
+                    rc.right - rc.left,
+                    rc.bottom - rc.top,
+                    app.dpi,
+                    app.language.is_en(),
+                    app.link_peek_meta.preview_img.is_some(),
+                    has_chips,
+                    !app.link_peek_meta.reader_text.trim().is_empty(),
+                    app.link_peek_expanded,
+                );
+                match ui::link_peek_view::hit_test_card(&lay, x, y) {
+                    ui::link_peek_view::PeekBtn::OpenTab => {
+                        webview::post_panel_message(app.hwnd, "peek:open_tab".to_string());
+                    }
+                    ui::link_peek_view::PeekBtn::SplitView => {
+                        webview::post_panel_message(app.hwnd, "peek:split".to_string());
+                    }
+                    ui::link_peek_view::PeekBtn::BurnTab => {
+                        webview::post_panel_message(app.hwnd, "peek:burn".to_string());
+                    }
+                    ui::link_peek_view::PeekBtn::CopyUrl => {
+                        webview::post_panel_message(app.hwnd, "peek:copy".to_string());
+                    }
+                    ui::link_peek_view::PeekBtn::ToggleRead => {
+                        webview::post_panel_message(app.hwnd, "peek:toggle_read".to_string());
+                    }
+                    ui::link_peek_view::PeekBtn::Pin => {
+                        webview::post_panel_message(app.hwnd, "peek:pin".to_string());
+                    }
+                    ui::link_peek_view::PeekBtn::Close => {
+                        webview::post_panel_message(app.hwnd, "peek:close".to_string());
+                    }
+                    ui::link_peek_view::PeekBtn::None => {}
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                if wparam.0 == 0x1B {
+                    webview::post_panel_message(app.hwnd, "peek:close".to_string());
+                }
+                LRESULT(0)
+            }
+            WM_ACTIVATE => {
+                if (wparam.0 & 0xFFFF) == 0 {
+                    webview::post_panel_message(app.hwnd, "peek:close".to_string());
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
 /// Wndproc jendela overlay sidebar peek transparan + DWM Acrylic blur (mode FullScreen).
 /// Melayang di atas halaman WebView2 tanpa menggeser lebar halaman web.
 extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -7657,7 +8348,9 @@ extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 LRESULT(0)
             }
             WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
-                if webview::is_zap_picker_armed() {
+                if app.link_peek_hwnd.is_some() {
+                    app.close_link_peek();
+                } else if webview::is_zap_picker_armed() {
                     app.cancel_element_picker();
                 } else {
                     app.close_ruang_menu();
@@ -7852,6 +8545,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_DPICHANGED => {
+                app.close_link_peek();
                 app.dpi = ((wparam.0 & 0xffff) as u32).max(96);
                 // Rect saran sistem untuk DPI monitor baru.
                 let suggested = &*(lparam.0 as *const RECT);
@@ -8434,6 +9128,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     app.on_peek_anim_timer();
                 } else if wparam.0 == DRAG_ANIM_TIMER_ID {
                     app.on_drag_anim_timer();
+                } else if wparam.0 == LINK_PEEK_LEAVE_TIMER_ID {
+                    app.on_link_peek_leave_timer();
                 } else {
                     app.on_timer();
                 }
@@ -8532,6 +9228,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 if let Some(view) = app.pantau_view.take() {
                     view.close();
                 }
+                app.close_link_peek();
                 if let Some(pv) = app.ext_popover_view.take() {
                     pv.close();
                 }
@@ -8649,6 +9346,15 @@ pub fn run() -> Result<(), String> {
             ..Default::default()
         };
         RegisterClassW(&ext_pop_class);
+        // Kelas jendela pratinjau melayang Link Peek (*Intip Tautan*).
+        let link_peek_class = WNDCLASSW {
+            lpfnWndProc: Some(link_peek_proc),
+            hInstance: instance,
+            lpszClassName: w!("LaunaraLinkPeek"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&link_peek_class);
         // Kelas jendela overlay sidebar peek transparan + blur (mode FullScreen).
         let peek_class = WNDCLASSW {
             lpfnWndProc: Some(peek_proc),
@@ -9058,6 +9764,23 @@ pub fn run() -> Result<(), String> {
             ext_popover_hwnd: None,
             ext_popover_view: None,
             popover_mode: 0,
+            link_peek_hwnd: None,
+            link_peek_url: String::new(),
+            link_peek_meta: ui::link_peek_view::LinkMeta::default(),
+            link_peek_loading: false,
+            link_peek_expanded: false,
+            link_peek_pinned: false,
+            link_peek_read_scroll: 0,
+            link_peek_seq: 0,
+            link_peek_hover: ui::link_peek_view::PeekBtn::None,
+            link_peek_origin: POINT::default(),
+            link_peek_entered: false,
+            link_peek_fade_start: None,
+            link_peek_grace_until: None,
+            link_peek_copied_until: None,
+            link_peek_closed_at: None,
+            link_peek_cache: Vec::new(),
+            link_peek_delay_ms: cfg.link_peek_delay_ms,
             music: launara_data_dir()
                 .map(|d| crate::music::store::load(&d))
                 .unwrap_or_default(),
@@ -9147,6 +9870,7 @@ pub fn run() -> Result<(), String> {
         app.sync_privacy_settings();
         webview::set_download_config(app.download_ask_path, app.download_dir.clone());
         webview::set_context_menu_en(app.language.is_en());
+        webview::set_link_peek_delay_ms(app.link_peek_delay_ms);
         // Pulihkan tab sesi lalu sebagai tab tidur tanpa controller;
         // WebView2 environment & tab aktif dimuat lazy setelah jendela tampil
         // agar startup terasa instan tanpa white flash.

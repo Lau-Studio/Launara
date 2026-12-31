@@ -264,6 +264,147 @@ impl App {
             self.refresh_panel_ui();
             return;
         }
+        if let Some(payload) = msg.strip_prefix("peek:hover:") {
+            let (url, lbl) = payload.split_once('\t').unwrap_or((payload, ""));
+            if self.link_peek_delay_ms > 0
+                && !self.settings_open
+                && !self.firstrun_open
+                && self.link_peek_hwnd.is_none()
+                && !self.is_link_peek_in_cooldown()
+            {
+                self.open_link_peek(url, lbl);
+            }
+            return;
+        }
+        if let Some(url) = msg.strip_prefix("peek:ctx:") {
+            self.open_link_peek(url, "");
+            return;
+        }
+        if msg == "peek:meta_ready" {
+            self.apply_link_peek_meta();
+            return;
+        }
+        if msg == "peek:close" {
+            self.close_link_peek();
+            return;
+        }
+        if msg == "peek:pin" {
+            self.link_peek_pinned = !self.link_peek_pinned;
+            self.invalidate_link_peek();
+            return;
+        }
+        if msg == "peek:toggle_read" {
+            self.toggle_link_peek_reader();
+            return;
+        }
+        if msg == "peek:open_tab" {
+            let ctx = self.link_peek_context();
+            let url = self.link_peek_effective_url();
+            let from_burn = self.tabs.get(self.active).map(|t| t.burn).unwrap_or(false);
+            let parent_id = if from_burn {
+                0
+            } else {
+                self.tabs.get(self.active).map(|t| t.id).unwrap_or(0)
+            };
+            self.close_link_peek();
+            if let Some(dup_idx) = ctx.dup_tab_idx {
+                if let Some(ruang) = self.tabs.get(dup_idx).map(|t| t.ruang) {
+                    if ruang != self.active_ruang {
+                        self.switch_ruang(ruang);
+                    }
+                    self.switch_tab(dup_idx);
+                    return;
+                }
+            }
+            if webview::is_peekable_url(&url) {
+                self.new_tab(&url, Origin::Tautan, parent_id);
+                if from_burn {
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        t.burn = true;
+                    }
+                }
+            }
+            return;
+        }
+        if msg == "peek:open_bg" {
+            let url = self.link_peek_effective_url();
+            let prev_id = self.tabs.get(self.active).map(|t| t.id);
+            let from_burn = self.tabs.get(self.active).map(|t| t.burn).unwrap_or(false);
+            let parent_id = if from_burn { 0 } else { prev_id.unwrap_or(0) };
+            self.close_link_peek();
+            if webview::is_peekable_url(&url) {
+                self.new_tab(&url, Origin::Tautan, parent_id);
+                if from_burn {
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        t.burn = true;
+                    }
+                }
+                if let Some(pid) = prev_id {
+                    if let Some(pidx) = self.tabs.iter().position(|t| t.id == pid) {
+                        self.switch_tab(pidx);
+                    }
+                }
+                self.toast(
+                    self.tr("Dibuka di tab latar", "Opened in background tab")
+                        .to_string(),
+                );
+            }
+            return;
+        }
+        if msg == "peek:burn" {
+            let url = self.link_peek_effective_url();
+            self.close_link_peek();
+            if webview::is_peekable_url(&url) {
+                self.new_tab(&url, Origin::Tautan, 0);
+                if let Some(t) = self.tabs.get_mut(self.active) {
+                    t.burn = true;
+                }
+                self.toast(
+                    self.tr(
+                        "Dibuka di Burn Tab sementara",
+                        "Opened in temporary Burn Tab",
+                    )
+                    .to_string(),
+                );
+                self.invalidate_chrome();
+            }
+            return;
+        }
+        if msg == "peek:split" {
+            let url = self.link_peek_effective_url();
+            let left_id = self.tabs.get(self.active).map(|t| t.id);
+            let from_burn = self.tabs.get(self.active).map(|t| t.burn).unwrap_or(false);
+            self.close_link_peek();
+            if webview::is_peekable_url(&url) {
+                let parent_id = if from_burn { 0 } else { left_id.unwrap_or(0) };
+                self.new_tab(&url, Origin::Tautan, parent_id);
+                if from_burn {
+                    if let Some(t) = self.tabs.get_mut(self.active) {
+                        t.burn = true;
+                    }
+                }
+                let right_id = self.tabs.get(self.active).map(|t| t.id);
+                if let (Some(lid), Some(rid)) = (left_id, right_id) {
+                    if lid != rid {
+                        if let Some(lidx) = self.tabs.iter().position(|t| t.id == lid) {
+                            self.active = lidx;
+                            self.split_tab_id = Some(rid);
+                            self.sync_active();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if msg == "peek:copy" {
+            let url = self.link_peek_copy_url();
+            if !url.is_empty() && self.clipboard_set(&url) {
+                self.link_peek_copied_until = Some(Instant::now() + Duration::from_millis(1200));
+                self.invalidate_link_peek();
+                self.toast(self.tr("Tautan disalin", "Link copied").to_string());
+            }
+            return;
+        }
         if msg == "hemat:zap_start" {
             self.hide_panel();
             self.start_element_picker();

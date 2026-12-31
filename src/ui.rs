@@ -33,6 +33,7 @@ use crate::settings::{self, AiService, SearchEngine};
 use crate::theme::{self, Colors, THEMES};
 
 /// Tinggi header drag & lebar rel/sidebar kiri gaya Linear/Arc (Opsi B: 0 baris atas).
+pub mod link_peek_view;
 mod popup_view;
 mod settings_view;
 
@@ -160,6 +161,7 @@ pub enum Hit {
     ToggleFullScreen,
     ShortcutRow(usize),
     ZoomChoice(usize),
+    LinkPeekChoice(usize),
     MusicIsland,
     MusicIslandToggle,
 }

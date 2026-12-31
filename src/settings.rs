@@ -231,6 +231,9 @@ pub const DISCARD_CHOICES: [u32; 3] = [0, 60, 120];
 /// Pilihan persentase zoom halaman bawaan di Pengaturan > Tampilan.
 pub const ZOOM_CHOICES: [u32; 10] = [60, 70, 80, 90, 100, 110, 125, 150, 175, 200];
 
+/// Pilihan jeda hover (ms) untuk Intip Tautan (Link Peek); 0 = mati.
+pub const LINK_PEEK_DELAY_CHOICES: [u16; 4] = [500, 700, 1000, 0];
+
 /// Pilihan batas RAM otomatis (MB) untuk menidurkan tab terlama; 0 = mati.
 pub const MEM_LIMIT_CHOICES: [u32; 6] = [0, 512, 768, 1024, 1536, 2048];
 
@@ -292,6 +295,8 @@ pub struct Config {
     pub ai_service: AiService,
     /// URL kustom layanan AI, diisi pengguna; kosong secara bawaan.
     pub ai_custom_url: String,
+    /// Jeda hover (ms) untuk Intip Tautan (Link Peek): 500, 700 (bawaan), 1000, atau 0 (mati).
+    pub link_peek_delay_ms: u16,
 }
 
 impl Default for Config {
@@ -328,6 +333,7 @@ impl Default for Config {
             language: Language::English,
             ai_service: AiService::ChatGpt,
             ai_custom_url: String::new(),
+            link_peek_delay_ms: 700,
         }
     }
 }
@@ -424,6 +430,14 @@ pub fn parse_config(content: &str) -> Config {
             "bahasa" => cfg.language = Language::from_code(value),
             "layanan_ai" => cfg.ai_service = AiService::from_code(value),
             "url_ai_kustom" => cfg.ai_custom_url = value.to_string(),
+            "intip_tautan_ms" => {
+                if let Ok(n) = value.parse::<u16>() {
+                    cfg.link_peek_delay_ms = match n {
+                        0 | 500 | 700 | 1000 => n,
+                        _ => 700,
+                    };
+                }
+            }
             _ => {}
         }
     }
@@ -440,7 +454,7 @@ pub fn render_config(cfg: &Config) -> String {
         format!("idle_menit={}", cfg.idle_minutes)
     };
     format!(
-        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nbatas_ram_mb={}\ncache_ram={}\ntanpa_gpu={}\npaksa_gelap={}\ntanya_simpan={}\nfolder_unduh={}\nwin_x={}\nwin_y={}\nwin_w={}\nwin_h={}\nwin_max={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\ncek_update_otomatis={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\n",
+        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nbatas_ram_mb={}\ncache_ram={}\ntanpa_gpu={}\npaksa_gelap={}\ntanya_simpan={}\nfolder_unduh={}\nwin_x={}\nwin_y={}\nwin_w={}\nwin_h={}\nwin_max={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\ncek_update_otomatis={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\nintip_tautan_ms={}\n",
         cfg.theme,
         cfg.default_zoom,
         b(cfg.hemat),
@@ -472,6 +486,7 @@ pub fn render_config(cfg: &Config) -> String {
         cfg.language.code(),
         cfg.ai_service.code(),
         cfg.ai_custom_url,
+        cfg.link_peek_delay_ms,
     )
 }
 
@@ -1389,6 +1404,7 @@ mod tests {
             language: Language::Indonesia,
             ai_service: AiService::Claude,
             ai_custom_url: "https://example.com/ai".to_string(),
+            link_peek_delay_ms: 500,
         };
         assert_eq!(parse_config(&render_config(&cfg)), cfg);
         assert_eq!(Config::default().language, Language::English);
@@ -1747,5 +1763,18 @@ mod tests {
         let js = build_custom_hide_js(&[".cookie-banner".to_string()]).expect("valid selector js");
         assert!(js.contains("launara-zap-css"));
         assert!(js.contains(".cookie-banner"));
+    }
+
+    #[test]
+    fn link_peek_delay_config_roundtrip() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.link_peek_delay_ms, 700);
+        for &ms in &LINK_PEEK_DELAY_CHOICES {
+            cfg.link_peek_delay_ms = ms;
+            let parsed = parse_config(&render_config(&cfg));
+            assert_eq!(parsed.link_peek_delay_ms, ms);
+        }
+        let invalid = parse_config("intip_tautan_ms=12345\n");
+        assert_eq!(invalid.link_peek_delay_ms, 700);
     }
 }
