@@ -340,7 +340,7 @@ pub fn build_palette_items(app: &App) -> Vec<PaletteItem> {
 }
 
 pub fn render_command_palette_html(app: &App) -> String {
-    let c = theme::colors(app.theme);
+    let c = app.active_colors();
     let en = app.language.is_en();
     let placeholder = if en {
         "Type a command, tab, space, or theme..."
@@ -685,7 +685,7 @@ mod tests {
             },
             PaletteItem {
                 id: "theme:2".into(),
-                title: "Theme: Sakura".into(),
+                title: "Theme: Apollo".into(),
                 subtitle: String::new(),
                 category: "Theme".into(),
                 shortcut: String::new(),
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, "act:fullscreen");
 
-        let hits2 = filter_palette_items(&items, "sakura");
+        let hits2 = filter_palette_items(&items, "apollo");
         assert_eq!(hits2.len(), 1);
         assert_eq!(hits2[0].id, "theme:2");
 

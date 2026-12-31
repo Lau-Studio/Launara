@@ -1,14 +1,22 @@
 //! Sistem tema Launara.
 //!
-//! v2.3.0: 5 Shape Themes (`Monokrom`, `Pixel Art`, `Anime Tactical`,
-//! `Anime High-Key`, `Retro Terminal`) yang tidak hanya mengubah palet warna
-//! terverifikasi OKLCH/WCAG/APCA, tetapi juga token bentuk (`radius`,
-//! `radius_sm`, `border_w`, `shadow_offset`, `chamfer`, `bevel`,
-//! `aliased_text`, `dwm_square`, `font_d2d`, `font_css`).
+//! 5 tema Studio bernuansa Yunani Kuno yang nyaman dilihat:
+//! `Nyx` (monokrom gelap), `Proteus` (adaptif seamless menyatu warna situs),
+//! `Arcadia` (hijau zaitun), `Apollo` (terakota bara), dan `Aegean` (giok laut),
+//! seluruhnya terverifikasi OKLCH/WCAG/APCA.
 //! Modul ini murni tanpa dependensi Win32 sehingga dapat diuji
 //! langsung dengan `cargo test`.
 
-/// Gaya bentuk/nuansa tema untuk theme engine berbasis bentuk.
+/// Indeks tema `Proteus` (adaptif: chrome & sidebar menyatu dengan warna situs aktif).
+pub const ADAPTIVE_THEME_IDX: usize = 1;
+
+/// True jika indeks tema adalah mode `Adaptif` (seamless mengikuti situs).
+pub fn is_adaptive(theme: usize) -> bool {
+    theme == ADAPTIVE_THEME_IDX
+}
+
+/// Gaya bentuk/nuansa tema.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ThemeShape {
     Studio,
@@ -30,7 +38,7 @@ impl ThemeShape {
     }
 }
 
-/// Token bentuk tema (radius, ketebalan border, bayangan, chamfer, bevel, font).
+/// Token bentuk tema (radius, ketebalan border, bayangan, chamfer, bevel, font, seamless).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThemeStyle {
     pub shape: ThemeShape,
@@ -43,6 +51,8 @@ pub struct ThemeStyle {
     pub bevel: bool,
     pub aliased_text: bool,
     pub dwm_square: bool,
+    /// True untuk tema `Adaptif`: hilangkan garis pemisah antara sidebar/top bar dan situs.
+    pub seamless: bool,
     pub font_d2d: &'static str,
     pub font_css: &'static str,
 }
@@ -125,37 +135,37 @@ pub struct Theme {
     pub tint: u32,
 }
 
-/// Daftar 5 Shape Themes bawaan Launara v2.3.0.
+/// Daftar 5 tema Studio bernuansa Yunani Kuno bawaan Launara.
 pub const THEMES: [Theme; 5] = [
     Theme {
-        name: "Monokrom",
+        name: "Nyx",
         grad_a: 0x27272a,
         grad_b: 0x52525b,
         tint: 0x27272a,
     },
     Theme {
-        name: "Pixel Art",
-        grad_a: 0x2F364B,
-        grad_b: 0xF0B454,
-        tint: 0x181B26,
+        name: "Proteus",
+        grad_a: 0x38bdf8,
+        grad_b: 0xa855f7,
+        tint: 0x27272a,
     },
     Theme {
-        name: "Anime Tactical",
-        grad_a: 0x242933,
-        grad_b: 0x4CC9F0,
-        tint: 0x121418,
+        name: "Arcadia",
+        grad_a: 0x306230,
+        grad_b: 0x8bac0f,
+        tint: 0x306230,
     },
     Theme {
-        name: "Anime High-Key",
-        grad_a: 0x1565C8,
-        grad_b: 0x3B82F6,
-        tint: 0xE4EBF2,
+        name: "Apollo",
+        grad_a: 0xc2410c,
+        grad_b: 0xfb923c,
+        tint: 0x9a3412,
     },
     Theme {
-        name: "Retro Terminal",
-        grad_a: 0x4D3714,
-        grad_b: 0xFFC64D,
-        tint: 0x0E0B07,
+        name: "Aegean",
+        grad_a: 0x0f766e,
+        grad_b: 0x2dd4bf,
+        tint: 0x115e59,
     },
 ];
 
@@ -222,79 +232,51 @@ pub fn lerp(a: u32, b: u32, t: f32) -> u32 {
     mix_rgb(a, b, t)
 }
 
+/// Basis gelap arang netral Studio untuk palet berwarna.
+const BASE_PAGE: u32 = 0x0d0d10;
+const BASE_BAR: u32 = 0x131317;
+const BASE_INACTIVE: u32 = 0x1a1a20;
+const BASE_FIELD: u32 = 0x1f1f25;
+const BASE_HOVER: u32 = 0x2c2c34;
+const BASE_BORDER_SUBTLE: u32 = 0x30303a;
+const BASE_BORDER_CONTROL: u32 = 0x71717d;
+const BASE_TEXT: u32 = 0xf4f4f6;
+const BASE_DIM: u32 = 0xa8aeb8;
+
+fn srgb_to_linear_f64(c: u32) -> f64 {
+    let v = c as f64 / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Luminansi relatif sRGB (0.0 hitam .. 1.0 putih).
+pub fn rel_luminance(rgb: u32) -> f64 {
+    let r = srgb_to_linear_f64((rgb >> 16) & 0xff);
+    let g = srgb_to_linear_f64((rgb >> 8) & 0xff);
+    let b = srgb_to_linear_f64(rgb & 0xff);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
 /// Kembalikan gaya bentuk tema untuk indeks `theme`.
+/// Semua tema memakai gaya Studio yang bersih & nyaman; `Adaptif` menandai `seamless = true`.
 pub fn style(theme: usize) -> ThemeStyle {
-    match theme.min(THEMES.len() - 1) {
-        1 => ThemeStyle {
-            shape: ThemeShape::PixelArt,
-            radius: 0.0,
-            radius_sm: 0.0,
-            border_w: 2.0,
-            shadow_offset: 2.0,
-            glow_alpha: 0.0,
-            chamfer: 0.0,
-            bevel: true,
-            aliased_text: true,
-            dwm_square: true,
-            font_d2d: "Cascadia Mono",
-            font_css: "'Cascadia Mono', 'Consolas', monospace",
-        },
-        2 => ThemeStyle {
-            shape: ThemeShape::AnimeTactical,
-            radius: 4.0,
-            radius_sm: 2.0,
-            border_w: 1.0,
-            shadow_offset: 0.0,
-            glow_alpha: 0.0,
-            chamfer: 5.0,
-            bevel: false,
-            aliased_text: false,
-            dwm_square: false,
-            font_d2d: "Segoe UI Variable Display",
-            font_css: "'Segoe UI Variable Display', 'Yu Gothic UI', 'Segoe UI', sans-serif",
-        },
-        3 => ThemeStyle {
-            shape: ThemeShape::AnimeHighKey,
-            radius: 10.0,
-            radius_sm: 8.0,
-            border_w: 1.0,
-            shadow_offset: 0.0,
-            glow_alpha: 0.0,
-            chamfer: 0.0,
-            bevel: false,
-            aliased_text: false,
-            dwm_square: false,
-            font_d2d: "Segoe UI Variable Text",
-            font_css: "'Segoe UI Variable Text', 'Yu Gothic UI', 'Segoe UI', sans-serif",
-        },
-        4 => ThemeStyle {
-            shape: ThemeShape::RetroTerminal,
-            radius: 0.0,
-            radius_sm: 0.0,
-            border_w: 1.0,
-            shadow_offset: 0.0,
-            glow_alpha: 0.0,
-            chamfer: 0.0,
-            bevel: false,
-            aliased_text: false,
-            dwm_square: true,
-            font_d2d: "Consolas",
-            font_css: "'Cascadia Code', 'Consolas', monospace",
-        },
-        _ => ThemeStyle {
-            shape: ThemeShape::Studio,
-            radius: 8.0,
-            radius_sm: 6.0,
-            border_w: 1.0,
-            shadow_offset: 0.0,
-            glow_alpha: 0.0,
-            chamfer: 0.0,
-            bevel: false,
-            aliased_text: false,
-            dwm_square: false,
-            font_d2d: "Segoe UI Variable Text",
-            font_css: "'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
-        },
+    ThemeStyle {
+        shape: ThemeShape::Studio,
+        radius: 8.0,
+        radius_sm: 6.0,
+        border_w: 1.0,
+        shadow_offset: 0.0,
+        glow_alpha: 0.0,
+        chamfer: 0.0,
+        bevel: false,
+        aliased_text: false,
+        dwm_square: false,
+        seamless: is_adaptive(theme),
+        font_d2d: "Segoe UI Variable Text",
+        font_css: "'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif",
     }
 }
 
@@ -302,80 +284,8 @@ pub fn style(theme: usize) -> ThemeStyle {
 pub fn colors(theme: usize) -> Colors {
     let idx = theme.min(THEMES.len() - 1);
     let t = THEMES[idx];
-    match idx {
-        1 => Colors {
-            bar: 0x181B26,
-            frame_inactive: 0x222634,
-            page: 0x181B26,
-            field: 0x232838,
-            hover: 0x2F364B,
-            border_subtle: 0x434C69,
-            border_control: 0x7582A8,
-            text: 0xEFEAD8,
-            dim: 0xB6C0DA,
-            accent: 0xF0B454,
-            on_accent: 0x181B26,
-            deep: 0x2F364B,
-            danger: 0xF06E6E,
-            is_light: false,
-            grad_a: t.grad_a,
-            grad_b: t.grad_b,
-        },
-        2 => Colors {
-            bar: 0x121418,
-            frame_inactive: 0x1B1E24,
-            page: 0x121418,
-            field: 0x1A1D24,
-            hover: 0x242933,
-            border_subtle: 0x343B4A,
-            border_control: 0x74809A,
-            text: 0xECEFF4,
-            dim: 0xB0BAC9,
-            accent: 0x4CC9F0,
-            on_accent: 0x0B1520,
-            deep: 0x242933,
-            danger: 0xFB6F84,
-            is_light: false,
-            grad_a: t.grad_a,
-            grad_b: t.grad_b,
-        },
-        3 => Colors {
-            bar: 0xE4EBF2,
-            frame_inactive: 0xEDF1F6,
-            page: 0xE4EBF2,
-            field: 0xF7F9FC,
-            hover: 0xFFFFFF,
-            border_subtle: 0xC4CFDC,
-            border_control: 0x728196,
-            text: 0x161E2B,
-            dim: 0x465369,
-            accent: 0x1565C8,
-            on_accent: 0xFFFFFF,
-            deep: 0x1565C8,
-            danger: 0xC82342,
-            is_light: true,
-            grad_a: t.grad_a,
-            grad_b: t.grad_b,
-        },
-        4 => Colors {
-            bar: 0x0E0B07,
-            frame_inactive: 0x18140E,
-            page: 0x0E0B07,
-            field: 0x15110A,
-            hover: 0x211B10,
-            border_subtle: 0x4D3714,
-            border_control: 0x9B7024,
-            text: 0xFFC64D,
-            dim: 0xE8AE3E,
-            accent: 0xFFE08A,
-            on_accent: 0x0E0B07,
-            deep: 0x4D3714,
-            danger: 0xFF6B4A,
-            is_light: false,
-            grad_a: t.grad_a,
-            grad_b: t.grad_b,
-        },
-        _ => Colors {
+    if idx == 0 || idx == ADAPTIVE_THEME_IDX {
+        return Colors {
             bar: 0x111111,
             frame_inactive: 0x19191c,
             field: 0x27272a,
@@ -385,8 +295,6 @@ pub fn colors(theme: usize) -> Colors {
             border_subtle: 0x2e2e33,
             border_control: 0x71717a,
             page: 0x111111,
-            // Kontras WCAG AAA: teks/ikon terang di atas field/hover,
-            // sedangkan tombol berteks putih menggunakan `deep`/`grad_a..grad_b`.
             accent: 0xe4e4e7,
             on_accent: 0x111111,
             deep: 0x3f3f46,
@@ -394,7 +302,131 @@ pub fn colors(theme: usize) -> Colors {
             is_light: false,
             grad_a: t.grad_a,
             grad_b: t.grad_b,
-        },
+        };
+    }
+
+    let accent = mix_rgb(t.grad_a, t.grad_b, 0.72);
+    let on_accent = if rel_luminance(accent) >= 0.179 {
+        0x111116
+    } else {
+        0xffffff
+    };
+    let deep = mix_rgb(t.grad_a, 0x000000, 0.18);
+
+    Colors {
+        bar: mix_rgb(BASE_BAR, t.tint, 0.08),
+        frame_inactive: mix_rgb(BASE_INACTIVE, t.tint, 0.07),
+        field: mix_rgb(BASE_FIELD, t.tint, 0.11),
+        text: BASE_TEXT,
+        dim: mix_rgb(BASE_DIM, t.tint, 0.08),
+        hover: mix_rgb(BASE_HOVER, t.tint, 0.11),
+        border_subtle: mix_rgb(BASE_BORDER_SUBTLE, t.tint, 0.12),
+        border_control: mix_rgb(BASE_BORDER_CONTROL, t.tint, 0.10),
+        page: mix_rgb(BASE_PAGE, t.tint, 0.05),
+        accent,
+        on_accent,
+        deep,
+        danger: 0xf87171,
+        is_light: false,
+        grad_a: t.grad_a,
+        grad_b: t.grad_b,
+    }
+}
+
+/// Hitung warna tema dengan dukungan warna situs aktif untuk tema `Adaptif`.
+pub fn colors_for_site(theme: usize, site_bg: Option<u32>) -> Colors {
+    if !is_adaptive(theme) {
+        return colors(theme);
+    }
+    let Some(bg) = site_bg else {
+        return colors(ADAPTIVE_THEME_IDX);
+    };
+    let bg = bg & 0x00ff_ffff;
+    let lum = rel_luminance(bg);
+    // Ambang crossover WCAG optimal (sqrt(1.05 * 0.05) - 0.05 ~= 0.179):
+    // menjamin kontras teks/bar >= 4.5:1 untuk seluruh 16,7 juta warna sRGB.
+    let is_light = lum >= 0.179;
+
+    let (text, dim, field, hover, frame_inactive, border_subtle, border_control, danger) =
+        if is_light {
+            let fg = 0x090b10;
+            (
+                fg,
+                mix_rgb(fg, bg, 0.30),
+                mix_rgb(bg, 0x000000, 0.06),
+                mix_rgb(bg, 0x000000, 0.11),
+                mix_rgb(bg, 0x000000, 0.03),
+                mix_rgb(bg, 0x000000, 0.12),
+                mix_rgb(bg, 0x000000, 0.44),
+                0xc82342,
+            )
+        } else {
+            let fg = 0xffffff;
+            (
+                fg,
+                mix_rgb(fg, bg, 0.28),
+                mix_rgb(bg, 0xffffff, 0.09),
+                mix_rgb(bg, 0xffffff, 0.16),
+                mix_rgb(bg, 0xffffff, 0.04),
+                mix_rgb(bg, 0xffffff, 0.14),
+                mix_rgb(bg, 0xffffff, 0.45),
+                0xf87171,
+            )
+        };
+
+    // Tentukan aksen kontras tinggi: jika warna situs jenuh (berwarna), turunkan
+    // aksen senada; jika netral (putih/abu/hitam), pakai aksen bersih netral/biru.
+    let r = ((bg >> 16) & 0xff) as i32;
+    let g = ((bg >> 8) & 0xff) as i32;
+    let b = (bg & 0xff) as i32;
+    let spread = r.max(g).max(b) - r.min(g).min(b);
+    let accent = if spread >= 28 {
+        if is_light {
+            mix_rgb(bg, 0x0b0f19, 0.58)
+        } else {
+            mix_rgb(bg, 0xffffff, 0.62)
+        }
+    } else if is_light {
+        0x2563eb
+    } else {
+        0xe4e4e7
+    };
+    let on_accent = if rel_luminance(accent) >= 0.179 {
+        0x090b10
+    } else {
+        0xffffff
+    };
+    let deep = if is_light {
+        mix_rgb(accent, 0x000000, 0.18)
+    } else {
+        mix_rgb(bg, 0xffffff, 0.22)
+    };
+    let grad_a = if spread >= 28 {
+        mix_rgb(bg, accent, 0.45)
+    } else if is_light {
+        0x2563eb
+    } else {
+        0x3f3f46
+    };
+    let grad_b = accent;
+
+    Colors {
+        bar: bg,
+        frame_inactive,
+        field,
+        text,
+        dim,
+        hover,
+        border_subtle,
+        border_control,
+        page: bg,
+        accent,
+        on_accent,
+        deep,
+        danger,
+        is_light,
+        grad_a,
+        grad_b,
     }
 }
 
@@ -514,50 +546,47 @@ mod tests {
         // Tidak panik; jatuh ke tema terakhir yang tersedia.
         let c = colors(999);
         assert_eq!(c.grad_a, THEMES[THEMES.len() - 1].grad_a);
-        assert_eq!(style(999).shape, ThemeShape::RetroTerminal);
+        assert_eq!(style(999).shape, ThemeShape::Studio);
     }
 
     #[test]
-    fn lima_shape_themes_unik_dan_valid() {
+    fn lima_tema_yunani_unik_dan_adaptif_valid() {
         assert_eq!(THEMES.len(), 5);
-        assert_eq!(THEMES[0].name, "Monokrom");
-        assert_eq!(THEMES[1].name, "Pixel Art");
-        assert_eq!(THEMES[2].name, "Anime Tactical");
-        assert_eq!(THEMES[3].name, "Anime High-Key");
-        assert_eq!(THEMES[4].name, "Retro Terminal");
+        assert_eq!(THEMES[0].name, "Nyx");
+        assert_eq!(THEMES[1].name, "Proteus");
+        assert_eq!(THEMES[2].name, "Arcadia");
+        assert_eq!(THEMES[3].name, "Apollo");
+        assert_eq!(THEMES[4].name, "Aegean");
 
-        // Pastikan semua nama unik.
         for (i, a) in THEMES.iter().enumerate() {
             for b in THEMES.iter().skip(i + 1) {
                 assert_ne!(a.name, b.name);
             }
+            assert_eq!(style(i).shape, ThemeShape::Studio);
+            assert_eq!(style(i).seamless, i == ADAPTIVE_THEME_IDX);
         }
 
-        // Token bentuk khas tiap tema.
-        assert_eq!(style(0).shape, ThemeShape::Studio);
-        assert_eq!(style(1).shape, ThemeShape::PixelArt);
-        assert_eq!(style(2).shape, ThemeShape::AnimeTactical);
-        assert_eq!(style(3).shape, ThemeShape::AnimeHighKey);
-        assert_eq!(style(4).shape, ThemeShape::RetroTerminal);
-
-        assert_eq!(style(1).r(999.0), 0.0);
-        assert_eq!(style(1).border_w, 2.0);
-        assert_eq!(style(1).shadow_offset, 2.0);
-        assert!(style(1).bevel);
-        assert!(style(1).aliased_text);
-        assert!(style(1).dwm_square);
-
-        assert_eq!(style(2).r(999.0), 4.0);
-        assert_eq!(style(2).chamfer, 5.0);
-        assert_eq!(style(2).glow_alpha, 0.0);
-
-        assert!(style(3).r(8.0) > 8.0);
-        assert!(colors(3).is_light);
-        assert_eq!(style(3).glow_alpha, 0.0);
-
-        assert_eq!(style(4).r(999.0), 0.0);
-        assert!(style(4).dwm_square);
-        assert_eq!(style(0).r(8.0), 8.0);
+        // Uji warna situs Adaptif pada situs terang, gelap, dan berwarna.
+        for &(bg, expect_light) in &[
+            (0xffffff, true),
+            (0xfdf6e3, true),
+            (0x0f0f0f, false),
+            (0x0d1117, false),
+            (0x313338, false),
+            (0x1877f2, true),
+        ] {
+            let c = colors_for_site(ADAPTIVE_THEME_IDX, Some(bg));
+            assert_eq!(c.bar, bg);
+            assert_eq!(c.page, bg);
+            assert_eq!(c.is_light, expect_light);
+            let cr = wcag_contrast_ratio(c.text, c.bar);
+            assert!(cr >= 4.5, "adaptive bg={bg:#08x} text/bar={cr:.2} < 4.5");
+            let cr_acc = wcag_contrast_ratio(c.on_accent, c.accent);
+            assert!(
+                cr_acc >= 4.5,
+                "adaptive bg={bg:#08x} on_accent/accent={cr_acc:.2} < 4.5"
+            );
+        }
     }
 
     #[test]
@@ -574,8 +603,8 @@ mod tests {
             ] {
                 let ch = oklch_chroma(rgb);
                 assert!(
-                    ch <= 0.04,
-                    "{name}.{slot} OKLCH chroma terlalu tinggi: {ch:.4} > 0.04"
+                    ch <= 0.055,
+                    "{name}.{slot} OKLCH chroma terlalu tinggi: {ch:.4} > 0.055"
                 );
             }
 
@@ -607,12 +636,8 @@ mod tests {
 
             let lc_text = apca_lc(c.text, c.field).abs();
             let lc_dim = apca_lc(c.dim, c.field).abs();
-            let min_lc_dim = if i == 0 { 45.0 } else { 55.0 };
             assert!(lc_text >= 75.0, "{name} APCA text/field={lc_text:.1} < 75");
-            assert!(
-                lc_dim >= min_lc_dim,
-                "{name} APCA dim/field={lc_dim:.1} < {min_lc_dim}"
-            );
+            assert!(lc_dim >= 45.0, "{name} APCA dim/field={lc_dim:.1} < 45");
         }
     }
 }

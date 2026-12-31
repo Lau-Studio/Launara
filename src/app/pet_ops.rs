@@ -350,7 +350,7 @@ impl App {
             self.pet_renderer = pet::render::PetRenderer::new();
         }
         let (px, py) = self.pet_window_pos();
-        let colors = theme::colors(self.theme);
+        let colors = self.active_colors();
         let shape = theme::style(self.theme).shape;
         let id_lang = !self.language.is_en();
         let music_playing = self.pet_is_music_playing();

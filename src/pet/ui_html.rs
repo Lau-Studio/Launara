@@ -58,7 +58,7 @@ pub fn format_remaining(trigger_unix: u64, now_unix: u64, id_lang: bool) -> Stri
 }
 
 pub fn render_pet_popover_html(app: &App) -> String {
-    let t = crate::theme::colors(app.theme);
+    let t = app.active_colors();
     let id_lang = !app.language.is_en();
     let now = store::now_unix();
     let tab = app.pet.active_popover_tab;

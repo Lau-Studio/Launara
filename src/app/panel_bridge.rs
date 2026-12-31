@@ -268,6 +268,42 @@ impl App {
             self.refresh_panel_ui();
             return;
         }
+        if let Some(rest) = msg.strip_prefix("site:color:") {
+            if let Some((tid_str, hex)) = rest.split_once(':') {
+                if let (Ok(tid), Ok(rgb)) = (tid_str.parse::<usize>(), u32::from_str_radix(hex, 16))
+                {
+                    let mut active_changed = false;
+                    for (idx, t) in self.tabs.iter_mut().enumerate() {
+                        if t.id == tid {
+                            if t.site_color != Some(rgb) {
+                                t.site_color = Some(rgb);
+                                if idx == self.active {
+                                    active_changed = true;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    if active_changed && crate::theme::is_adaptive(self.theme) {
+                        self.refresh_edit_brush();
+                        self.apply_dwm();
+                        self.pet_sync_and_paint();
+                        if self.panel_open {
+                            self.refresh_panel_ui();
+                        }
+                        unsafe {
+                            let _ = windows::Win32::Graphics::Gdi::InvalidateRect(
+                                Some(self.content_host),
+                                None,
+                                false,
+                            );
+                        }
+                        self.invalidate();
+                    }
+                }
+            }
+            return;
+        }
         if let Some(payload) = msg.strip_prefix("peek:hover:") {
             let (url, lbl) = payload.split_once('\t').unwrap_or((payload, ""));
             if self.link_peek_delay_ms > 0

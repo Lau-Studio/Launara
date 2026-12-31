@@ -569,7 +569,8 @@ pub(super) fn firstrun_geometry(app: &App, card: RECT) -> Vec<(Hit, RECT)> {
         let cy = grid_top + (i as i32 / cols) * (s(44) + gap);
         hits.push((Hit::ThemeCard(i), rect(cx, cy, cx + card_w, cy + s(44))));
     }
-    let mut y = grid_top + s(44) + gap + s(14);
+    let rows = ((THEMES.len() as i32) + cols - 1) / cols;
+    let mut y = grid_top + rows * s(44) + rows * gap + s(14);
     let mut x = left;
     for (i, w_logis) in [130, 100, 90, 110].iter().enumerate() {
         hits.push((Hit::SearchEngine(i), rect(x, y, x + s(*w_logis), y + s(30))));
@@ -840,7 +841,7 @@ fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_b
 
 /// Ilustrasi piksel minimalis sederhana di sisi kanan banner tiap tab Pengaturan.
 fn draw_settings_pixel_art(p: &mut Painter, banner: &RECT, app: &App, tab: usize) {
-    let c = theme::colors(app.theme);
+    let c = app.active_colors();
     let s = |v: i32| app.scale(v);
     let width = s(240);
     let left = banner.right - width - s(16);

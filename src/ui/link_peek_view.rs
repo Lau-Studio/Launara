@@ -720,6 +720,7 @@ pub fn paint_card(
     h: i32,
     dpi: u32,
     theme_idx: usize,
+    c: theme::Colors,
     is_en: bool,
     orig_url: &str,
     meta: &LinkMeta,
@@ -754,7 +755,6 @@ pub fn paint_card(
         has_reader,
         reader_expanded,
     );
-    let c = theme::colors(theme_idx);
     let st = theme::style(theme_idx);
     let radius = if st.dwm_square { 0 } else { s(10, dpi) };
     let mono = st.is_terminal();

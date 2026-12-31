@@ -1754,8 +1754,9 @@ pub fn draw_peek(p: &mut Painter, app: &App) {
 }
 
 fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
-    let c: Colors = theme::colors(app.theme);
+    let c: Colors = app.active_colors();
     let st = theme::style(app.theme);
+    let seamless = st.seamless && !app.settings_open && !app.firstrun_open && !app.is_private;
     let chrome_bg = if app.is_private {
         if c.is_light {
             if app.window_active {
@@ -1818,13 +1819,15 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         } else {
             0.45
         };
-        p.line_alpha(
-            (lay.rail_rect.right - 1, line_y0),
-            (lay.rail_rect.right - 1, app.client_h),
-            c.hover,
-            1.0,
-            line_alpha,
-        );
+        if !seamless {
+            p.line_alpha(
+                (lay.rail_rect.right - 1, line_y0),
+                (lay.rail_rect.right - 1, app.client_h),
+                c.hover,
+                1.0,
+                line_alpha,
+            );
+        }
         p.logo(&lay.logo, chrome_bg, c.grad_a, c.grad_b);
         // Tombol toggle sidebar kiri
         {
@@ -1993,13 +1996,15 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
         } else {
             0
         };
-        p.line_alpha(
-            (sb.right - 1, sb_line_y0),
-            (sb.right - 1, app.client_h),
-            c.hover,
-            1.0,
-            0.45,
-        );
+        if !seamless {
+            p.line_alpha(
+                (sb.right - 1, sb_line_y0),
+                (sb.right - 1, app.client_h),
+                c.hover,
+                1.0,
+                0.45,
+            );
+        }
 
         // Header sidebar: nama Ruang aktif + tombol kelola Ruang + lingkaran '+' Tab Baru
         if let Some(hdr) = lay.sidebar_header {
@@ -2044,13 +2049,15 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 let (cx, cy) = center(r);
                 p.icon(Icon::Plus, cx, cy, 13.0, c.text);
             }
-            p.line_alpha(
-                (sb.left, hdr.bottom - 1),
-                (sb.right, hdr.bottom - 1),
-                c.hover,
-                1.0,
-                0.45,
-            );
+            if !seamless {
+                p.line_alpha(
+                    (sb.left, hdr.bottom - 1),
+                    (sb.right, hdr.bottom - 1),
+                    c.hover,
+                    1.0,
+                    0.45,
+                );
+            }
         }
 
         // Area gulir vertikal Favorit + Tab Terbuka (di-clip agar tidak
@@ -2484,13 +2491,15 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
 
         // Bagian Ruang di bawah sidebar
         if let Some(rh) = lay.sidebar_ruang_header {
-            p.line_alpha(
-                (sb.left + s(10), rh.top - s(6)),
-                (sb.right - s(10), rh.top - s(6)),
-                c.hover,
-                1.0,
-                0.45,
-            );
+            if !seamless {
+                p.line_alpha(
+                    (sb.left + s(10), rh.top - s(6)),
+                    (sb.right - s(10), rh.top - s(6)),
+                    c.hover,
+                    1.0,
+                    0.45,
+                );
+            }
             p.text(
                 tr(app, "Ruang", "Spaces"),
                 &rh,
@@ -2602,24 +2611,26 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     // --- 3. Baris Atas Fallback (hanya digambar saat chrome_h > 0,
     // yaitu saat sidebar ditutup atau halaman Pengaturan terbuka) ---
     if lay.chrome_h > 0 {
-        p.fill(&rect(lay.left_w, 0, app.client_w, lay.chrome_h), c.bar);
-        let top_line_x0 = if !app.zen_mode
-            && lay.find_bar.is_none()
-            && !app.settings_open
-            && !app.firstrun_open
-            && lay.left_w > 0
-        {
-            lay.left_w + s(10)
-        } else {
-            (lay.left_w - 1).max(0)
-        };
-        p.line_alpha(
-            (top_line_x0, lay.chrome_h - 1),
-            (app.client_w, lay.chrome_h - 1),
-            c.hover,
-            1.0,
-            0.45,
-        );
+        p.fill(&rect(lay.left_w, 0, app.client_w, lay.chrome_h), chrome_bg);
+        if !seamless {
+            let top_line_x0 = if !app.zen_mode
+                && lay.find_bar.is_none()
+                && !app.settings_open
+                && !app.firstrun_open
+                && lay.left_w > 0
+            {
+                lay.left_w + s(10)
+            } else {
+                (lay.left_w - 1).max(0)
+            };
+            p.line_alpha(
+                (top_line_x0, lay.chrome_h - 1),
+                (app.client_w, lay.chrome_h - 1),
+                c.hover,
+                1.0,
+                0.45,
+            );
+        }
     }
     for (r, hit, icon, enabled) in [
         (lay.back, Hit::Back, Icon::Back, app.can_back()),

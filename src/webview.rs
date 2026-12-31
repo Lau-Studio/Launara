@@ -361,6 +361,89 @@ document.addEventListener('visibilitychange',clr);
     )
 }
 
+/// Skrip ringan (0 polling) untuk mendeteksi warna latar/header aktual yang
+/// menyentuh tepi atas & kiri viewport bagi tema `Adaptif` (seamless).
+pub fn build_site_color_init_js() -> String {
+    let nonce = link_peek_nonce();
+    format!(
+        r#"(function(){{
+if(window!==window.top||window.__launaraSiteColorInit)return;
+window.__launaraSiteColorInit=1;
+var last='',tm=null;
+function parseRgb(str){{
+  if(!str)return null;
+  var m=str.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)/i);
+  if(!m)return null;
+  var a=m[4]===undefined?1:parseFloat(m[4]);
+  if(isNaN(a)||a<0.85)return null;
+  var r=Math.max(0,Math.min(255,parseInt(m[1],10)));
+  var g=Math.max(0,Math.min(255,parseInt(m[2],10)));
+  var b=Math.max(0,Math.min(255,parseInt(m[3],10)));
+  return ((1<<24)|(r<<16)|(g<<8)|b).toString(16).slice(1);
+}}
+function samplePoint(x,y){{
+  if(!document.elementsFromPoint)return null;
+  var vw=window.innerWidth||1;
+  var els=document.elementsFromPoint(x,y);
+  for(var i=0;i<els.length;i++){{
+    var el=els[i];
+    if(!el||el.nodeType!==1)continue;
+    var isRoot=(el===document.body||el===document.documentElement);
+    if(!isRoot){{
+      var rc=el.getBoundingClientRect();
+      if(rc.width<vw*0.45||rc.height<20)continue;
+    }}
+    var cs=getComputedStyle(el);
+    if(!cs)continue;
+    var c=parseRgb(cs.backgroundColor);
+    if(c)return c;
+  }}
+  return null;
+}}
+function detect(force){{
+  try{{
+    if(!document.documentElement)return;
+    var vw=window.innerWidth||800;
+    // 1. Prioritas utama: warna aktual yang benar-benar tergambar di tepi atas & kiri viewport
+    //    (menghindari <meta name="theme-color"> yang sering berbeda dari latar halaman, mis. GitHub/YouTube).
+    var hex=samplePoint(Math.min(24,vw*0.1),12)
+      ||samplePoint(vw*0.5,12)
+      ||samplePoint(12,80);
+    // 2. Fallback: computed background body -> html.
+    if(!hex&&document.body)hex=parseRgb(getComputedStyle(document.body).backgroundColor);
+    if(!hex)hex=parseRgb(getComputedStyle(document.documentElement).backgroundColor);
+    // 3. Fallback kanvas standar browser (putih) untuk dokumen web tanpa background eksplisit.
+    if(!hex&&document.body&&location.protocol!=='about:')hex='ffffff';
+    if(hex&&(force||hex!==last)&&window.chrome&&window.chrome.webview){{
+      last=hex;
+      window.chrome.webview.postMessage('sitecolor:{nonce:016x}:'+hex);
+    }}
+  }}catch(_e){{}}
+}}
+window.__launaraDetectSiteColor=function(){{detect(true);}};
+function sched(ms){{
+  if(tm)clearTimeout(tm);
+  tm=setTimeout(function(){{tm=null;detect(false);}},ms);
+}}
+function attachObservers(){{
+  try{{
+    var mo=new MutationObserver(function(){{sched(200);}});
+    if(document.documentElement)mo.observe(document.documentElement,{{attributes:true,attributeFilter:['class','style','data-theme','data-color-mode','dark']}});
+    if(document.body)mo.observe(document.body,{{attributes:true,attributeFilter:['class','style','data-theme']}});
+  }}catch(_e){{}}
+}}
+if(document.readyState==='loading'){{
+  document.addEventListener('DOMContentLoaded',function(){{attachObservers();detect(false);sched(450);}},{{once:true}});
+}}else{{
+  attachObservers();detect(false);sched(450);
+}}
+window.addEventListener('load',function(){{detect(false);sched(500);}},{{once:true}});
+window.addEventListener('popstate',function(){{sched(300);}});
+window.addEventListener('hashchange',function(){{sched(300);}});
+}})();"#,
+    )
+}
+
 pub fn take_context_kapsuls() -> Vec<(usize, String)> {
     match CONTEXT_KAPSULS.lock() {
         Ok(mut q) => std::mem::take(&mut *q),
@@ -2763,6 +2846,16 @@ pub fn create_tab_view(
                                 let _ =
                                     PostMessageW(Some(parent), WM_PANEL_MSG, WPARAM(0), LPARAM(0));
                             }
+                        } else if let Some(hex) =
+                            s.strip_prefix(&format!("sitecolor:{:016x}:", link_peek_nonce()))
+                        {
+                            if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                                if let Ok(mut q) = PANEL_MESSAGES.lock() {
+                                    q.push(format!("site:color:{tab_id}:{hex}"));
+                                }
+                                let _ =
+                                    PostMessageW(Some(parent), WM_PANEL_MSG, WPARAM(0), LPARAM(0));
+                            }
                         } else if s == "adblock:zap_cancel" {
                             if let Ok(mut target) = ZAP_PICKER_TARGET.lock() {
                                 if target.as_ref().is_some_and(|(tid, _)| *tid == tab_id) {
@@ -2899,6 +2992,19 @@ pub fn create_tab_view(
                 *peek_wide.as_ref().as_pcwstr(),
                 &peek_handler,
             );
+        }
+    }
+
+    // Daftarkan skrip deteksi warna situs (event-driven, 0 polling) untuk tema Adaptif.
+    {
+        let sc_js = build_site_color_init_js();
+        let sc_wide = CoTaskMemPWSTR::from(sc_js.as_str());
+        let sc_handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+            move |_hr, _id| Ok(()),
+        ));
+        unsafe {
+            let _ = webview
+                .AddScriptToExecuteOnDocumentCreated(*sc_wide.as_ref().as_pcwstr(), &sc_handler);
         }
     }
 

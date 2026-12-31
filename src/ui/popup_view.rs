@@ -30,7 +30,7 @@ pub fn popup_hit_test(app: &App, x: i32, y: i32) -> Hit {
 }
 
 pub fn draw_popup(p: &mut Painter, app: &App) {
-    let c: Colors = theme::colors(app.theme);
+    let c: Colors = app.active_colors();
     let st = theme::style(app.theme);
     p.set_theme_shape(st.shape);
     let lay = layout(app);

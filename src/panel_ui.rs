@@ -82,7 +82,7 @@ pub fn render_html(app: &App) -> String {
     if app.panel_tab == PanelTab::Musik {
         return crate::music::ui_html::render_music_html(app, false);
     }
-    let c = theme::colors(app.theme);
+    let c = app.active_colors();
     let st = theme::style(app.theme);
     let en = app.language.is_en();
     let now = std::time::SystemTime::now()
@@ -1983,7 +1983,7 @@ fn render_ekstensi(app: &App, en: bool) -> String {
 /// (menggantikan menu Win32 putih polos).
 pub fn render_ext_popover_html(app: &App) -> String {
     let en = app.language.is_en();
-    let c = theme::colors(app.theme);
+    let c = app.active_colors();
     let st = theme::style(app.theme);
     let rad = st.r(12.0);
     let rad_sm = st.r(8.0);
@@ -2195,7 +2195,7 @@ pub fn ext_monogram(name: &str) -> String {
 }
 
 fn popover_shell_html(app: &App, body_html: &str) -> String {
-    let c = theme::colors(app.theme);
+    let c = app.active_colors();
     let st = theme::style(app.theme);
     let rad = st.r(12.0);
     let rad_sm = st.r(7.0);

@@ -243,6 +243,8 @@ pub struct Tab {
     pub burn: bool,
     /// Tab sedang menampilkan halaman error sintetis (`NavigateToString`).
     pub showing_error: bool,
+    /// Warna latar/header situs aktif (0xRRGGBB) untuk tema `Adaptif` (seamless).
+    pub site_color: Option<u32>,
 }
 
 impl Tab {
@@ -816,6 +818,7 @@ pub struct App {
     /// Timestamp frame terakhir animasi FLIP agar kecepatan konsisten di berbagai refresh rate.
     drag_anim_last: Option<Instant>,
     edit_brush: windows::Win32::Graphics::Gdi::HBRUSH,
+    edit_brush_color: u32,
     edit_font: windows::Win32::Graphics::Gdi::HFONT,
 }
 
@@ -829,11 +832,46 @@ impl App {
         self.dpi as f32 / 96.0
     }
 
+    /// Warna tema aktif saat ini; untuk tema `Adaptif` otomatis mengikuti
+    /// warna situs pada tab aktif (kecuali InPrivate, Burn Tab, Pengaturan,
+    /// atau halaman internal `launara://`).
+    pub fn active_colors(&self) -> theme::Colors {
+        if !theme::is_adaptive(self.theme) || self.is_private {
+            return theme::colors(self.theme);
+        }
+        let site_bg = if self.settings_open || self.firstrun_open {
+            None
+        } else {
+            self.tabs
+                .get(self.active)
+                .filter(|t| !t.burn && !t.showing_error && !t.url.starts_with("launara://"))
+                .and_then(|t| t.site_color)
+        };
+        theme::colors_for_site(self.theme, site_bg)
+    }
+
+    /// Perbarui brush latar Win32 EDIT (address bar) mengikuti warna tema aktif.
+    pub(super) fn refresh_edit_brush(&mut self) {
+        let c = self.active_colors();
+        if c.field == self.edit_brush_color && !self.edit_brush.is_invalid() {
+            return;
+        }
+        unsafe {
+            let brush = CreateSolidBrush(colorref(c.field));
+            let _ = DeleteObject(self.edit_brush.into());
+            self.edit_brush = brush;
+            self.edit_brush_color = c.field;
+            if !self.edit.is_invalid() {
+                let _ = InvalidateRect(Some(self.edit), None, true);
+            }
+        }
+    }
+
     /// Atribut DWM jendela frameless: mode gelap mengikuti
     /// luminansi bar tema, sudut membulat Windows 11, dan frame
     /// diperluas 1px supaya bayangan jendela tetap ada.
-    fn apply_dwm(&self) {
-        let c = theme::colors(self.theme);
+    pub(super) fn apply_dwm(&self) {
+        let c = self.active_colors();
         let st = theme::style(self.theme);
         let dark: i32 = if !c.is_light { 1 } else { 0 };
         let corner: i32 = if st.dwm_square {
@@ -925,7 +963,9 @@ impl App {
             return;
         }
         let lay = ui::layout(self);
-        let show = !theme::style(self.theme).dwm_square
+        let st = theme::style(self.theme);
+        let show = !st.dwm_square
+            && !st.seamless
             && !self.firstrun_open
             && !self.settings_open
             && !self.zen_mode
@@ -950,7 +990,7 @@ impl App {
         };
         unsafe {
             let _ = ClientToScreen(self.hwnd, &mut pt);
-            let c = theme::colors(self.theme);
+            let c = self.active_colors();
             let chrome_bg = if self.is_private {
                 if c.is_light {
                     if self.window_active {
@@ -1051,12 +1091,13 @@ impl App {
     }
 
     fn peek_acrylic_abgr(&self) -> u32 {
-        let c = theme::colors(self.theme);
+        let c = self.active_colors();
         let r = (c.bar >> 16) & 0xff;
         let g = (c.bar >> 8) & 0xff;
         let b = c.bar & 0xff;
-        // 0x99 (~60% solid = 40% transparan blur) dengan warna gelap c.bar
-        (0x99u32 << 24) | (b << 16) | (g << 8) | r
+        // 0x99 (~60% solid) untuk gelap, 0xD8 (~85% frosted) untuk terang agar teks gelap tajam terbaca.
+        let alpha: u32 = if c.is_light { 0xD8 } else { 0x99 };
+        (alpha << 24) | (b << 16) | (g << 8) | r
     }
 
     /// Gambar chrome jendela utama satu frame Direct2D. Bila
@@ -2935,6 +2976,13 @@ return window.__lnrFindIdx+"/"+count;
     /// WebView tab aktif, dan batas WebView Panel AI dengan tata
     /// letak chrome saat ini.
     fn layout_children(&mut self) {
+        if theme::is_adaptive(self.theme) {
+            let prev = self.edit_brush_color;
+            self.refresh_edit_brush();
+            if self.edit_brush_color != prev {
+                self.apply_dwm();
+            }
+        }
         if self.is_fullscreen() {
             self.hide_peek_immediate();
             unsafe {
@@ -3357,6 +3405,7 @@ return window.__lnrFindIdx+"/"+count;
             folder_id: 0,
             burn: false,
             showing_error: false,
+            site_color: None,
         });
         self.active = self.tabs.len() - 1;
         self.last_tab_per_ruang.insert(self.active_ruang, id);
@@ -4485,7 +4534,7 @@ return window.__lnrFindIdx+"/"+count;
             }
         }
 
-        let c = theme::colors(self.theme);
+        let c = self.active_colors();
         if let Some(ref pv) = self.ext_popover_view {
             pv.set_default_bg(c.bar);
             pv.set_html(html);
@@ -5551,6 +5600,11 @@ return window.__lnrFindIdx+"/"+count;
             &url
         });
         self.layout_children();
+        if theme::is_adaptive(self.theme) {
+            self.refresh_edit_brush();
+            self.apply_dwm();
+            self.pet_sync_and_paint();
+        }
         self.invalidate();
     }
 
@@ -5572,6 +5626,11 @@ return window.__lnrFindIdx+"/"+count;
             None
         };
         if let Some(tab) = self.tabs.get_mut(self.active) {
+            let prev_host = crate::settings::host_of(&tab.url);
+            let next_host = crate::settings::host_of(url);
+            if is_home || is_music || prev_host != next_host {
+                tab.site_color = None;
+            }
             tab.url = url.to_string();
             tab.showing_error = false;
             webview::set_music_tab(tab.id, is_music);
@@ -6189,11 +6248,13 @@ return window.__lnrFindIdx+"/"+count;
         // Warna latar EDIT mengikuti tema; brush lama dibuang.
         // Mode gelap DWM mengikuti luminansi bar tema baru.
         self.apply_dwm();
-        let c = theme::colors(self.theme);
-        unsafe {
-            let brush = CreateSolidBrush(colorref(c.field));
-            let _ = DeleteObject(self.edit_brush.into());
-            self.edit_brush = brush;
+        self.refresh_edit_brush();
+        if theme::is_adaptive(self.theme) {
+            if let Some(view) = self.tabs.get(self.active).and_then(|t| t.view.as_ref()) {
+                view.run_script_fire_and_forget(
+                    "window.__launaraDetectSiteColor&&window.__launaraDetectSiteColor();",
+                );
+            }
         }
         self.sync_webview_themes();
         self.refresh_panel_ui();
@@ -7343,6 +7404,14 @@ return window.__lnrFindIdx+"/"+count;
                         let prev_url = std::mem::replace(&mut self.tabs[index].url, resolved);
                         self.tabs[index].title = "Launara".to_string();
                         self.tabs[index].showing_error = false;
+                        if self.tabs[index].site_color.take().is_some()
+                            && index == self.active
+                            && theme::is_adaptive(self.theme)
+                        {
+                            self.refresh_edit_brush();
+                            self.apply_dwm();
+                            self.invalidate();
+                        }
                         if url == "about:blank"
                             && prev_url != crate::home_page::HOME_URL
                             && title.as_deref().map(str::trim) != Some("Launara")
@@ -7353,6 +7422,17 @@ return window.__lnrFindIdx+"/"+count;
                             }
                         }
                     } else {
+                        let prev_host = settings::host_of(&self.tabs[index].url);
+                        let next_host = settings::host_of(&resolved);
+                        if prev_host != next_host
+                            && self.tabs[index].site_color.take().is_some()
+                            && index == self.active
+                            && theme::is_adaptive(self.theme)
+                        {
+                            self.refresh_edit_brush();
+                            self.apply_dwm();
+                            self.invalidate();
+                        }
                         self.tabs[index].url = resolved;
                         self.tabs[index].showing_error = false;
                     }
@@ -8037,7 +8117,7 @@ extern "system" fn content_host_proc(
                     let app = &*app_ptr;
                     let mut cr = RECT::default();
                     let _ = GetClientRect(hwnd, &mut cr);
-                    let c = theme::colors(app.theme);
+                    let c = app.active_colors();
                     let surface_br = CreateSolidBrush(colorref(c.bar));
                     let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &cr, surface_br);
                     let _ = DeleteObject(surface_br.into());
@@ -8207,6 +8287,7 @@ extern "system" fn link_peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     rc.bottom - rc.top,
                     app.dpi,
                     app.theme,
+                    app.active_colors(),
                     app.language.is_en(),
                     &app.link_peek_url,
                     &app.link_peek_meta,
@@ -8390,7 +8471,7 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             }
             WM_ERASEBKGND => LRESULT(1),
             WM_CTLCOLOREDIT => {
-                let c = theme::colors(app.theme);
+                let c = app.active_colors();
                 let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
                 SetTextColor(hdc, colorref(c.text));
                 SetBkColor(hdc, colorref(c.field));
@@ -9078,7 +9159,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
             WM_CTLCOLOREDIT => {
-                let c = theme::colors(app.theme);
+                let c = app.active_colors();
                 let hdc = HDC(wparam.0 as *mut core::ffi::c_void);
                 SetTextColor(hdc, colorref(c.text));
                 SetBkColor(hdc, colorref(c.field));
@@ -10171,6 +10252,7 @@ pub fn run() -> Result<(), String> {
             tab_anim_offsets: std::collections::HashMap::new(),
             drag_anim_last: None,
             edit_brush: CreateSolidBrush(colorref(theme::colors(theme_index).field)),
+            edit_brush_color: theme::colors(theme_index).field,
             edit_font: Default::default(),
         });
         let app_ptr = Box::into_raw(app);
@@ -10230,6 +10312,7 @@ pub fn run() -> Result<(), String> {
                 folder_id: rec.folder_id,
                 burn: false,
                 showing_error: false,
+                site_color: None,
             });
         }
         // Meter RAM awal (proses utama) langsung terisi, lalu timer memperbaruinya.
