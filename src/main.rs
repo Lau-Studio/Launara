@@ -17,6 +17,7 @@ mod ipc;
 mod migrate;
 mod music;
 mod panel_ui;
+mod pet;
 mod prompt;
 mod render;
 mod settings;

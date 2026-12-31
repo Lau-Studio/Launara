@@ -85,7 +85,28 @@ pub(super) fn settings_geometry(app: &App, body: RECT, scroll: i32) -> SettingsG
             hits.push((Hit::ToggleFullScreen, rect(in_l, y, in_r, y + row_h)));
             y += row_h;
             hits.push((Hit::ForceDarkToggle, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::PetToggle, rect(in_l, y, in_r, y + row_h)));
+            y += row_h;
+            hits.push((Hit::PetCalmToggle, rect(in_l, y, in_r, y + row_h)));
             y += row_h + s(8);
+            headers.push((
+                tr(app, "Karakter Launara Pet", "Launara Pet Character").to_string(),
+                rect(in_l, y, in_r, y + s(24)),
+            ));
+            y += s(30);
+            y = chips(
+                &mut hits,
+                y,
+                &[
+                    (Hit::PetSkinChoice(0), 96),
+                    (Hit::PetSkinChoice(1), 96),
+                    (Hit::PetSkinChoice(2), 96),
+                    (Hit::PetSkinChoice(3), 96),
+                    (Hit::PetSkinChoice(4), 96),
+                ],
+            );
+            y += s(4);
             headers.push((
                 tr(app, "Bahasa / Language", "Language / Bahasa").to_string(),
                 rect(in_l, y, in_r, y + s(24)),
@@ -1167,6 +1188,42 @@ pub(super) fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors
                 hover,
                 c,
             ),
+            Hit::PetToggle => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Launara Pet (companion sinkron tema & menu radial)",
+                    "Launara Pet (theme-synced companion & radial menu)",
+                ),
+                app.pet.enabled,
+                hover,
+                c,
+            ),
+            Hit::PetCalmToggle => setting_toggle(
+                p,
+                app,
+                r,
+                tr(
+                    app,
+                    "Mode Tenang Pet (diam, tanpa patroli & notifikasi non-darurat)",
+                    "Pet Calm Mode (quiet, no patrol or non-urgent bubbles)",
+                ),
+                app.pet.calm_mode,
+                hover,
+                c,
+            ),
+            Hit::PetSkinChoice(i) => {
+                let lbl = match i {
+                    0 => "Chibi Sora",
+                    1 => "Chibi Ren",
+                    2 => "Kai Skater",
+                    3 => "Sera Angel",
+                    _ => "Noel",
+                };
+                chip(p, app, r, lbl, app.pet.data.skin as usize == i, hover, c);
+            }
             Hit::ZoomChoice(i) => {
                 let pct = settings::ZOOM_CHOICES[i];
                 chip(

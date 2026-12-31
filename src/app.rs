@@ -29,6 +29,7 @@ mod music_ops;
 mod palette;
 mod panel_bridge;
 mod panel_entries;
+mod pet_ops;
 mod shortcuts;
 
 #[allow(unused_imports)]
@@ -57,8 +58,8 @@ use windows::Win32::Graphics::Gdi::{
     PAINTSTRUCT,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
-    COPYDATASTRUCT,
+    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard,
+    RemoveClipboardFormatListener, SetClipboardData, COPYDATASTRUCT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
@@ -170,6 +171,7 @@ pub struct Suggestion {
 }
 
 /// Timer Mode Hemat: meter RAM + cek idle tiap 2 detik.
+const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const TIMER_ID: usize = 1;
 /// Timer tunda tooltip hover (450 ms).
 const TOOLTIP_TIMER_ID: usize = 2;
@@ -673,7 +675,7 @@ pub struct App {
     ext_popup_hwnd: Option<HWND>,
     ext_popover_hwnd: Option<HWND>,
     ext_popover_view: Option<webview::PanelView>,
-    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu, 4=command_palette, 5=music_island
+    popover_mode: u8, // 0=none, 1=extensions, 2=quick_menu, 3=tab_menu, 4=command_palette, 5=music_island, 6=pet
     /// Kartu rincian melayang Link Peek (*Intip Tautan*), 0 WebView2 (~0 MB RAM).
     link_peek_hwnd: Option<HWND>,
     link_peek_url: String,
@@ -700,6 +702,19 @@ pub struct App {
     music_audio_view: Option<webview::PanelView>,
     music_audio_ready: bool,
     music_quickplay_pending: bool,
+    pub pet: crate::pet::PetState,
+    pet_hwnd: Option<HWND>,
+    pet_renderer: Option<crate::pet::render::PetRenderer>,
+    pet_anim_active: bool,
+    pet_ledges_cache: Vec<crate::pet::PetLedge>,
+    pet_ai_tx: std::sync::mpsc::Sender<String>,
+    pet_ai_rx: std::sync::mpsc::Receiver<String>,
+    pet_last_music_id: String,
+    pet_last_audio_tab_id: usize,
+    pet_ram_nudge_unix: u64,
+    pet_battery_warned: bool,
+    pet_was_downloading: bool,
+    clipboard_listener_ok: bool,
     pub search: SearchEngine,
     pub startup_restore: bool,
     pub show_bookmarks: bool,
@@ -3409,6 +3424,8 @@ return window.__lnrFindIdx+"/"+count;
             self.client_h = client.bottom - client.top;
         }
         self.layout_children();
+        self.pet_invalidate_ledges();
+        self.pet_sync_and_paint();
         self.invalidate();
     }
 
@@ -3439,6 +3456,8 @@ return window.__lnrFindIdx+"/"+count;
         self.hide_tooltip();
         self.sync_peek_timer();
         self.layout_children();
+        self.pet_invalidate_ledges();
+        self.pet_sync_and_paint();
         self.invalidate();
     }
 
@@ -5195,6 +5214,7 @@ return window.__lnrFindIdx+"/"+count;
         self.music_check_smart_auto_pause();
         self.music_check_sleep_timer();
         self.music_check_idle_sleep();
+        self.on_pet_tick_1s();
         for i in 0..self.tabs.len() {
             let protected = self.is_tab_sleep_protected(i);
             let idle_secs = now.duration_since(self.tabs[i].last_active).as_secs();
@@ -5577,6 +5597,8 @@ return window.__lnrFindIdx+"/"+count;
             ai_service: self.ai_service,
             ai_custom_url: self.ai_custom_url.clone(),
             link_peek_delay_ms: self.link_peek_delay_ms,
+            pet_enabled: self.pet.enabled,
+            pet_calm_mode: self.pet.calm_mode,
         }
     }
 
@@ -5806,6 +5828,10 @@ return window.__lnrFindIdx+"/"+count;
     fn clear_browsing_data(&mut self) {
         self.close_link_peek();
         self.link_peek_cache.clear();
+        self.pet.clear_all_clipboard();
+        self.pet.ai_reply.clear();
+        self.pet_save_if_dirty();
+        self.refresh_pet_popover_if_open();
         if self.edit_mode != EditMode::Address {
             self.cancel_edit_state();
         }
@@ -5999,6 +6025,7 @@ return window.__lnrFindIdx+"/"+count;
         self.sync_webview_themes();
         self.refresh_panel_ui();
         self.music_refresh_views();
+        self.pet_sync_and_paint();
         self.invalidate();
     }
 
@@ -6138,6 +6165,8 @@ return window.__lnrFindIdx+"/"+count;
                 self.sync_peek_timer();
                 self.sync_peek();
                 self.layout_children();
+                self.pet_invalidate_ledges();
+                self.pet_sync_and_paint();
                 self.invalidate();
             }
             Hit::RailPanel(idx) => {
@@ -6158,7 +6187,13 @@ return window.__lnrFindIdx+"/"+count;
                 }
             }
             Hit::MusicIsland => self.show_music_island_popover(),
-            Hit::MusicIslandToggle => self.music_toggle_play(),
+            Hit::MusicIslandToggle => {
+                self.music_toggle_play();
+                let playing = self.pet_is_music_playing();
+                self.pet
+                    .sync_base_mood(playing, crate::pet::current_local_hour());
+                self.pet_sync_and_paint();
+            }
             Hit::PanelClose => self.hide_panel(),
             Hit::PanelAiSend => self.mulai_kirim_ke_ai(String::new()),
             Hit::PanelAiPrompt => self.show_panel(PanelTab::Prompt),
@@ -6282,6 +6317,38 @@ return window.__lnrFindIdx+"/"+count;
                 self.force_dark = !self.force_dark;
                 self.sync_webview_themes();
                 self.save_config();
+                self.invalidate();
+            }
+            Hit::PetToggle => {
+                self.pet.enabled = !self.pet.enabled;
+                if !self.pet.enabled {
+                    self.pet.menu_open = false;
+                }
+                if !self.is_private {
+                    self.save_config();
+                }
+                self.pet_sync_and_paint();
+                self.invalidate();
+            }
+            Hit::PetCalmToggle => {
+                self.pet.calm_mode = !self.pet.calm_mode;
+                self.pet.sync_base_mood(
+                    self.pet_is_music_playing(),
+                    crate::pet::current_local_hour(),
+                );
+                if !self.is_private {
+                    self.save_config();
+                }
+                self.pet_sync_and_paint();
+                self.invalidate();
+            }
+            Hit::PetSkinChoice(i) => {
+                self.pet.data.skin = (i as u8).min(4);
+                self.pet.dirty = true;
+                self.pet.squash = -0.15;
+                self.pet.spawn_particle('✦', 0.0, -34.0);
+                self.pet_save_if_dirty();
+                self.pet_sync_and_paint();
                 self.invalidate();
             }
             Hit::ZoomChoice(i) => {
@@ -6533,6 +6600,8 @@ return window.__lnrFindIdx+"/"+count;
                 self.firstrun_open = false;
                 self.save_config();
                 self.layout_children();
+                self.pet_invalidate_ledges();
+                self.pet_sync_and_paint();
                 if self.visible_tabs().is_empty() {
                     let home = self.home_url();
                     self.new_tab(&home, Origin::Manual, 0);
@@ -6545,7 +6614,10 @@ return window.__lnrFindIdx+"/"+count;
                 self.ruang_menu_open = false;
                 self.show_quick_menu();
             }
-            Hit::RuangItem(id) => self.switch_ruang(id),
+            Hit::RuangItem(id) => {
+                self.switch_ruang(id);
+                self.pet_on_space_changed();
+            }
             Hit::RuangNew => {
                 if self.edit_mode != EditMode::NewRuang {
                     self.start_edit(EditMode::NewRuang, "", 0);
@@ -8527,10 +8599,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             WM_ERASEBKGND => LRESULT(1),
             WM_MOVE => {
                 app.sync_corner_mask();
+                app.pet_sync_and_paint();
                 LRESULT(0)
             }
             WM_SIZE => {
                 if wparam.0 == SIZE_MINIMIZED as usize {
+                    app.pet_sync_and_paint();
                     return LRESULT(0);
                 }
                 app.client_w = (lparam.0 & 0xffff) as i32;
@@ -8541,6 +8615,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     app.is_maximized = false;
                 }
                 app.layout_children();
+                app.pet_invalidate_ledges();
+                app.pet_sync_and_paint();
                 app.invalidate();
                 LRESULT(0)
             }
@@ -8560,7 +8636,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 );
                 app.refresh_edit_font();
                 app.layout_children();
+                app.pet_invalidate_ledges();
+                app.pet_sync_and_paint();
                 app.invalidate();
+                LRESULT(0)
+            }
+            WM_CLIPBOARDUPDATE => {
+                app.on_clipboard_update();
                 LRESULT(0)
             }
             WM_COMMAND => {
@@ -8580,6 +8662,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         }
                         app.invalidate_chrome();
                     } else if notify == EN_CHANGE && !app.suppress_edit_change.get() {
+                        app.pet_on_key_tap();
                         if app.edit_mode == EditMode::Find {
                             app.find_query = app.address_text();
                             app.run_find(0);
@@ -9130,6 +9213,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     app.on_drag_anim_timer();
                 } else if wparam.0 == LINK_PEEK_LEAVE_TIMER_ID {
                     app.on_link_peek_leave_timer();
+                } else if wparam.0 == pet_ops::PET_ANIM_TIMER_ID {
+                    app.on_pet_anim_timer();
                 } else {
                     app.on_timer();
                 }
@@ -9189,6 +9274,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
                 let _ = KillTimer(Some(hwnd), ZEN_TIMER_ID);
                 let _ = KillTimer(Some(hwnd), PEEK_ANIM_TIMER_ID);
+                if app.clipboard_listener_ok {
+                    let _ = RemoveClipboardFormatListener(hwnd);
+                    app.clipboard_listener_ok = false;
+                }
+                app.close_pet_window();
                 // Simpan posisi & ukuran jendela terakhir (multi-monitor aman).
                 let mut wp = windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT {
                     length: std::mem::size_of::<
@@ -9355,6 +9445,16 @@ pub fn run() -> Result<(), String> {
             ..Default::default()
         };
         RegisterClassW(&link_peek_class);
+        // Kelas jendela transparan Launara Pet + Radial Frosted-Glass Arc Menu.
+        let pet_class = WNDCLASSW {
+            style: windows::Win32::UI::WindowsAndMessaging::CS_DBLCLKS,
+            lpfnWndProc: Some(pet_ops::pet_wnd_proc),
+            hInstance: instance,
+            lpszClassName: w!("LaunaraPetWindow"),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&pet_class);
         // Kelas jendela overlay sidebar peek transparan + blur (mode FullScreen).
         let peek_class = WNDCLASSW {
             lpfnWndProc: Some(peek_proc),
@@ -9623,6 +9723,7 @@ pub fn run() -> Result<(), String> {
             (fresh, Some(data_full))
         };
         let (music_tx, music_rx) = std::sync::mpsc::channel();
+        let (pet_ai_tx, pet_ai_rx) = std::sync::mpsc::channel();
         let app = Box::new(App {
             hwnd,
             popup,
@@ -9789,6 +9890,29 @@ pub fn run() -> Result<(), String> {
             music_audio_view: None,
             music_audio_ready: false,
             music_quickplay_pending: false,
+            pet: crate::pet::PetState::new(
+                cfg.pet_enabled,
+                cfg.pet_calm_mode,
+                if is_private {
+                    crate::pet::store::PetData::default()
+                } else {
+                    launara_data_dir()
+                        .map(|d| crate::pet::store::load_pet_data(&d))
+                        .unwrap_or_default()
+                },
+            ),
+            pet_hwnd: None,
+            pet_renderer: None,
+            pet_anim_active: false,
+            pet_ledges_cache: Vec::new(),
+            pet_ai_tx,
+            pet_ai_rx,
+            pet_last_music_id: String::new(),
+            pet_last_audio_tab_id: 0,
+            pet_ram_nudge_unix: 0,
+            pet_battery_warned: false,
+            pet_was_downloading: false,
+            clipboard_listener_ok: false,
             search: cfg.search,
             startup_restore: cfg.startup_restore,
             show_bookmarks: cfg.show_bookmarks,
@@ -9937,6 +10061,10 @@ pub fn run() -> Result<(), String> {
             let _ = ShowWindow(hwnd, SW_MAXIMIZE);
         }
         app.layout_children();
+        if !app.is_private {
+            app.clipboard_listener_ok = AddClipboardFormatListener(hwnd).is_ok();
+        }
+        app.pet_sync_and_paint();
         app.invalidate();
         let _ = PostMessageW(Some(hwnd), WM_LAZY_INIT, WPARAM(0), LPARAM(0));
 

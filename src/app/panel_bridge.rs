@@ -9,6 +9,10 @@ impl App {
             self.on_music_msg(msg);
             return;
         }
+        if msg.starts_with("pet:") {
+            self.on_pet_msg(msg);
+            return;
+        }
         if let Some(rest) = msg.strip_prefix("tab:") {
             match rest {
                 "kapsul" => self.show_panel(PanelTab::Kapsul),

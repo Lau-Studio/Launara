@@ -297,6 +297,10 @@ pub struct Config {
     pub ai_custom_url: String,
     /// Jeda hover (ms) untuk Intip Tautan (Link Peek): 500, 700 (bawaan), 1000, atau 0 (mati).
     pub link_peek_delay_ms: u16,
+    /// Tampilkan Launara Pet (companion sinkron tema).
+    pub pet_enabled: bool,
+    /// Mode Tenang Launara Pet (diam tanpa patroli/gelembung non-darurat).
+    pub pet_calm_mode: bool,
 }
 
 impl Default for Config {
@@ -334,6 +338,8 @@ impl Default for Config {
             ai_service: AiService::ChatGpt,
             ai_custom_url: String::new(),
             link_peek_delay_ms: 700,
+            pet_enabled: true,
+            pet_calm_mode: false,
         }
     }
 }
@@ -438,6 +444,8 @@ pub fn parse_config(content: &str) -> Config {
                     };
                 }
             }
+            "pet_aktif" => cfg.pet_enabled = parse_bool(value, cfg.pet_enabled),
+            "pet_tenang" => cfg.pet_calm_mode = parse_bool(value, cfg.pet_calm_mode),
             _ => {}
         }
     }
@@ -454,7 +462,7 @@ pub fn render_config(cfg: &Config) -> String {
         format!("idle_menit={}", cfg.idle_minutes)
     };
     format!(
-        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nbatas_ram_mb={}\ncache_ram={}\ntanpa_gpu={}\npaksa_gelap={}\ntanya_simpan={}\nfolder_unduh={}\nwin_x={}\nwin_y={}\nwin_w={}\nwin_h={}\nwin_max={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\ncek_update_otomatis={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\nintip_tautan_ms={}\n",
+        "theme={}\nzoom_bawaan={}\nhemat={}\n{}\ndiscard_menit={}\nbatas_ram_mb={}\ncache_ram={}\ntanpa_gpu={}\npaksa_gelap={}\ntanya_simpan={}\nfolder_unduh={}\nwin_x={}\nwin_y={}\nwin_w={}\nwin_h={}\nwin_max={}\nmesin_cari={}\nawal_pulihkan={}\ntampil_bookmark={}\ntampil_meter={}\npaksa_https={}\nbersihkan_tracker={}\nblokir_pelacak={}\ndoh={}\nsimpan_sandi={}\nhapus_saat_keluar={}\ncek_update_otomatis={}\nblokir_autoplay={}\nbahasa={}\nlayanan_ai={}\nurl_ai_kustom={}\nintip_tautan_ms={}\npet_aktif={}\npet_tenang={}\n",
         cfg.theme,
         cfg.default_zoom,
         b(cfg.hemat),
@@ -487,6 +495,8 @@ pub fn render_config(cfg: &Config) -> String {
         cfg.ai_service.code(),
         cfg.ai_custom_url,
         cfg.link_peek_delay_ms,
+        b(cfg.pet_enabled),
+        b(cfg.pet_calm_mode),
     )
 }
 
@@ -1405,6 +1415,8 @@ mod tests {
             ai_service: AiService::Claude,
             ai_custom_url: "https://example.com/ai".to_string(),
             link_peek_delay_ms: 500,
+            pet_enabled: true,
+            pet_calm_mode: false,
         };
         assert_eq!(parse_config(&render_config(&cfg)), cfg);
         assert_eq!(Config::default().language, Language::English);
