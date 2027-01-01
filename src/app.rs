@@ -1329,8 +1329,13 @@ impl App {
         self.sync_peek_top_bar();
     }
 
-    /// Fokuskan address bar dengan aman (keluar FullScreen/tutup peek & pastikan Win32 EDIT terlihat).
+    /// Fokuskan address bar dengan aman (keluar FullScreen/tutup peek/Find/Rename & pastikan Win32 EDIT terlihat).
     pub(super) fn focus_address_bar(&mut self) {
+        if self.edit_mode == EditMode::Find {
+            self.close_find();
+        } else if self.edit_mode != EditMode::Address {
+            self.end_edit();
+        }
         if self.zen_mode {
             self.set_zen_mode(false);
         }
@@ -1802,7 +1807,7 @@ return window.__lnrFindIdx+"/"+count;
                     Some(&prof),
                     self.is_private,
                 ) {
-                    view.set_default_bg(theme::colors(self.theme).bar);
+                    view.set_default_bg(self.active_colors().bar);
                     view.set_bounds(rc);
                     let boxed = Box::into_raw(Box::new(view));
                     SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, boxed as isize);
@@ -4235,7 +4240,10 @@ return window.__lnrFindIdx+"/"+count;
     }
 
     pub fn create_empty_folder(&mut self) {
-        if !self.sidebar_open && !self.zen_mode {
+        if self.zen_mode {
+            self.sidebar_open = true;
+            self.set_zen_mode(false);
+        } else if !self.sidebar_open {
             self.sidebar_open = true;
             self.zen_peek = false;
             self.sync_peek();
@@ -4260,7 +4268,10 @@ return window.__lnrFindIdx+"/"+count;
         let Some(ruang) = self.tabs.get(tab_idx).map(|t| t.ruang) else {
             return;
         };
-        if !self.sidebar_open && !self.zen_mode {
+        if self.zen_mode {
+            self.sidebar_open = true;
+            self.set_zen_mode(false);
+        } else if !self.sidebar_open {
             self.sidebar_open = true;
             self.zen_peek = false;
             self.sync_peek();
@@ -4332,7 +4343,10 @@ return window.__lnrFindIdx+"/"+count;
     }
 
     pub fn start_rename_folder(&mut self, folder_id: usize) {
-        if !self.sidebar_open && !self.zen_mode {
+        if self.zen_mode {
+            self.sidebar_open = true;
+            self.set_zen_mode(false);
+        } else if !self.sidebar_open {
             self.sidebar_open = true;
             self.zen_peek = false;
             self.sync_peek();
@@ -4460,11 +4474,13 @@ return window.__lnrFindIdx+"/"+count;
             f.ruang = target_ruang;
         }
         let mut active_moved = false;
+        let mut split_cleared = false;
         for (i, t) in self.tabs.iter_mut().enumerate() {
             if t.folder_id == folder_id && t.ruang == old_ruang {
                 if self.split_tab_id == Some(t.id) {
                     self.split_tab_id = None;
                     self.split_dragging = false;
+                    split_cleared = true;
                 }
                 if let Some(view) = t.view.take() {
                     view.close();
@@ -4478,6 +4494,8 @@ return window.__lnrFindIdx+"/"+count;
         }
         if active_moved {
             self.switch_ruang(target_ruang);
+        } else if split_cleared {
+            self.layout_children();
         }
         self.dirty = true;
         self.invalidate_chrome();
@@ -5195,21 +5213,35 @@ return window.__lnrFindIdx+"/"+count;
             let _ = SetTimer(Some(self.hwnd), LINK_PEEK_LEAVE_TIMER_ID, tick_ms, None);
         }
 
-        if need_fetch && ui::link_peek_view::try_acquire_fetch_slot() {
-            let target_hwnd_val = self.hwnd.0 as usize;
-            let is_en = self.language.is_en();
-            let block_trackers = self.block_trackers;
-            std::thread::spawn(move || {
-                let _guard = ui::link_peek_view::FetchSlotGuard;
-                let meta = ui::link_peek_view::fetch_link_meta(&clean, is_en, seq, block_trackers);
-                if let Ok(mut slot) = LINK_PEEK_META_RESULT.lock() {
-                    if slot.as_ref().is_none_or(|(prev, _)| seq >= *prev) {
-                        *slot = Some((seq, meta));
+        if need_fetch {
+            if ui::link_peek_view::try_acquire_fetch_slot() {
+                let target_hwnd_val = self.hwnd.0 as usize;
+                let is_en = self.language.is_en();
+                let block_trackers = self.block_trackers;
+                std::thread::spawn(move || {
+                    let _guard = ui::link_peek_view::FetchSlotGuard;
+                    let meta =
+                        ui::link_peek_view::fetch_link_meta(&clean, is_en, seq, block_trackers);
+                    if let Ok(mut slot) = LINK_PEEK_META_RESULT.lock() {
+                        if slot.as_ref().is_none_or(|(prev, _)| seq >= *prev) {
+                            *slot = Some((seq, meta));
+                        }
                     }
+                    let hwnd = HWND(target_hwnd_val as *mut core::ffi::c_void);
+                    webview::post_panel_message(hwnd, "peek:meta_ready".to_string());
+                });
+            } else {
+                self.link_peek_loading = false;
+                self.link_peek_meta.desc = self
+                    .tr(
+                        "Pratinjau sibuk — arahkan ulang sebentar lagi atau klik Buka Tab.",
+                        "Preview busy — hover again shortly or click Open Tab.",
+                    )
+                    .to_string();
+                unsafe {
+                    let _ = InvalidateRect(Some(h), None, false);
                 }
-                let hwnd = HWND(target_hwnd_val as *mut core::ffi::c_void);
-                webview::post_panel_message(hwnd, "peek:meta_ready".to_string());
-            });
+            }
         }
     }
 
@@ -5386,7 +5418,7 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if let Some(ref pv) = self.ext_popover_view {
-            let c = theme::colors(self.theme);
+            let c = self.active_colors();
             pv.set_default_bg(c.bar);
             pv.set_html(&crate::panel_ui::render_ext_popover_html(self));
         }
@@ -8795,7 +8827,7 @@ extern "system" fn link_peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_ACTIVATE => {
-                if (wparam.0 & 0xFFFF) == 0 {
+                if (wparam.0 & 0xFFFF) == 0 && !app.link_peek_pinned {
                     webview::post_panel_message(app.hwnd, "peek:close".to_string());
                 }
                 LRESULT(0)
@@ -8974,6 +9006,9 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 }
                 let lay = ui::layout_peek(app);
                 if lay.sidebar_scroll_max > 0 {
+                    if matches!(app.edit_mode, EditMode::RenameFolder(_)) {
+                        app.end_edit();
+                    }
                     app.sidebar_scroll =
                         (app.sidebar_scroll - delta / 2).clamp(0, lay.sidebar_scroll_max);
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -9489,6 +9524,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     .map(|r| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
                     .unwrap_or(false);
                 if in_sidebar && lay.sidebar_scroll_max > 0 {
+                    if matches!(app.edit_mode, EditMode::RenameFolder(_)) {
+                        app.end_edit();
+                    }
                     app.sidebar_scroll =
                         (app.sidebar_scroll - delta / 2).clamp(0, lay.sidebar_scroll_max);
                     app.invalidate_chrome();

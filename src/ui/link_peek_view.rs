@@ -391,11 +391,33 @@ pub fn hit_test_card(lay: &PeekCardLayout, x: i32, y: i32) -> PeekBtn {
 }
 
 /// Cek apakah host adalah alamat lokal/intranet/privat (blokir SSRF di semua hop).
+fn is_private_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || (o[0] == 100 && (64..=127).contains(&o[1])) // CGNAT 100.64.0.0/10
+}
+
+fn is_numeric_ipv4_label(lbl: &str) -> bool {
+    if lbl.is_empty() {
+        return false;
+    }
+    if let Some(hex) = lbl.strip_prefix("0x").or_else(|| lbl.strip_prefix("0X")) {
+        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    } else {
+        lbl.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
 pub fn is_private_or_local_host(host: &str) -> bool {
     let h = host
         .trim()
         .trim_start_matches('[')
         .trim_end_matches(']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
     if h.is_empty()
         || h == "localhost"
@@ -408,28 +430,20 @@ pub fn is_private_or_local_host(host: &str) -> bool {
     }
     if let Ok(ip) = h.parse::<std::net::IpAddr>() {
         return match ip {
-            std::net::IpAddr::V4(v4) => {
-                let o = v4.octets();
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-                    || (o[0] == 100 && (64..=127).contains(&o[1])) // CGNAT 100.64.0.0/10
-            }
+            std::net::IpAddr::V4(v4) => is_private_ipv4(v4),
             std::net::IpAddr::V6(v6) => {
                 let seg = v6.segments();
                 v6.is_loopback()
                     || v6.is_unspecified()
                     || (seg[0] & 0xfe00) == 0xfc00 // fc00::/7 ULA
                     || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
-                    || v6
-                        .to_ipv4_mapped()
-                        .is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local())
+                    || v6.to_ipv4_mapped().is_some_and(is_private_ipv4)
             }
         };
     }
-    false
+    // Blokir notasi IPv4 alternatif (desimal 2130706433, hex 0x7f000001, shorthand 127.1).
+    let parts: Vec<&str> = h.split('.').collect();
+    !parts.is_empty() && parts.len() <= 4 && parts.iter().all(|p| is_numeric_ipv4_label(p))
 }
 
 /// Evaluasi keamanan URL (Punycode `xn--`, `@` di authority, IP publik mentah, port non-standar, >4 label subdomain, HTTP).
@@ -976,7 +990,7 @@ pub fn paint_card(
         let _ = SetTextColor(mem, colorref(if reader_expanded { c.text } else { c.dim }));
         let mut d_w: Vec<u16> = body_str.encode_utf16().collect();
         let mut d_r = lay.desc_r;
-        if reader_expanded && ctx.read_scroll > 0 {
+        if reader_expanded {
             let _ = IntersectClipRect(mem, d_r.left, d_r.top, d_r.right, d_r.bottom);
             d_r.top -= ctx.read_scroll;
             d_r.bottom += s(600, dpi);
@@ -1072,8 +1086,9 @@ pub fn paint_card(
                     (c.bar, c.bar, c.dim)
                 }
             } else if primary || (kind == PeekBtn::ToggleRead && reader_expanded) {
+                let hover_fill = theme::mix_rgb(c.accent, c.on_accent, 0.14);
                 (
-                    if is_hover { c.grad_b } else { c.accent },
+                    if is_hover { hover_fill } else { c.accent },
                     c.accent,
                     c.on_accent,
                 )

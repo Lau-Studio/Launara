@@ -112,15 +112,17 @@ pub fn render_pet_popover_html(app: &App) -> String {
                         SmartClipKind::MathResult(val) => (
                             String::new(),
                             format!(
-                                "<button class='btn primary' style='padding:4px 7px' onclick=\"send('pet:clip:copy_val:{}')\" title='Salin hasil'>= {}</button>",
+                                "<button class='btn primary' style='padding:4px 7px' onclick=\"send('pet:clip:copy_val:{}')\" title='{}'>= {}</button>",
                                 esc(&val),
+                                if id_lang { "Salin hasil" } else { "Copy result" },
                                 esc(&val)
                             ),
                         ),
                         SmartClipKind::Url(_) => (
                             String::new(),
                             format!(
-                                "<button class='btn ghost' style='padding:4px 7px' onclick=\"send('pet:clip:open:{i}')\" title='Buka tab'>↗</button>"
+                                "<button class='btn ghost' style='padding:4px 7px' onclick=\"send('pet:clip:open:{i}')\" title='{}'>↗</button>",
+                                if id_lang { "Buka tab" } else { "Open tab" }
                             ),
                         ),
                         SmartClipKind::Plain => (String::new(), String::new()),
@@ -192,7 +194,7 @@ pub fn render_pet_popover_html(app: &App) -> String {
                 };
                 format!(
                     "<div class='sec-head' style='margin-top:8px'><span>{note_lbl}</span></div>\
-                     <textarea id='pnote' rows='2' placeholder='{note_ph}' oninput='debouncedNote(this.value)'>{}</textarea>{ai_block}",
+                     <textarea id='pnote' rows='2' placeholder='{note_ph}' oninput='debouncedNote(this.value)' onblur='flushNote(this.value)'>{}</textarea>{ai_block}",
                     esc(&app.pet.data.note)
                 )
             };
@@ -448,7 +450,7 @@ pub fn render_pet_popover_html(app: &App) -> String {
          function addRem(e){{e.preventDefault();var t=document.getElementById('rt').value.trim();var m=parseInt(document.getElementById('rm').value,10)||10;if(t)send('pet:timer:add:'+m+':'+t);return false;}}\
          function setScaleBtn(pct){{var r=document.getElementById('srange');if(r)r.value=pct;var s=document.getElementById('spct');if(s)s.textContent=pct+'%';send('pet:scale_commit:'+(pct/100));}}\
          function filterClips(q){{q=(q||'').toLowerCase();document.querySelectorAll('.clip-item').forEach(function(el){{el.style.display=!q||(el.dataset.q||'').indexOf(q)>=0?'':'none';}});}}\
-         var _nt=null;function debouncedNote(v){{clearTimeout(_nt);_nt=setTimeout(function(){{send('pet:note:'+v);}},420);}}\
+         var _nt=null;function debouncedNote(v){{clearTimeout(_nt);_nt=setTimeout(function(){{send('pet:note:'+v);}},420);}}function flushNote(v){{clearTimeout(_nt);send('pet:note:'+v);}}\
          window.__petPomo=function(txt){{var el=document.getElementById('pomo_rem');if(el)el.textContent=txt;}};\
          </script></body></html>",
         t0 = if tab == 0 { "on" } else { "" },

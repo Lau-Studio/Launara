@@ -274,7 +274,7 @@ pub fn pet_metrics(pet_scale: f32) -> PetMetrics {
     let arc_y = radial_outer + 34.0;
     let feet_y = arc_y + sprite_size * 0.62;
     let center_y = feet_y - sprite_size * 0.50;
-    let win_h = feet_y + 18.0;
+    let win_h = (feet_y + 18.0).max(arc_y + radial_outer + 12.0);
     PetMetrics {
         win_w,
         win_h,

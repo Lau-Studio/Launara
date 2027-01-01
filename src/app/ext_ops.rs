@@ -268,7 +268,7 @@ impl App {
             if let Ok(view) =
                 webview::attach_url_popup_window(&env, popup_hwnd, &u, Some(&prof), self.is_private)
             {
-                view.set_default_bg(theme::colors(self.theme).bar);
+                view.set_default_bg(self.active_colors().bar);
                 view.set_bounds(rc);
                 let boxed = Box::into_raw(Box::new(view));
                 SetWindowLongPtrW(popup_hwnd, GWLP_USERDATA, boxed as isize);

@@ -603,6 +603,9 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
                     .filter(|&&i| !app.tabs[i].pinned && app.tabs[i].folder_id == f.id)
                     .count() as i32;
                 folder_h_total += cnt * s(32);
+                if cnt > 0 {
+                    folder_h_total += s(5);
+                }
             }
         }
         y += s(20)
@@ -2582,8 +2585,10 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 .map(|png| p.favicon(&t_host, png, &fav_img, fav_alpha))
                 .unwrap_or(false);
             if !drew_fav {
-                p.round_fill(&fav, 5.0, if active { c.deep } else { c.hover });
-                let fav_color = if tab.state == TabState::Awake {
+                p.round_fill(&fav, 5.0, if active { c.accent } else { c.hover });
+                let fav_color = if active {
+                    c.on_accent
+                } else if tab.state == TabState::Awake {
                     c.text
                 } else {
                     theme::lerp(c.dim, c.bar, 0.35)
@@ -3355,14 +3360,14 @@ fn draw_panel(p: &mut Painter, app: &App, lay: &Layout, c: &Colors) {
 
     if let Some(r) = lay.panel_ai_send {
         let hover = app.hover == Hit::PanelAiSend;
-        p.gradient_round(&r, 6.0, c.deep, c.grad_a);
+        p.round_fill(&r, 6.0, c.accent);
         if hover {
-            p.round_fill_alpha(&r, 6.0, 0xffffff, 0.12);
+            p.round_fill_alpha(&r, 6.0, c.on_accent, 0.14);
         }
         p.text(
             tr(app, "Kirim", "Send"),
             &r,
-            0xffffff,
+            c.on_accent,
             11.5,
             Weight::SemiBold,
             Align::Center,

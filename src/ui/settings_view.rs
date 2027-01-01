@@ -680,7 +680,7 @@ fn setting_toggle(
     } else {
         sw.left + s(11)
     };
-    p.ellipse_fill(knob_x, cy, 7.0, 7.0, if on { 0xffffff } else { c.dim });
+    p.ellipse_fill(knob_x, cy, 7.0, 7.0, if on { c.on_accent } else { c.dim });
 }
 
 /// Miniatur jendela satu tema (bingkai miniatur + nama terpusat di bawah).
@@ -752,6 +752,7 @@ fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_b
         );
         p.gradient_round(&block, tst.r(7.0), tc.grad_a, tc.grad_b);
         if i == crate::theme::ADAPTIVE_THEME_IDX {
+            p.round_fill_alpha(&block, tst.r(7.0), 0x090b10, 0.42);
             p.text(
                 tr(app, "AUTO SITUS", "AUTO SITE"),
                 &block,

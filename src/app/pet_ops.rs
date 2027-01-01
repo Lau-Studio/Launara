@@ -669,7 +669,11 @@ impl App {
                         .replace('%', "%25")
                         .replace('#', "%23")
                         .replace('?', "%3F");
-                    let url = format!("file:///{encoded}");
+                    let url = if let Some(unc) = encoded.strip_prefix("//") {
+                        format!("file://{unc}")
+                    } else {
+                        format!("file:///{encoded}")
+                    };
                     self.new_tab(&url, Origin::Manual, 0);
                     opened += 1;
                 }

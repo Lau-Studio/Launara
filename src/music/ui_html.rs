@@ -172,7 +172,7 @@ fn render_track_card(app: &App, t: &Track) -> String {
 
 pub fn render_music_html(app: &App, full: bool) -> String {
     let en = app.language.is_en();
-    let c = theme::colors(app.theme);
+    let c = app.active_colors();
     let st = theme::style(app.theme);
     let m = &app.music;
     let ambient = m.current.as_ref().map(|t| t.accent_rgb).unwrap_or(c.accent);
@@ -1081,7 +1081,7 @@ window.__lmUiTick = (pos, dur) => {{
 /// Render popup **Dynamic Island v2 Expanded** saat pengguna mengklik pil musik.
 pub fn render_island_popover_html(app: &App) -> String {
     let en = app.language.is_en();
-    let c = theme::colors(app.theme);
+    let c = app.active_colors();
     let st = theme::style(app.theme);
     let m = &app.music;
     let ambient = m.current.as_ref().map(|t| t.accent_rgb).unwrap_or(c.accent);

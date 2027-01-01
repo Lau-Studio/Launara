@@ -11,10 +11,20 @@ pub(super) fn handle_shortcut(app: &mut App, vk: usize) -> bool {
         let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
         let alt = GetKeyState(VK_MENU.0 as i32) < 0;
         let focus = GetFocus();
-        // Esc menutup fullscreen browser / HTML / Pengaturan / fokus chrome.
-        if vk == VK_ESCAPE.0 as usize && app.is_fullscreen() {
-            app.exit_all_fullscreen();
-            return true;
+        // Esc menutup Find Bar / batal edit inline dulu sebelum keluar fullscreen.
+        if vk == VK_ESCAPE.0 as usize {
+            if app.edit_mode == EditMode::Find {
+                app.close_find();
+                return true;
+            }
+            if app.edit_mode != EditMode::Address {
+                app.end_edit();
+                return true;
+            }
+            if app.is_fullscreen() {
+                app.exit_all_fullscreen();
+                return true;
+            }
         }
         if vk == VK_ESCAPE.0 as usize && focus == app.hwnd {
             if crate::webview::is_zap_picker_armed() {

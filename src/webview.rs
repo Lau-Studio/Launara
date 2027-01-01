@@ -367,6 +367,18 @@ pub fn build_site_color_init_js() -> String {
     let nonce = link_peek_nonce();
     format!(
         r#"(function(){{
+if(!window.__launaraBgOpenInit){{
+  window.__launaraBgOpenInit=1;
+  document.addEventListener('mousedown',function(e){{
+    if(e.button===1||(e.button===0&&(e.ctrlKey||e.metaKey))){{
+      if(e.target&&e.target.closest&&e.target.closest('a[href],area[href]')){{
+        if(window.chrome&&window.chrome.webview){{
+          window.chrome.webview.postMessage('bgopen:{nonce:016x}');
+        }}
+      }}
+    }}
+  }},{{capture:true,passive:true}});
+}}
 if(window!==window.top||window.__launaraSiteColorInit)return;
 window.__launaraSiteColorInit=1;
 var last='',tm=null;
@@ -440,15 +452,6 @@ if(document.readyState==='loading'){{
 window.addEventListener('load',function(){{detect(false);sched(500);}},{{once:true}});
 window.addEventListener('popstate',function(){{sched(300);}});
 window.addEventListener('hashchange',function(){{sched(300);}});
-document.addEventListener('mousedown',function(e){{
-  if(e.button===1||(e.button===0&&(e.ctrlKey||e.metaKey))){{
-    if(e.target&&e.target.closest&&e.target.closest('a[href],area[href]')){{
-      if(window.chrome&&window.chrome.webview){{
-        window.chrome.webview.postMessage('bgopen:{nonce:016x}');
-      }}
-    }}
-  }}
-}},{{capture:true,passive:true}});
 }})();"#,
     )
 }
