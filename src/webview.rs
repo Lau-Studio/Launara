@@ -440,6 +440,15 @@ if(document.readyState==='loading'){{
 window.addEventListener('load',function(){{detect(false);sched(500);}},{{once:true}});
 window.addEventListener('popstate',function(){{sched(300);}});
 window.addEventListener('hashchange',function(){{sched(300);}});
+document.addEventListener('mousedown',function(e){{
+  if(e.button===1||(e.button===0&&(e.ctrlKey||e.metaKey))){{
+    if(e.target&&e.target.closest&&e.target.closest('a[href],area[href]')){{
+      if(window.chrome&&window.chrome.webview){{
+        window.chrome.webview.postMessage('bgopen:{nonce:016x}');
+      }}
+    }}
+  }}
+}},{{capture:true,passive:true}});
 }})();"#,
     )
 }
@@ -1316,10 +1325,21 @@ pub fn deny_all_pending_permissions() {
 /// Handler COM berjalan di thread UI yang sama, tetapi URL berupa
 /// String tidak bisa lewat WPARAM/LPARAM, jadi dititipkan di sini
 /// dan diambil app.rs saat pesan EVENT_NEW_WINDOW diproses.
-static NEW_WINDOWS: std::sync::Mutex<Vec<(usize, String)>> = std::sync::Mutex::new(Vec::new());
+static NEW_WINDOWS: std::sync::Mutex<Vec<(usize, String, bool)>> =
+    std::sync::Mutex::new(Vec::new());
 
-/// Ambil semua permintaan jendela baru yang antre.
-pub fn take_new_windows() -> Vec<(usize, String)> {
+/// Stem waktu (ms) klik tengah / Ctrl+klik terakhir di dalam halaman WebView2.
+static LAST_BG_CLICK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn bg_click_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Ambil semua permintaan jendela baru yang antre: `(parent_tab_id, url, in_background)`.
+pub fn take_new_windows() -> Vec<(usize, String, bool)> {
     match NEW_WINDOWS.lock() {
         Ok(mut q) => std::mem::take(&mut *q),
         Err(_) => Vec::new(),
@@ -2302,8 +2322,19 @@ pub fn create_tab_view(
                         }
                         let _ = args.SetHandled(true);
                         if !uri.is_empty() {
+                            let recent_bg = bg_click_now_ms().saturating_sub(
+                                LAST_BG_CLICK_MS.load(std::sync::atomic::Ordering::Relaxed),
+                            ) <= 900;
+                            let mod_bg = {
+                                use windows::Win32::UI::Input::KeyboardAndMouse::{
+                                    GetKeyState, VK_CONTROL, VK_MBUTTON,
+                                };
+                                (GetKeyState(VK_MBUTTON.0 as i32) as u16 & 0x8000) != 0
+                                    || (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0
+                            };
+                            let in_bg = recent_bg || mod_bg;
                             if let Ok(mut q) = NEW_WINDOWS.lock() {
-                                q.push((tab_id, uri));
+                                q.push((tab_id, uri, in_bg));
                             }
                             post(EVENT_NEW_WINDOW);
                         }
@@ -2846,6 +2877,9 @@ pub fn create_tab_view(
                                 let _ =
                                     PostMessageW(Some(parent), WM_PANEL_MSG, WPARAM(0), LPARAM(0));
                             }
+                        } else if s == format!("bgopen:{:016x}", link_peek_nonce()) {
+                            LAST_BG_CLICK_MS
+                                .store(bg_click_now_ms(), std::sync::atomic::Ordering::Relaxed);
                         } else if let Some(hex) =
                             s.strip_prefix(&format!("sitecolor:{:016x}:", link_peek_nonce()))
                         {

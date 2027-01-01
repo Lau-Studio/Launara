@@ -2565,33 +2565,163 @@ pub fn render_folder_menu_html(app: &App, folder_id: usize) -> String {
     let Some(folder) = app.folders.iter().find(|f| f.id == folder_id) else {
         return popover_shell_html(app, "");
     };
+    let members: Vec<&crate::app::Tab> = app
+        .tabs
+        .iter()
+        .filter(|t| t.ruang == folder.ruang && !t.pinned && t.folder_id == folder_id)
+        .collect();
+    let audio_members: Vec<&&crate::app::Tab> = members
+        .iter()
+        .filter(|t| t.playing_audio || t.muted)
+        .collect();
+    let has_audio = !audio_members.is_empty();
+    let all_muted = has_audio && audio_members.iter().all(|t| t.muted);
+
+    let newtab_lbl = if en {
+        "New tab in folder"
+    } else {
+        "Tab baru di folder"
+    };
     let toggle_lbl = match (folder.collapsed, en) {
         (true, true) => "Expand folder",
         (true, false) => "Buka folder",
         (false, true) => "Collapse folder",
-        (false, false) => "Tutup folder",
+        (false, false) => "Lipat folder",
     };
     let rename_lbl = if en {
         "Rename folder"
     } else {
         "Ganti nama folder"
     };
+    let sleep_lbl = if en {
+        "Sleep tabs in folder (Save RAM)"
+    } else {
+        "Tidurkan tab folder (Hemat RAM)"
+    };
+    let mute_lbl = match (all_muted, en) {
+        (true, true) => "Unmute folder audio",
+        (true, false) => "Nyalakan suara folder",
+        (false, true) => "Mute folder audio",
+        (false, false) => "Bisukan suara folder",
+    };
     let color_lbl = if en { "Folder Color" } else { "Warna Folder" };
     let delete_lbl = if en {
-        "Delete folder (keep tabs)"
+        "Ungroup folder (keep tabs)"
     } else {
-        "Hapus folder (simpan tab)"
+        "Lepas folder (simpan tab)"
     };
-    let body = format!(
-        r#"<div class="mi" onclick="send('fm:toggle:{folder_id}')"><span>{toggle_lbl}</span></div>
+    let closeall_lbl = if en {
+        "Close all tabs in folder"
+    } else {
+        "Tutup semua tab folder"
+    };
+
+    let mut body = format!(
+        r#"<div class="mi" onclick="send('fm:newtab:{folder_id}')"><span>{newtab_lbl}</span></div>
+<div class="mi" onclick="send('fm:toggle:{folder_id}')"><span>{toggle_lbl}</span></div>
 <div class="mi" onclick="send('fm:rename:{folder_id}')"><span>{rename_lbl}</span></div>
+<div class="sep"></div>
+<div class="mi" onclick="send('fm:sleep:{folder_id}')"><span>{sleep_lbl}</span></div>"#
+    );
+    if has_audio {
+        body.push_str(&format!(
+            r#"
+<div class="mi" onclick="send('fm:mute:{folder_id}')"><span>{mute_lbl}</span></div>"#
+        ));
+    }
+    let other_ruangs: Vec<_> = app
+        .ruangs
+        .iter()
+        .filter(|r| r.id != folder.ruang)
+        .take(4)
+        .collect();
+    if !other_ruangs.is_empty() {
+        let move_hdr = if en {
+            "Move to Space"
+        } else {
+            "Pindah ke Ruang"
+        };
+        body.push_str(&format!(
+            r#"
+<div class="sep"></div>
+<div class="grp-lbl">{move_hdr}</div>"#
+        ));
+        for rg in other_ruangs {
+            let rname = esc(&rg.name);
+            let rid = rg.id;
+            body.push_str(&format!(
+                r#"
+<div class="mi" onclick="send('fm:move:{folder_id}:{rid}')"><span>{rname}</span></div>"#
+            ));
+        }
+    }
+    let icon_lbl = if en { "Folder Icon" } else { "Ikon Folder" };
+    let icon_items: [(u8, &str, &str, &str); 10] = [
+        (0, "Folder", "Folder", "<path d='M2 4.5h4.2l1.4 1.5H14v7H2z'/>"),
+        (1, "Bintang", "Star", "<path d='M8 2l1.8 3.7L14 6.3l-3 2.9.7 4.1L8 11.4 4.3 13.3l.7-4.1-3-2.9 4.2-.6z'/>"),
+        (2, "Kilau", "Sparkle", "<path d='M8 1.8L9.6 6.4 14.2 8 9.6 9.6 8 14.2 6.4 9.6 1.8 8 6.4 6.4z'/>"),
+        (3, "Musik", "Music", "<path d='M6 12.2V4.5l7-1.5v7.7'/><circle cx='4.5' cy='12.2' r='1.5'/><circle cx='11.5' cy='10.7' r='1.5'/>"),
+        (4, "Catatan", "Notes", "<rect x='3' y='2.5' width='10' height='11' rx='2'/><path d='M5.5 6h5M5.5 9h5'/>"),
+        (5, "Waktu", "Clock", "<circle cx='8' cy='8' r='5.8'/><path d='M8 4.8V8l2.4 1.6'/>"),
+        (6, "Pantau", "Watch", "<path d='M1.8 8s2.4-4 6.2-4 6.2 4 6.2 4-2.4 4-6.2 4-6.2-4-6.2-4z'/><circle cx='8' cy='8' r='1.6'/>"),
+        (7, "Perisai", "Shield", "<path d='M8 2.2l5 2v3.6c0 3-2.1 5.2-5 6-2.9-.8-5-3-5-6V4.2z'/>"),
+        (8, "Daun", "Leaf", "<path d='M13 3C7 3 3.5 6.5 3.5 12.5c6 0 9.5-3.5 9.5-9.5z'/><path d='M3.5 12.5L9 7'/>"),
+        (9, "Pin", "Pin", "<path d='M9.5 2.5l4 4-2.2 2.2.8 3.2-2.6-2.6-4.5 4.2 4.2-4.5-2.6-2.6 3.2.8z'/>"),
+    ];
+    let mut icons_html = String::from(
+        "<div style=\"display:grid;grid-template-columns:repeat(5,1fr);gap:4px;padding:2px 6px 4px\">",
+    );
+    for (idx, id_t, en_t, svg_inner) in icon_items {
+        let title = if en { en_t } else { id_t };
+        let active_st = if folder.icon == idx {
+            "background:var(--hover);border-color:var(--accent);color:var(--text)"
+        } else {
+            "background:transparent;border-color:transparent;color:var(--muted)"
+        };
+        icons_html.push_str(&format!(
+            "<button title=\"{title}\" onclick=\"send('fm:icon:{folder_id}:{idx}')\" style=\"height:26px;border-radius:6px;border:1px solid transparent;cursor:pointer;display:flex;align-items:center;justify-content:center;{active_st}\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{svg_inner}</svg></button>"
+        ));
+    }
+    icons_html.push_str("</div>");
+    let emoji_items: [(u8, &str); 10] = [
+        (10, "📁"),
+        (11, "⭐"),
+        (12, "💻"),
+        (13, "🎵"),
+        (14, "📚"),
+        (15, "🎮"),
+        (16, "🔥"),
+        (17, "💼"),
+        (18, "❤️"),
+        (19, "🌐"),
+    ];
+    icons_html.push_str(
+        "<div style=\"display:grid;grid-template-columns:repeat(5,1fr);gap:4px;padding:0 6px 4px\">",
+    );
+    for (idx, em) in emoji_items {
+        let active_st = if folder.icon == idx {
+            "background:var(--hover);border-color:var(--accent)"
+        } else {
+            "background:transparent;border-color:transparent"
+        };
+        icons_html.push_str(&format!(
+            "<button onclick=\"send('fm:icon:{folder_id}:{idx}')\" style=\"height:26px;border-radius:6px;border:1px solid transparent;cursor:pointer;font-size:13px;line-height:1;display:flex;align-items:center;justify-content:center;{active_st}\">{em}</button>"
+        ));
+    }
+    icons_html.push_str("</div>");
+
+    body.push_str(&format!(
+        r#"
 <div class="sep"></div>
 <div class="grp-lbl">{color_lbl}</div>
 {}
+<div class="grp-lbl">{icon_lbl}</div>
+{icons_html}
 <div class="sep"></div>
-<div class="mi danger" onclick="send('fm:delete:{folder_id}')"><span>{delete_lbl}</span></div>"#,
+<div class="mi" onclick="send('fm:delete:{folder_id}')"><span>{delete_lbl}</span></div>
+<div class="mi danger" onclick="send('fm:closeall:{folder_id}')"><span>{closeall_lbl}</span></div>"#,
         render_group_dots(folder.color, &format!("fm:color:{folder_id}:"), en),
-    );
+    ));
     popover_shell_html(app, &body)
 }
 

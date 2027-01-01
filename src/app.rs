@@ -524,7 +524,7 @@ pub struct App {
     /// Jendela overlay sidebar peek transparan + DWM Acrylic blur di mode FullScreen
     /// (melayang di atas halaman WebView2 tanpa menggeser halaman web).
     peek_hwnd: HWND,
-    peek_shown: bool,
+    pub peek_shown: bool,
     edit_in_peek: bool,
     /// Kontainer anak untuk WebView2 tab.
     content_host: HWND,
@@ -1269,6 +1269,7 @@ impl App {
                     apply_acrylic_blur(self.peek_hwnd, self.peek_acrylic_abgr());
                     let _ = ShowWindow(self.peek_hwnd, SW_SHOWNOACTIVATE);
                     self.peek_shown = true;
+                    self.sync_peek_top_bar();
                 }
                 if self.peek_anim < 1.0 {
                     if !self.peek_anim_running {
@@ -1322,6 +1323,23 @@ impl App {
         self.zen_peek = false;
         self.zen_edge_ticks = 0;
         self.zen_leave_ticks = 0;
+        self.sync_peek_top_bar();
+    }
+
+    /// Sembunyikan/tampilkan Win32 EDIT di baris atas utama saat overlay peek aktif
+    /// supaya tidak ada teks address bar terpotong di belakang sidebar peek.
+    fn sync_peek_top_bar(&self) {
+        if self.edit.is_invalid() || self.settings_open || self.firstrun_open {
+            return;
+        }
+        if self.edit_mode == EditMode::Address {
+            let hide =
+                self.zen_mode || (self.peek_shown && !self.sidebar_open && !self.address_focused);
+            unsafe {
+                let _ = ShowWindow(self.edit, if hide { SW_HIDE } else { SW_SHOW });
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
     }
 
     fn on_peek_anim_timer(&mut self) {
@@ -1341,6 +1359,7 @@ impl App {
             self.peek_anim = 0.0;
             self.peek_cur_w = 0;
             self.peek_shown = false;
+            self.sync_peek_top_bar();
             return;
         }
         let lay = ui::layout_peek(self);
@@ -3094,10 +3113,10 @@ return window.__lnrFindIdx+"/"+count;
             EditMode::Address => lay.address,
             EditMode::PromptBody | EditMode::AiResult | EditMode::PromptVersionView => lay.address,
         };
-        let inset = if self.edit_mode == EditMode::Address {
-            s(34)
-        } else {
-            s(10)
+        let inset = match self.edit_mode {
+            EditMode::Address => s(34),
+            EditMode::RenameFolder(_) => s(34),
+            _ => s(10),
         };
         // Sisi kanan address pill menyisakan tempat chip Tujuan
         // dan bintang bookmark supaya teks tidak menimpanya.
@@ -3127,7 +3146,8 @@ return window.__lnrFindIdx+"/"+count;
                     SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
                 }
                 let hide_single_edit = self.edit_mode.is_multi()
-                    || (self.zen_mode
+                    || ((self.zen_mode
+                        || (self.peek_shown && !self.sidebar_open && !self.address_focused))
                         && !self.settings_open
                         && !self.firstrun_open
                         && self.edit_mode == EditMode::Address);
@@ -3358,19 +3378,36 @@ return window.__lnrFindIdx+"/"+count;
     /// Buka tab baru di ruang aktif dan jadikan aktif, mencatat
     /// asal-usulnya untuk Jejak Tab. `parent` = id tab induk bila ada.
     fn new_tab(&mut self, url: &str, origin: Origin, parent: usize) {
+        self.new_tab_in_folder(url, origin, parent, 0, true);
+    }
+
+    /// Buka tab baru di ruang aktif, opsional langsung masuk `folder_id` dan
+    /// opsional tetap di latar belakang (`switch_to = false`, mis. klik tengah mouse).
+    pub fn new_tab_in_folder(
+        &mut self,
+        url: &str,
+        origin: Origin,
+        parent: usize,
+        folder_id: usize,
+        switch_to: bool,
+    ) {
         if self.creating {
             return;
         }
-        self.disarm_and_cleanup_zap_silent();
+        if switch_to {
+            self.disarm_and_cleanup_zap_silent();
+            if self.edit_mode == EditMode::Purpose {
+                self.end_edit();
+            }
+        }
         let url_owned = self.apply_privacy(url);
         let url = &url_owned;
-        if self.edit_mode == EditMode::Purpose {
-            self.end_edit();
-        }
         let id = self.next_id;
         self.next_id += 1;
-        if let Some(prev) = self.tabs.get_mut(self.active) {
-            prev.last_active = Instant::now();
+        if switch_to {
+            if let Some(prev) = self.tabs.get_mut(self.active) {
+                prev.last_active = Instant::now();
+            }
         }
         let (parent_url, parent_title) = if parent != 0 {
             match self.record_snapshot(parent) {
@@ -3379,6 +3416,21 @@ return window.__lnrFindIdx+"/"+count;
             }
         } else {
             (String::new(), String::new())
+        };
+        let valid_folder = if folder_id != 0
+            && self
+                .folders
+                .iter()
+                .any(|f| f.id == folder_id && f.ruang == self.active_ruang)
+        {
+            if switch_to {
+                if let Some(f) = self.folders.iter_mut().find(|f| f.id == folder_id) {
+                    f.collapsed = false;
+                }
+            }
+            folder_id
+        } else {
+            0
         };
         let default_zoom_f = self.default_zoom_factor();
         self.tabs.push(Tab {
@@ -3402,20 +3454,25 @@ return window.__lnrFindIdx+"/"+count;
             muted: false,
             pinned: false,
             group_color: 0,
-            folder_id: 0,
+            folder_id: valid_folder,
             burn: false,
             showing_error: false,
             site_color: None,
         });
-        self.active = self.tabs.len() - 1;
-        self.last_tab_per_ruang.insert(self.active_ruang, id);
-        self.create_view(self.active);
+        let new_idx = self.tabs.len() - 1;
+        if switch_to {
+            self.active = new_idx;
+            self.last_tab_per_ruang.insert(self.active_ruang, id);
+        }
+        self.create_view(new_idx);
         self.dirty = true;
-        self.set_address_text(if url == crate::home_page::HOME_URL {
-            ""
-        } else {
-            url
-        });
+        if switch_to {
+            self.set_address_text(if url == crate::home_page::HOME_URL {
+                ""
+            } else {
+                url
+            });
+        }
         self.layout_children();
         self.invalidate();
     }
@@ -4172,6 +4229,7 @@ return window.__lnrFindIdx+"/"+count;
             name: name.clone(),
             color: 0,
             collapsed: false,
+            icon: 0,
         });
         self.dirty = true;
         self.start_edit(EditMode::RenameFolder(id), &name, 0);
@@ -4197,6 +4255,7 @@ return window.__lnrFindIdx+"/"+count;
             name: name.clone(),
             color: 0,
             collapsed: false,
+            icon: 0,
         });
         if let Some(t) = self.tabs.get_mut(tab_idx) {
             t.pinned = false;
@@ -4244,6 +4303,250 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
+    pub fn set_folder_icon(&mut self, folder_id: usize, icon: u8) {
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == folder_id) {
+            f.icon = icon.min(19);
+            self.dirty = true;
+            self.invalidate_chrome();
+        }
+    }
+
+    pub fn start_rename_folder(&mut self, folder_id: usize) {
+        if !self.sidebar_open && !self.zen_mode {
+            self.sidebar_open = true;
+            self.zen_peek = false;
+            self.sync_peek();
+        }
+        if let Some(name) = self
+            .folders
+            .iter()
+            .find(|f| f.id == folder_id)
+            .map(|f| f.name.clone())
+        {
+            self.start_edit(EditMode::RenameFolder(folder_id), &name, 0);
+        }
+    }
+
+    pub fn new_tab_in_folder_home(&mut self, folder_id: usize) {
+        let home = self.home_url();
+        self.new_tab_in_folder(&home, Origin::Manual, 0, folder_id, true);
+    }
+
+    pub fn sleep_folder_tabs(&mut self, folder_id: usize) {
+        let targets: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| {
+                *i != self.active
+                    && t.folder_id == folder_id
+                    && t.state == TabState::Awake
+                    && t.view.is_some()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let count = targets.len();
+        for idx in targets {
+            self.sleep_tab(idx);
+        }
+        if count > 0 {
+            let msg = if self.language.is_en() {
+                format!("Slept {count} tab(s) in folder")
+            } else {
+                format!("{count} tab folder ditidurkan (Hemat RAM)")
+            };
+            self.toast(msg);
+        } else {
+            self.toast(
+                self.tr(
+                    "Tidak ada tab lain yang aktif di folder ini",
+                    "No other active tabs in this folder",
+                )
+                .to_string(),
+            );
+        }
+        self.invalidate_chrome();
+    }
+
+    pub fn toggle_mute_folder(&mut self, folder_id: usize) {
+        let indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.folder_id == folder_id && !t.pinned)
+            .map(|(i, _)| i)
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        let audio_indices: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| self.tabs[i].playing_audio || self.tabs[i].muted)
+            .collect();
+        let check = if audio_indices.is_empty() {
+            &indices
+        } else {
+            &audio_indices
+        };
+        let all_muted = check.iter().all(|&i| self.tabs[i].muted);
+        let new_muted = !all_muted;
+        for i in indices {
+            if let Some(t) = self.tabs.get_mut(i) {
+                t.muted = new_muted;
+                if let Some(view) = &t.view {
+                    view.set_muted(new_muted);
+                }
+            }
+        }
+        self.dirty = true;
+        self.invalidate_chrome();
+    }
+
+    pub fn close_folder_tabs(&mut self, folder_id: usize) {
+        // Tutup dari indeks terbesar agar indeks lebih kecil tidak bergeser.
+        let mut indices: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.folder_id == folder_id && !t.pinned)
+            .map(|(i, _)| i)
+            .collect();
+        indices.sort_unstable_by(|a, b| b.cmp(a));
+        for idx in indices {
+            self.close_tab(idx);
+        }
+        self.folders.retain(|f| f.id != folder_id);
+        self.dirty = true;
+        self.invalidate_chrome();
+    }
+
+    pub fn move_folder_to_ruang(&mut self, folder_id: usize, target_ruang: usize) {
+        if !self.ruangs.iter().any(|r| r.id == target_ruang) {
+            return;
+        }
+        let Some(old_ruang) = self
+            .folders
+            .iter()
+            .find(|f| f.id == folder_id)
+            .map(|f| f.ruang)
+        else {
+            return;
+        };
+        if old_ruang == target_ruang {
+            return;
+        }
+        if let Some(f) = self.folders.iter_mut().find(|f| f.id == folder_id) {
+            f.ruang = target_ruang;
+        }
+        let mut active_moved = false;
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            if t.folder_id == folder_id && t.ruang == old_ruang {
+                if self.split_tab_id == Some(t.id) {
+                    self.split_tab_id = None;
+                    self.split_dragging = false;
+                }
+                if let Some(view) = t.view.take() {
+                    view.close();
+                }
+                t.state = TabState::Discarded;
+                t.ruang = target_ruang;
+                if i == self.active {
+                    active_moved = true;
+                }
+            }
+        }
+        if active_moved {
+            self.switch_ruang(target_ruang);
+        }
+        self.dirty = true;
+        self.invalidate_chrome();
+    }
+
+    /// Kelompokkan tab tidak terkelompok di ruang aktif yang berbagi domain sama (>= 2 tab)
+    /// ke dalam folder masing-masing bernama domainnya.
+    pub fn auto_group_tabs_by_domain(&mut self) {
+        use std::collections::BTreeMap;
+        let is_peek = self.peek_shown && !self.sidebar_open;
+        let before = self.snapshot_tab_tops(is_peek);
+
+        let mut by_host: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, t) in self.tabs.iter().enumerate() {
+            if t.ruang != self.active_ruang || t.pinned || t.burn || t.folder_id != 0 {
+                continue;
+            }
+            if let Some(h) = settings::host_of(&t.url) {
+                let clean = h.strip_prefix("www.").unwrap_or(&h).to_string();
+                if !clean.is_empty() {
+                    by_host.entry(clean).or_default().push(i);
+                }
+            }
+        }
+
+        let mut created = 0usize;
+        let mut moved = 0usize;
+        let mut next_col = (self.visible_folders().len() % 5) as u8 + 1;
+
+        for (host, idxs) in by_host {
+            let existing_fid = self
+                .folders
+                .iter()
+                .find(|f| f.ruang == self.active_ruang && f.name.eq_ignore_ascii_case(&host))
+                .map(|f| f.id);
+            let fid = if let Some(eid) = existing_fid {
+                eid
+            } else if idxs.len() >= 2 {
+                let id = self.next_folder_id;
+                self.next_folder_id += 1;
+                self.folders.push(store::TabFolder {
+                    id,
+                    ruang: self.active_ruang,
+                    name: host,
+                    color: next_col,
+                    collapsed: false,
+                    icon: 0,
+                });
+                next_col = if next_col >= 5 { 1 } else { next_col + 1 };
+                created += 1;
+                id
+            } else {
+                continue;
+            };
+            for idx in idxs {
+                if let Some(t) = self.tabs.get_mut(idx) {
+                    t.folder_id = fid;
+                    moved += 1;
+                }
+            }
+        }
+
+        if moved > 0 {
+            self.dirty = true;
+            self.apply_tab_flip(&before, is_peek, None);
+            let msg = if self.language.is_en() {
+                if created > 0 {
+                    format!("Grouped {moved} tabs into {created} folder(s)")
+                } else {
+                    format!("Added {moved} tab(s) to matching domain folders")
+                }
+            } else if created > 0 {
+                format!("{moved} tab dirapikan ke {created} folder domain")
+            } else {
+                format!("{moved} tab dimasukkan ke folder domain yang cocok")
+            };
+            self.toast(msg);
+            self.invalidate_chrome();
+        } else {
+            self.toast(
+                self.tr(
+                    "Belum ada ≥2 tab berdomain sama untuk dikelompokkan",
+                    "Need ≥2 ungrouped tabs from the same domain",
+                )
+                .to_string(),
+            );
+        }
+    }
+
     pub fn delete_folder(&mut self, folder_id: usize) {
         // Jangan pernah tutup tab anggota; cukup keluarkan ke luar folder.
         for t in &mut self.tabs {
@@ -4257,11 +4560,35 @@ return window.__lnrFindIdx+"/"+count;
     }
 
     fn show_folder_context_menu(&mut self, folder_id: usize, client_x: i32, client_y: i32) {
-        if !self.folders.iter().any(|f| f.id == folder_id) {
+        let Some(folder_ruang) = self
+            .folders
+            .iter()
+            .find(|f| f.id == folder_id)
+            .map(|f| f.ruang)
+        else {
             return;
+        };
+        let has_audio = self.tabs.iter().any(|t| {
+            t.ruang == folder_ruang
+                && !t.pinned
+                && t.folder_id == folder_id
+                && (t.playing_audio || t.muted)
+        });
+        let other_ruangs = self
+            .ruangs
+            .iter()
+            .filter(|r| r.id != folder_ruang)
+            .count()
+            .min(4);
+        let mut h_log = 446i32;
+        if has_audio {
+            h_log += 30;
         }
-        let pop_w = self.scale(224);
-        let pop_h = self.scale(216);
+        if other_ruangs > 0 {
+            h_log += 28 + (other_ruangs as i32 * 30);
+        }
+        let pop_w = self.scale(242);
+        let pop_h = self.scale(h_log.min(580));
         let mut pt = POINT {
             x: client_x,
             y: client_y,
@@ -6345,7 +6672,9 @@ return window.__lnrFindIdx+"/"+count;
             Hit::CloseTab(i) => self.close_tab(i),
             Hit::MuteTab(i) => self.toggle_mute_tab(i),
             Hit::FolderHeader(fid) => self.toggle_folder(fid),
+            Hit::FolderNewTab(fid) => self.new_tab_in_folder_home(fid),
             Hit::NewFolder => self.create_empty_folder(),
+            Hit::AutoGroupDomain => self.auto_group_tabs_by_domain(),
             Hit::FindPrev => self.run_find(-1),
             Hit::FindNext => self.run_find(1),
             Hit::FindClose => self.close_find(),
@@ -7148,9 +7477,9 @@ return window.__lnrFindIdx+"/"+count;
             // dibuka sebagai tab biasa; sesi berbagi profil yang
             // sama, jadi login di tab itu berlaku juga di panel.
             if kind == webview::EVENT_NEW_WINDOW {
-                for (from, url) in webview::take_new_windows() {
+                for (from, url, in_bg) in webview::take_new_windows() {
                     if from == AI_VIEW_ID {
-                        self.new_tab(&url, Origin::Tautan, 0);
+                        self.new_tab_in_folder(&url, Origin::Tautan, 0, 0, !in_bg);
                     }
                 }
             }
@@ -7300,16 +7629,17 @@ return window.__lnrFindIdx+"/"+count;
             return;
         }
         if kind == webview::EVENT_NEW_WINDOW {
-            // Tautan target baru / Ctrl+klik / window.open dari tab
-            // induk: buka sebagai tab anak di ruang induknya.
+            // Tautan target baru / klik tengah / Ctrl+klik / window.open dari tab induk:
+            // klik tengah & Ctrl+klik membuka di latar belakang tanpa berpindah tab.
             let parent_id = self.tabs[index].id;
             let parent_ruang = self.tabs[index].ruang;
-            for (from, url) in webview::take_new_windows() {
+            let parent_folder = self.tabs[index].folder_id;
+            for (from, url, in_bg) in webview::take_new_windows() {
                 if from == parent_id {
-                    if parent_ruang != self.active_ruang {
+                    if !in_bg && parent_ruang != self.active_ruang {
                         self.switch_ruang(parent_ruang);
                     }
-                    self.new_tab(&url, Origin::Tautan, parent_id);
+                    self.new_tab_in_folder(&url, Origin::Tautan, parent_id, parent_folder, !in_bg);
                 }
             }
             return;
@@ -8547,11 +8877,25 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 app.invalidate();
                 LRESULT(0)
             }
+            WM_LBUTTONDBLCLK => {
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                if let Hit::FolderHeader(fid) = ui::peek_hit_test(app, x, y) {
+                    app.toggle_folder(fid);
+                    app.start_rename_folder(fid);
+                }
+                LRESULT(0)
+            }
             WM_MBUTTONDOWN => {
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
                 match ui::peek_hit_test(app, x, y) {
                     Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => app.close_tab(i),
+                    Hit::Bookmark(i) => {
+                        if let Some(url) = app.bookmarks.get(i).map(|b| b.url.clone()) {
+                            app.new_tab_in_folder(&url, Origin::Bookmark, 0, 0, false);
+                        }
+                    }
                     _ => {}
                 }
                 LRESULT(0)
@@ -8563,7 +8907,7 @@ extern "system" fn peek_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => {
                         app.show_tab_context_menu(i, x, y);
                     }
-                    Hit::FolderHeader(fid) => {
+                    Hit::FolderHeader(fid) | Hit::FolderNewTab(fid) => {
                         app.show_folder_context_menu(fid, x, y);
                     }
                     _ => {}
@@ -9022,19 +9366,34 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => {
                         app.show_tab_context_menu(i, x, y);
                     }
-                    Hit::FolderHeader(fid) => {
+                    Hit::FolderHeader(fid) | Hit::FolderNewTab(fid) => {
                         app.show_folder_context_menu(fid, x, y);
                     }
                     _ => {}
                 }
                 LRESULT(0)
             }
-            WM_MBUTTONDOWN => {
-                // Klik tengah (middle-click) pada tab menutupnya.
+            WM_LBUTTONDBLCLK => {
                 let x = (lparam.0 & 0xffff) as i16 as i32;
                 let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
-                if let Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) = ui::hit_test(app, x, y) {
-                    app.close_tab(i);
+                if let Hit::FolderHeader(fid) = ui::hit_test(app, x, y) {
+                    app.toggle_folder(fid);
+                    app.start_rename_folder(fid);
+                }
+                LRESULT(0)
+            }
+            WM_MBUTTONDOWN => {
+                // Klik tengah pada tab menutupnya; klik tengah pada bookmark membukanya di latar belakang.
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                match ui::hit_test(app, x, y) {
+                    Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => app.close_tab(i),
+                    Hit::Bookmark(i) => {
+                        if let Some(url) = app.bookmarks.get(i).map(|b| b.url.clone()) {
+                            app.new_tab_in_folder(&url, Origin::Bookmark, 0, 0, false);
+                        }
+                    }
+                    _ => {}
                 }
                 LRESULT(0)
             }
@@ -9741,6 +10100,7 @@ pub fn run() -> Result<(), String> {
         RegisterClassW(&pet_class);
         // Kelas jendela overlay sidebar peek transparan + blur (mode FullScreen).
         let peek_class = WNDCLASSW {
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(peek_proc),
             hInstance: instance,
             lpszClassName: w!("LaunaraPeekWindow"),

@@ -804,20 +804,14 @@ impl App {
             if parts.len() >= 2 {
                 if let Ok(fid) = parts[1].parse::<usize>() {
                     match parts[0] {
+                        "newtab" => self.new_tab_in_folder_home(fid),
                         "toggle" => self.toggle_folder(fid),
-                        "rename" => {
-                            if !self.sidebar_open && !self.zen_mode {
-                                self.sidebar_open = true;
-                                self.zen_peek = false;
-                                self.sync_peek();
-                            }
-                            if let Some(name) = self
-                                .folders
-                                .iter()
-                                .find(|f| f.id == fid)
-                                .map(|f| f.name.clone())
-                            {
-                                self.start_edit(EditMode::RenameFolder(fid), &name, 0);
+                        "rename" => self.start_rename_folder(fid),
+                        "sleep" => self.sleep_folder_tabs(fid),
+                        "mute" => self.toggle_mute_folder(fid),
+                        "move" if parts.len() >= 3 => {
+                            if let Ok(rid) = parts[2].parse::<usize>() {
+                                self.move_folder_to_ruang(fid, rid);
                             }
                         }
                         "color" if parts.len() >= 3 => {
@@ -825,7 +819,13 @@ impl App {
                                 self.set_folder_color(fid, ci);
                             }
                         }
+                        "icon" if parts.len() >= 3 => {
+                            if let Ok(ii) = parts[2].parse::<u8>() {
+                                self.set_folder_icon(fid, ii);
+                            }
+                        }
                         "delete" => self.delete_folder(fid),
+                        "closeall" => self.close_folder_tabs(fid),
                         _ => {}
                     }
                 }

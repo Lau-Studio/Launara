@@ -241,7 +241,7 @@ const BASE_HOVER: u32 = 0x2c2c34;
 const BASE_BORDER_SUBTLE: u32 = 0x30303a;
 const BASE_BORDER_CONTROL: u32 = 0x71717d;
 const BASE_TEXT: u32 = 0xf4f4f6;
-const BASE_DIM: u32 = 0xa8aeb8;
+const BASE_DIM: u32 = 0xb6bcc8;
 
 fn srgb_to_linear_f64(c: u32) -> f64 {
     let v = c as f64 / 255.0;
@@ -290,7 +290,7 @@ pub fn colors(theme: usize) -> Colors {
             frame_inactive: 0x19191c,
             field: 0x27272a,
             text: 0xffffff,
-            dim: 0xa1a1aa,
+            dim: 0xb4b4be,
             hover: 0x3f3f46,
             border_subtle: 0x2e2e33,
             border_control: 0x71717a,
@@ -533,7 +533,7 @@ mod tests {
         assert_eq!(c.bar, 0x111111);
         assert_eq!(c.field, 0x27272a);
         assert_eq!(c.text, 0xffffff);
-        assert_eq!(c.dim, 0xa1a1aa);
+        assert_eq!(c.dim, 0xb4b4be);
         assert_eq!(c.hover, 0x3f3f46);
         assert_eq!(c.accent, 0xe4e4e7);
         assert_eq!(c.deep, 0x3f3f46);

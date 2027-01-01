@@ -62,7 +62,9 @@ pub enum Hit {
     CloseTab(usize),
     MuteTab(usize),
     FolderHeader(usize),
+    FolderNewTab(usize),
     NewFolder,
+    AutoGroupDomain,
     NewTab,
     Back,
     Forward,
@@ -190,10 +192,13 @@ pub struct Layout {
     pub sidebar_fav_header: Option<RECT>,
     pub sidebar_tabs_header: Option<RECT>,
     pub new_folder_btn: Option<RECT>,
+    pub auto_group_btn: Option<RECT>,
     /// (id folder, rect header) untuk folder tab di ruang aktif.
     pub folder_headers: Vec<(usize, RECT)>,
-    /// Garis panduan pohon vertikal untuk folder yang sedang dibuka (x, y_top, y_bot).
-    pub folder_guides: Vec<(i32, i32, i32)>,
+    /// Garis panduan pohon vertikal untuk folder yang sedang dibuka (folder_id, x, y_top, y_bot).
+    pub folder_guides: Vec<(usize, i32, i32, i32)>,
+    /// Kontainer pembungkus halus untuk folder yang sedang dibuka (folder_id, rect).
+    pub folder_containers: Vec<(usize, RECT)>,
     pub sidebar_ruang_header: Option<RECT>,
     pub sidebar_ruang_add: Option<RECT>,
     pub sidebar_ruang_input: Option<RECT>,
@@ -407,7 +412,9 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
     let mut ruang_pills = Vec::new();
     let mut folder_headers = Vec::new();
     let mut folder_guides = Vec::new();
+    let mut folder_containers = Vec::new();
     let mut new_folder_btn = None;
+    let mut auto_group_btn = None;
     let mut sidebar_header = None;
     let mut sidebar_scroll_rect = None;
     let mut sidebar_scroll_max = 0;
@@ -620,7 +627,8 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         }
 
         // Bagian Tab Terbuka (Vertical Tabs + Folder Collapsible)
-        sidebar_tabs_header = Some(rect(sb.left + s(12), y, sb.right - s(30), y + s(18)));
+        sidebar_tabs_header = Some(rect(sb.left + s(12), y, sb.right - s(48), y + s(18)));
+        auto_group_btn = Some(rect(sb.right - s(46), y, sb.right - s(28), y + s(18)));
         new_folder_btn = Some(rect(sb.right - s(26), y, sb.right - s(8), y + s(18)));
         y += s(20);
         for idx in pinned_tabs {
@@ -642,7 +650,12 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
                     }
                 }
                 if had_child {
-                    folder_guides.push((sb.left + s(14), guide_top, y - s(4)));
+                    folder_guides.push((f.id, sb.left + s(15), guide_top, y - s(4)));
+                    folder_containers.push((
+                        f.id,
+                        rect(sb.left + s(5), hdr.top - s(2), sb.right - s(5), y + s(1)),
+                    ));
+                    y += s(5);
                 }
             }
         }
@@ -1096,8 +1109,10 @@ fn layout_inner(app: &App, force_peek: bool) -> Layout {
         sidebar_fav_header,
         sidebar_tabs_header,
         new_folder_btn,
+        auto_group_btn,
         folder_headers,
         folder_guides,
+        folder_containers,
         sidebar_ruang_header,
         sidebar_ruang_add,
         sidebar_ruang_input,
@@ -1337,6 +1352,11 @@ fn hit_test_inner(app: &App, x: i32, y: i32, force_peek: bool) -> Hit {
         .map(|sr| contains(&sr, x, y))
         .unwrap_or(true);
     if in_sb_scroll {
+        if let Some(ag) = lay.auto_group_btn {
+            if contains(&ag, x, y) {
+                return Hit::AutoGroupDomain;
+            }
+        }
         if let Some(nb) = lay.new_folder_btn {
             if contains(&nb, x, y) {
                 return Hit::NewFolder;
@@ -1344,6 +1364,9 @@ fn hit_test_inner(app: &App, x: i32, y: i32, force_peek: bool) -> Hit {
         }
         for (fid, r) in &lay.folder_headers {
             if contains(r, x, y) {
+                if x >= r.right - app.scale(24) {
+                    return Hit::FolderNewTab(*fid);
+                }
                 return Hit::FolderHeader(*fid);
             }
         }
@@ -1485,12 +1508,13 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
         Hit::Tab(i) | Hit::CloseTab(i) | Hit::MuteTab(i) => {
             lay.tabs.iter().find(|(idx, _)| *idx == i).map(|(_, r)| *r)
         }
-        Hit::FolderHeader(fid) => lay
+        Hit::FolderHeader(fid) | Hit::FolderNewTab(fid) => lay
             .folder_headers
             .iter()
             .find(|(id, _)| *id == fid)
             .map(|(_, r)| *r),
         Hit::NewFolder => lay.new_folder_btn,
+        Hit::AutoGroupDomain => lay.auto_group_btn,
         Hit::Bookmark(i) | Hit::BookmarkDelete(i) => lay.bookmarks.get(i).copied(),
         Hit::PanelTab(i) => lay.panel_tabs.get(i).copied(),
         Hit::PanelEntry(i) | Hit::PanelEntryDelete(i) => lay.panel_entries.get(i).copied(),
@@ -1508,10 +1532,16 @@ pub fn hit_rect(app: &App, hit: Hit) -> Option<RECT> {
 pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
     let s = match hit {
         Hit::NewFolder => tr(app, "Buat folder tab baru", "Create new tab folder"),
+        Hit::AutoGroupDomain => tr(
+            app,
+            "Kelompokkan tab per domain",
+            "Auto-group tabs by domain",
+        ),
+        Hit::FolderNewTab(_) => tr(app, "Buka tab baru di folder ini", "New tab in this folder"),
         Hit::FolderHeader(_) => tr(
             app,
-            "Klik untuk buka/tutup · Klik kanan untuk opsi folder",
-            "Click to toggle · Right-click for folder options",
+            "Klik untuk buka/tutup · Klik ganda ganti nama · Klik kanan opsi",
+            "Click to toggle · Double-click to rename · Right-click options",
         ),
         Hit::ToggleSidebar => {
             if app.sidebar_open {
@@ -1869,6 +1899,12 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 if active || hover { c.text } else { c.dim },
             );
         }
+        // Pemisah halus antar grup kontrol jendela <-> panel cepat di rel kiri.
+        if let Some((_, first_panel)) = lay.rail_panels.first() {
+            let dy = (lay.fullscreen_button.bottom + first_panel.top) / 2;
+            let cx = (lay.rail_rect.left + lay.rail_rect.right) / 2;
+            p.line_alpha((cx - s(9), dy), (cx + s(9), dy), c.border_subtle, 1.0, 0.65);
+        }
     }
     // 4 Ikon mode cepat di rel: AI, Catatan (Kapsul/Klaim), Jejak, Pantau
     for (tab_idx, r) in &lay.rail_panels {
@@ -1929,6 +1965,11 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
     }
     // Bawah rel: Tidurkan, Tema (swatch gradien), Pengaturan (hanya saat rel terlihat)
     if lay.rail_rect.right > 0 {
+        if lay.sleep_button.bottom > lay.sleep_button.top {
+            let dy = lay.sleep_button.top - s(6);
+            let cx = (lay.rail_rect.left + lay.rail_rect.right) / 2;
+            p.line_alpha((cx - s(9), dy), (cx + s(9), dy), c.border_subtle, 1.0, 0.65);
+        }
         {
             let r = &lay.sleep_button;
             let split_idx = app.split_index();
@@ -2141,6 +2182,20 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 Align::Left,
             );
         }
+        if let Some(ag) = lay.auto_group_btn {
+            let hover = app.hover == Hit::AutoGroupDomain;
+            if hover {
+                p.round_fill_alpha(&ag, st.r(5.0), c.hover, 0.7);
+            }
+            let (cx, cy) = center(&ag);
+            p.icon(
+                Icon::Sparkle,
+                cx,
+                cy,
+                11.0,
+                if hover { c.accent } else { c.dim },
+            );
+        }
         if let Some(nb) = lay.new_folder_btn {
             if app.hover == Hit::NewFolder {
                 p.round_fill_alpha(&nb, st.r(5.0), c.hover, 0.7);
@@ -2158,9 +2213,32 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 },
             );
         }
-        for &(gx, gy0, gy1) in &lay.folder_guides {
+        let folder_accent = |fid: usize| -> u32 {
+            let col = app
+                .folders
+                .iter()
+                .find(|f| f.id == fid)
+                .map(|f| f.color)
+                .unwrap_or(0);
+            match col {
+                1 => 0x6366F1,
+                2 => 0x10B981,
+                3 => 0xF59E0B,
+                4 => 0xF43F5E,
+                5 => 0x06B6D4,
+                _ => c.accent,
+            }
+        };
+        // Kontainer lembut pembungkus folder terbuka (memisahkan blok folder dari tab luar).
+        for &(fid, box_r) in &lay.folder_containers {
+            let col = folder_accent(fid);
+            p.round_fill_alpha(&box_r, st.r(8.0), col, if c.is_light { 0.06 } else { 0.07 });
+        }
+        // Garis panduan pohon vertikal berwarna sesuai folder.
+        for &(fid, gx, gy0, gy1) in &lay.folder_guides {
             if gy1 > gy0 {
-                p.line(gx, gy0, gx, gy1, c.border_subtle, 1.0);
+                let col = folder_accent(fid);
+                p.line_alpha((gx, gy0), (gx, gy1), col, 1.5, 0.42);
             }
         }
         let drag_hover_folder = app
@@ -2172,23 +2250,47 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             let Some(folder) = app.folders.iter().find(|f| f.id == *fid) else {
                 continue;
             };
-            let hover = app.hover == Hit::FolderHeader(*fid);
+            let hover_hdr = app.hover == Hit::FolderHeader(*fid);
+            let hover_plus = app.hover == Hit::FolderNewTab(*fid);
+            let hover = hover_hdr || hover_plus;
             let is_drop = drag_hover_folder == Some(*fid);
+            let dot_col = folder_accent(*fid);
+            let mut count = 0usize;
+            let mut has_active = false;
+            let mut has_audio = false;
+            let mut all_muted = true;
+            let mut preview_urls: Vec<String> = Vec::with_capacity(3);
+            for (ti, t) in app.tabs.iter().enumerate() {
+                if t.ruang == app.active_ruang && !t.pinned && t.folder_id == *fid {
+                    count += 1;
+                    if preview_urls.len() < 3 {
+                        preview_urls.push(t.url.clone());
+                    }
+                    if ti == app.active {
+                        has_active = true;
+                    }
+                    if t.playing_audio {
+                        has_audio = true;
+                        if !t.muted {
+                            all_muted = false;
+                        }
+                    }
+                }
+            }
+            let collapsed_active = folder.collapsed && has_active;
             if is_drop {
-                p.round_fill_alpha(r, st.r(6.0), c.field, 0.9);
-                p.round_outline(r, st.r(6.0), c.accent, 2.0);
+                p.round_fill_alpha(r, st.r(6.0), dot_col, 0.18);
+                p.round_outline(r, st.r(6.0), dot_col, 1.2);
+            } else if collapsed_active {
+                p.round_fill_alpha(r, st.r(6.0), c.field, 0.78);
             } else if hover {
                 p.round_fill_alpha(r, st.r(6.0), c.hover, 0.45);
             }
             let cy = (r.top + r.bottom) / 2;
-            let dot_col = match folder.color {
-                1 => 0x6366F1,
-                2 => 0x10B981,
-                3 => 0xF59E0B,
-                4 => 0xF43F5E,
-                5 => 0x06B6D4,
-                _ => c.accent,
-            };
+            if collapsed_active {
+                let ind = rect(r.left + s(1), r.top + s(5), r.left + s(4), r.bottom - s(5));
+                p.round_fill(&ind, st.r(2.0), dot_col);
+            }
             p.icon(
                 if folder.collapsed {
                     Icon::Forward
@@ -2197,35 +2299,140 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
                 },
                 r.left + s(10),
                 cy,
-                10.5,
-                c.dim,
+                10.0,
+                if collapsed_active { c.text } else { c.dim },
             );
-            p.ellipse_fill(r.left + s(23), cy, 3.5, 3.5, dot_col);
-            let count = app
-                .tabs
-                .iter()
-                .filter(|t| t.ruang == app.active_ruang && !t.pinned && t.folder_id == *fid)
-                .count();
+            // Ikon folder: 0..=9 vektor Lucide tajam, 10..=19 emoji berwarna.
+            if let Some(emoji) = match folder.icon {
+                10 => Some("📁"),
+                11 => Some("⭐"),
+                12 => Some("💻"),
+                13 => Some("🎵"),
+                14 => Some("📚"),
+                15 => Some("🎮"),
+                16 => Some("🔥"),
+                17 => Some("💼"),
+                18 => Some("❤️"),
+                19 => Some("🌐"),
+                _ => None,
+            } {
+                let er = rect(r.left + s(16), r.top, r.left + s(32), r.bottom);
+                p.text(emoji, &er, c.text, 12.0, Weight::Normal, Align::Center);
+            } else {
+                let folder_icon = match folder.icon {
+                    1 => Icon::Star,
+                    2 => Icon::Sparkle,
+                    3 => Icon::Music,
+                    4 => Icon::Kapsul,
+                    5 => Icon::Clock,
+                    6 => Icon::Eye,
+                    7 => Icon::Shield,
+                    8 => Icon::Leaf,
+                    9 => Icon::Pin,
+                    _ => Icon::Folder,
+                };
+                p.icon(folder_icon, r.left + s(24), cy, 13.0, dot_col);
+            }
+
+            let show_fav_stack = folder.collapsed && !hover && !preview_urls.is_empty();
+            let stack_w = if show_fav_stack {
+                s(14) + ((preview_urls.len().saturating_sub(1)) as i32) * s(10) + s(4)
+            } else {
+                0
+            };
+            let right_pad = s(26) + if has_audio { s(16) } else { 0 } + stack_w;
             if app.edit_mode != crate::app::EditMode::RenameFolder(*fid) {
-                let name_r = rect(r.left + s(32), r.top, r.right - s(28), r.bottom);
+                let name_r = rect(
+                    r.left + s(35),
+                    r.top,
+                    (r.right - right_pad).max(r.left + s(42)),
+                    r.bottom,
+                );
                 p.text(
                     &folder.name,
                     &name_r,
-                    if hover || is_drop { c.text } else { c.dim },
+                    if hover || is_drop || collapsed_active {
+                        c.text
+                    } else {
+                        c.dim
+                    },
                     12.0,
                     Weight::SemiBold,
                     Align::Left,
                 );
             }
-            let cnt_r = rect(r.right - s(26), r.top, r.right - s(6), r.bottom);
-            p.text(
-                &count.to_string(),
-                &cnt_r,
-                c.dim,
-                10.5,
-                Weight::Normal,
-                Align::Right,
-            );
+            // Tumpukan hingga 3 favicon mini saat folder terlipat.
+            if show_fav_stack {
+                let stack_right = r.right - s(24) - if has_audio { s(16) } else { 0 };
+                let fsz = s(13);
+                let fy = cy - fsz / 2;
+                for (si, url) in preview_urls.iter().enumerate().rev() {
+                    let fx = stack_right - fsz - ((preview_urls.len() - 1 - si) as i32) * s(10);
+                    let fr = rect(fx, fy, fx + fsz, fy + fsz);
+                    let ring = rect(fx - 1, fy - 1, fx + fsz + 1, fy + fsz + 1);
+                    p.round_fill(&ring, 4.0, chrome_bg);
+                    let f_host = crate::app::favicon_host_key(url);
+                    let drew = app
+                        .favicons
+                        .get(&f_host)
+                        .map(|png| p.favicon(&f_host, png, &fr, 1.0))
+                        .unwrap_or(false);
+                    if !drew {
+                        p.round_fill(&fr, 3.5, c.field);
+                        p.text(
+                            &host_initial(url),
+                            &fr,
+                            dot_col,
+                            8.5,
+                            Weight::SemiBold,
+                            Align::Center,
+                        );
+                    }
+                }
+            }
+            if has_audio {
+                let ax = r.right - s(33);
+                p.icon(
+                    if all_muted {
+                        Icon::VolumeMuted
+                    } else {
+                        Icon::Volume
+                    },
+                    ax,
+                    cy,
+                    11.0,
+                    if all_muted { c.dim } else { c.accent },
+                );
+            }
+            if hover {
+                let plus_r = rect(
+                    r.right - s(22),
+                    r.top + s(3),
+                    r.right - s(4),
+                    r.bottom - s(3),
+                );
+                if hover_plus {
+                    p.round_fill_alpha(&plus_r, st.r(4.0), c.hover, 0.85);
+                }
+                let (px, py) = center(&plus_r);
+                p.icon(
+                    Icon::Plus,
+                    px,
+                    py,
+                    10.5,
+                    if hover_plus { c.text } else { c.dim },
+                );
+            } else {
+                let cnt_r = rect(r.right - s(24), r.top, r.right - s(6), r.bottom);
+                p.text(
+                    &count.to_string(),
+                    &cnt_r,
+                    if collapsed_active { c.text } else { c.dim },
+                    10.5,
+                    Weight::Normal,
+                    Align::Right,
+                );
+            }
         }
         let dragging_idx = app
             .sidebar_drag
@@ -2632,113 +2839,120 @@ fn draw_inner(p: &mut Painter, app: &App, force_peek: bool) {
             );
         }
     }
-    for (r, hit, icon, enabled) in [
-        (lay.back, Hit::Back, Icon::Back, app.can_back()),
-        (lay.forward, Hit::Forward, Icon::Forward, app.can_forward()),
-        (lay.reload, Hit::Reload, Icon::Reload, true),
-        (lay.home, Hit::Home, Icon::Home, true),
-    ] {
-        if enabled {
-            ghost_icon(p, app, &r, hit, icon, c.text, &c);
-        } else {
-            let (cx, cy) = center(&r);
-            p.icon_alpha(icon, cx, cy, 14.0, c.dim, 0.4);
+    let hide_top_addr = !force_peek
+        && app.peek_shown
+        && !app.sidebar_open
+        && !app.address_focused
+        && lay.sidebar_rect.is_none();
+    if !hide_top_addr {
+        for (r, hit, icon, enabled) in [
+            (lay.back, Hit::Back, Icon::Back, app.can_back()),
+            (lay.forward, Hit::Forward, Icon::Forward, app.can_forward()),
+            (lay.reload, Hit::Reload, Icon::Reload, true),
+            (lay.home, Hit::Home, Icon::Home, true),
+        ] {
+            if enabled {
+                ghost_icon(p, app, &r, hit, icon, c.text, &c);
+            } else {
+                let (cx, cy) = center(&r);
+                p.icon_alpha(icon, cx, cy, 14.0, c.dim, 0.4);
+            }
         }
-    }
 
-    // Address pill (di dalam sidebar saat Opsi B aktif, atau di strip atas saat collapse)
-    let addr_radius = if lay.sidebar_rect.is_some() {
-        st.r(8.0)
-    } else {
-        st.r(999.0)
-    };
-    let addr_border = if app.address_focused || st.is_terminal() {
-        c.accent
-    } else {
-        c.border_control
-    };
-    let mut addr_st = st;
-    if app.address_focused {
-        addr_st.border_w = st.border_w.max(2.0);
-    }
-    p.themed_card(
-        &lay.address,
-        addr_st,
-        if lay.sidebar_rect.is_some() {
-            8.0
+        // Address pill (di dalam sidebar saat Opsi B aktif, atau di strip atas saat collapse)
+        let addr_radius = if lay.sidebar_rect.is_some() {
+            st.r(8.0)
         } else {
-            999.0
-        },
-        c.field,
-        addr_border,
-    );
-    let _ = addr_radius;
-    {
-        let url = app
-            .tabs
-            .get(app.active)
-            .map(|t| t.url.as_str())
-            .unwrap_or("");
-        let icon = if url.starts_with("https://") {
-            Icon::Lock
-        } else {
-            Icon::Search
+            st.r(999.0)
         };
-        let cy = (lay.address.top + lay.address.bottom) / 2;
-        p.icon(icon, lay.address.left + s(16), cy, 13.0, c.dim);
-        if force_peek || app.edit_mode != EditMode::Address {
-            let r = rect(
-                lay.address.left + s(32),
-                lay.address.top,
-                lay.bookmark_star.left - s(6),
-                lay.address.bottom,
-            );
-            p.text(
-                url,
-                &r,
-                if force_peek { c.text } else { c.dim },
-                12.5,
-                Weight::Normal,
-                Align::Left,
-            );
-        }
-    }
-    if let Some(chip_rect) = lay.purpose_chip {
-        if let Some(tab) = app.tabs.get(app.active) {
-            p.round_fill_alpha(&chip_rect, 999.0, c.hover, 0.75);
-            p.ellipse_fill(
-                chip_rect.left + s(10),
-                (chip_rect.top + chip_rect.bottom) / 2,
-                3.0,
-                3.0,
-                c.accent,
-            );
-            let label = rect(
-                chip_rect.left + s(18),
-                chip_rect.top,
-                chip_rect.right - s(8),
-                chip_rect.bottom,
-            );
-            p.text(
-                &tab.purpose,
-                &label,
-                c.dim,
-                11.5,
-                Weight::Normal,
-                Align::Left,
-            );
-        }
-    }
-    {
-        let r = &lay.bookmark_star;
-        if app.hover == Hit::BookmarkStar {
-            p.round_fill_alpha(r, 999.0, c.hover, 0.7);
-        }
-        let (cx, cy) = center(r);
-        if app.active_bookmarked() {
-            p.icon_filled(Icon::Star, cx, cy, 14.0, c.accent);
+        let addr_border = if app.address_focused || st.is_terminal() {
+            c.accent
         } else {
-            p.icon(Icon::Star, cx, cy, 14.0, c.dim);
+            c.border_control
+        };
+        let mut addr_st = st;
+        if app.address_focused {
+            addr_st.border_w = st.border_w.max(2.0);
+        }
+        p.themed_card(
+            &lay.address,
+            addr_st,
+            if lay.sidebar_rect.is_some() {
+                8.0
+            } else {
+                999.0
+            },
+            c.field,
+            addr_border,
+        );
+        let _ = addr_radius;
+        {
+            let url = app
+                .tabs
+                .get(app.active)
+                .map(|t| t.url.as_str())
+                .unwrap_or("");
+            let icon = if url.starts_with("https://") {
+                Icon::Lock
+            } else {
+                Icon::Search
+            };
+            let cy = (lay.address.top + lay.address.bottom) / 2;
+            p.icon(icon, lay.address.left + s(16), cy, 13.0, c.dim);
+            if force_peek || app.edit_mode != EditMode::Address {
+                let r = rect(
+                    lay.address.left + s(32),
+                    lay.address.top,
+                    lay.bookmark_star.left - s(6),
+                    lay.address.bottom,
+                );
+                p.text(
+                    url,
+                    &r,
+                    if force_peek { c.text } else { c.dim },
+                    12.5,
+                    Weight::Normal,
+                    Align::Left,
+                );
+            }
+        }
+        if let Some(chip_rect) = lay.purpose_chip {
+            if let Some(tab) = app.tabs.get(app.active) {
+                p.round_fill_alpha(&chip_rect, 999.0, c.hover, 0.75);
+                p.ellipse_fill(
+                    chip_rect.left + s(10),
+                    (chip_rect.top + chip_rect.bottom) / 2,
+                    3.0,
+                    3.0,
+                    c.accent,
+                );
+                let label = rect(
+                    chip_rect.left + s(18),
+                    chip_rect.top,
+                    chip_rect.right - s(8),
+                    chip_rect.bottom,
+                );
+                p.text(
+                    &tab.purpose,
+                    &label,
+                    c.dim,
+                    11.5,
+                    Weight::Normal,
+                    Align::Left,
+                );
+            }
+        }
+        {
+            let r = &lay.bookmark_star;
+            if app.hover == Hit::BookmarkStar {
+                p.round_fill_alpha(r, 999.0, c.hover, 0.7);
+            }
+            let (cx, cy) = center(r);
+            if app.active_bookmarked() {
+                p.icon_filled(Icon::Star, cx, cy, 14.0, c.accent);
+            } else {
+                p.icon(Icon::Star, cx, cy, 14.0, c.dim);
+            }
         }
     }
 

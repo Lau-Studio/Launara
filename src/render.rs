@@ -41,13 +41,14 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
     D2D1_DASH_STYLE_SOLID, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND,
+    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-    D2D1_TEXT_ANTIALIAS_MODE_ALIASED, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_TEXT_ANTIALIAS_MODE_ALIASED, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -160,6 +161,7 @@ pub enum Icon {
     Sparkle,
     Clock,
     Focus,
+    Folder,
 }
 
 /// Warna tema `0xRRGGBB` + alpha 0..1 menjadi D2D1_COLOR_F.
@@ -590,8 +592,13 @@ impl Renderer {
         let rt: ID2D1RenderTarget = target.rt.clone().into();
         unsafe {
             rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            // Grayscale AA menghindari fringing warna ClearType di latar gelap.
-            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            // ClearType di permukaan solid (jendela utama & popup) agar teks kecil
+            // 11–13px tajam setara Edge/VS Code; Grayscale hanya di overlay transparan.
+            rt.SetTextAntialiasMode(if slot_id == 2 {
+                D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+            } else {
+                D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
+            });
             rt.BeginDraw();
         }
         Some(Painter {
@@ -1209,12 +1216,15 @@ impl Painter<'_> {
                 &format,
                 &rect_f(rect),
                 &brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 Default::default(), // DWRITE_MEASURING_MODE_NATURAL
             );
             if aliased {
-                self.rt
-                    .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                self.rt.SetTextAntialiasMode(if self.popup == 2 {
+                    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE
+                } else {
+                    D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE
+                });
                 if let Some(rp) = self.r.dwrite_default.as_ref() {
                     self.rt.SetTextRenderingParams(rp);
                 }
@@ -1309,14 +1319,9 @@ impl Painter<'_> {
             // Geometri dibangun di kotak (0,0)-(size,size); geser
             // ke posisi tengah + kompensasi pusat massa optik.
             let half = size_px as f32 / 2.0;
-            let transform: [f32; 6] = [
-                1.0,
-                0.0,
-                0.0,
-                1.0,
-                cx as f32 - half + opt_x,
-                cy as f32 - half,
-            ];
+            let tx = (cx as f32 - half + opt_x).round();
+            let ty = (cy as f32 - half).round();
+            let transform: [f32; 6] = [1.0, 0.0, 0.0, 1.0, tx, ty];
             self.rt
                 .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&transform));
             if let Some(fb) = fill_brush.as_ref() {
@@ -1357,14 +1362,9 @@ impl Painter<'_> {
         };
         unsafe {
             let half = size_px as f32 / 2.0;
-            let transform: [f32; 6] = [
-                1.0,
-                0.0,
-                0.0,
-                1.0,
-                cx as f32 - half + opt_x,
-                cy as f32 - half,
-            ];
+            let tx = (cx as f32 - half + opt_x).round();
+            let ty = (cy as f32 - half).round();
+            let transform: [f32; 6] = [1.0, 0.0, 0.0, 1.0, tx, ty];
             self.rt
                 .SetTransform(&std::mem::transmute_copy::<[f32; 6], _>(&transform));
             self.rt.FillGeometry(
@@ -2045,28 +2045,38 @@ fn build_icon(
                 p.line(2.6, 10.2);
                 p.end(false);
             }
+            Icon::Folder => {
+                // Ikon folder vektor garis tajam bergaya Lucide (16x16).
+                p.begin(2.2, 4.0, false);
+                p.line(6.2, 4.0);
+                p.line(7.5, 5.5);
+                p.line(13.8, 5.5);
+                p.line(13.8, 12.6);
+                p.line(2.2, 12.6);
+                p.end(true);
+            }
         }
         p.sink.Close().ok()?;
         Some(geometry)
     }
 }
 
-/// Ketebalan stroke berjenjang per ukuran ikon (mengikuti panduan riset Fluent/Material).
+/// Ketebalan stroke berjenjang per ukuran ikon (mengikuti standar Lucide/Fluent agar tajam).
 fn tiered_stroke(shape: ThemeShape, size: f32) -> f32 {
     if size <= 13.5 {
         if shape == ThemeShape::AnimeTactical {
-            1.15
+            1.40
         } else {
-            1.05
+            1.35
         }
     } else if size <= 20.5 {
         if shape == ThemeShape::AnimeTactical {
-            1.55
+            1.70
         } else {
-            1.45
+            1.65
         }
     } else {
-        1.95
+        2.0
     }
 }
 
@@ -2138,6 +2148,7 @@ fn terminal_icon_glyph(icon: Icon) -> &'static str {
         Icon::Sparkle => "*",
         Icon::Clock => "t",
         Icon::Focus => "<>",
+        Icon::Folder => "[]",
     }
 }
 
@@ -2272,6 +2283,10 @@ fn pixel_icon_rows_16(icon: Icon) -> [u16; 16] {
         Icon::Focus => [
             0x0000, 0x3C3C, 0x2004, 0x2004, 0x2004, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
             0x2004, 0x2004, 0x2004, 0x3C3C, 0x0000,
+        ],
+        Icon::Folder => [
+            0x0000, 0x0000, 0x0000, 0x3E00, 0x2100, 0x20FC, 0x2004, 0x2004, 0x2004, 0x2004, 0x2004,
+            0x2004, 0x3FFC, 0x0000, 0x0000, 0x0000,
         ],
     }
 }

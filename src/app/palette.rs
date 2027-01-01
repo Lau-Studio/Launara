@@ -175,6 +175,12 @@ pub fn build_palette_items(app: &App) -> Vec<PaletteItem> {
             "",
         ),
         (
+            "act:autogroup",
+            "Kelompokkan Tab per Domain",
+            "Auto-Group Tabs by Domain",
+            "",
+        ),
+        (
             "act:sleep_others",
             "Tidurkan Tab Tidak Aktif",
             "Sleep Inactive Tabs",
@@ -652,6 +658,7 @@ impl App {
                 self.save_config();
                 self.invalidate();
             }
+            "act:autogroup" => self.auto_group_tabs_by_domain(),
             "act:sleep_others" => self.sleep_others(),
             "act:zap_element" => self.start_element_picker(),
             "act:check_updates" => self.trigger_update_check(),

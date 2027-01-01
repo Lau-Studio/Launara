@@ -121,6 +121,7 @@ pub struct TabFolder {
     pub name: String,
     pub color: u8,
     pub collapsed: bool,
+    pub icon: u8,
 }
 
 /// Catatan riwayat unduhan persisten.
@@ -539,12 +540,13 @@ pub fn render(data: &Data) -> String {
     }
     for f in &data.folders {
         out.push_str(&format!(
-            "folder\t{}\t{}\t{}\t{}\t{}\n",
+            "folder\t{}\t{}\t{}\t{}\t{}\t{}\n",
             f.id,
             f.ruang,
             esc(&f.name),
             f.color,
-            if f.collapsed { 1 } else { 0 }
+            if f.collapsed { 1 } else { 0 },
+            f.icon.min(19)
         ));
     }
     for t in &data.tabs {
@@ -736,12 +738,18 @@ pub fn parse(content: &str) -> Data {
                         let name = unesc(fields[3]);
                         let color = fields[4].parse::<u8>().unwrap_or(0).min(5);
                         let collapsed = fields[5] == "1";
+                        let icon = fields
+                            .get(6)
+                            .and_then(|s| s.parse::<u8>().ok())
+                            .unwrap_or(0)
+                            .min(19);
                         data.folders.push(TabFolder {
                             id,
                             ruang,
                             name,
                             color,
                             collapsed,
+                            icon,
                         });
                         data.next_folder_id = data.next_folder_id.max(id + 1);
                     }
@@ -1216,6 +1224,7 @@ mod tests {
             name: "Riset\tv2.3".to_string(),
             color: 3,
             collapsed: true,
+            icon: 2,
         });
         d.next_folder_id = 2;
         d.tabs[1].folder_id = 1;
