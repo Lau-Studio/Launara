@@ -77,10 +77,7 @@ pub(super) fn handle_accelerator(app: &mut App, vk: usize, mods: isize) {
     let alt = (mods & webview::ACCEL_ALT) != 0;
     if !ctrl && !alt && vk as u16 == 0x75 {
         // F6 dari dalam halaman web: pindahkan fokus ke address bar chrome.
-        unsafe {
-            let _ = SetFocus(Some(app.edit));
-            SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-        }
+        app.focus_address_bar();
         return;
     }
     let _ = dispatch_browser_shortcut(app, ctrl, shift, alt, vk as u16);
@@ -93,292 +90,278 @@ pub(super) fn dispatch_browser_shortcut(
     alt: bool,
     vk: u16,
 ) -> bool {
-    unsafe {
-        match (ctrl, alt, vk) {
-            (false, false, 0x74) => {
-                // F5: muat ulang tab aktif (termasuk retry halaman error & beranda).
-                app.reload_active();
-                true
-            }
-            (false, false, 0x7A) => {
-                // F11: toggle fullscreen browser (atau keluar dari HTML fullscreen).
-                if app.is_fullscreen() {
-                    app.exit_all_fullscreen();
-                } else {
-                    app.browser_fullscreen = true;
-                    app.apply_fullscreen_window();
-                }
-                true
-            }
-            (true, false, 0x09) => {
-                // Ctrl+Tab / Ctrl+Shift+Tab: putar tab di Ruang aktif.
-                let vis = app.visible_tabs();
-                if vis.len() > 1 {
-                    let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
-                    let next = if shift {
-                        (pos + vis.len() - 1) % vis.len()
-                    } else {
-                        (pos + 1) % vis.len()
-                    };
-                    app.switch_tab(vis[next]);
-                }
-                true
-            }
-            (false, false, 0x1B) if !shift && webview::is_zap_picker_armed() => {
-                // Esc saat Zap Mode aktif: batalkan Element Picker dari WebView2/iframe.
-                app.cancel_element_picker();
-                true
-            }
-            (false, false, 0x1B) if !shift && app.is_fullscreen() => {
-                // Esc saat fullscreen browser/HTML aktif dari dalam WebView2/iframe.
+    match (ctrl, alt, vk) {
+        (false, false, 0x74) => {
+            // F5: muat ulang tab aktif (termasuk retry halaman error & beranda).
+            app.reload_active();
+            true
+        }
+        (false, false, 0x7A) => {
+            // F11: toggle fullscreen browser (atau keluar dari HTML fullscreen).
+            if app.is_fullscreen() {
                 app.exit_all_fullscreen();
-                true
+            } else {
+                app.browser_fullscreen = true;
+                app.apply_fullscreen_window();
             }
-            (true, false, 0x21) => {
-                // Ctrl+PgUp: tab sebelumnya.
-                let vis = app.visible_tabs();
-                if vis.len() > 1 {
-                    let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
-                    let next = (pos + vis.len() - 1) % vis.len();
-                    app.switch_tab(vis[next]);
-                }
-                true
-            }
-            (true, false, 0x22) => {
-                // Ctrl+PgDn: tab berikutnya.
-                let vis = app.visible_tabs();
-                if vis.len() > 1 {
-                    let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
-                    let next = (pos + 1) % vis.len();
-                    app.switch_tab(vis[next]);
-                }
-                true
-            }
-            (true, false, 0x31..=0x39) => {
-                // Ctrl+1..8 lompat ke tab ke-N; Ctrl+9 lompat ke tab terakhir.
-                let vis = app.visible_tabs();
-                if !vis.is_empty() {
-                    let idx = if vk == 0x39 {
-                        vis.len() - 1
-                    } else {
-                        ((vk - 0x31) as usize).min(vis.len() - 1)
-                    };
-                    app.switch_tab(vis[idx]);
-                }
-                true
-            }
-            (true, false, 0x53) if shift => {
-                // Ctrl+Shift+S: toggle Split View (2 tab berdampingan).
-                app.toggle_split_view();
-                true
-            }
-            (true, false, 0x50) if shift => {
-                // Ctrl+Shift+P: buka/tutup Command Palette.
-                app.show_command_palette();
-                true
-            }
-            (true, false, 0x50) => {
-                // Ctrl+P: dialog cetak bawaan browser.
-                if let Some(v) = app.active_view() {
-                    v.show_print_ui();
-                }
-                true
-            }
-            (true, false, 0x4B) if !shift => {
-                // Ctrl+K: fokus address bar.
-                if app.zen_mode {
-                    app.set_zen_mode(false);
-                }
-                let _ = SetFocus(Some(app.edit));
-                SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                true
-            }
-            (false, true, 0x44) => {
-                // Alt+D: fokus address bar.
-                if app.zen_mode {
-                    app.set_zen_mode(false);
-                }
-                let _ = SetFocus(Some(app.edit));
-                SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                true
-            }
-            (false, true, 0x52) => {
-                // Alt+R: toggle Reader Mode (bebas distraksi).
-                if let Some(v) = app.active_view() {
-                    v.run_script_fire_and_forget(webview::READER_MODE_JS);
-                }
-                true
-            }
-            (false, true, 0x50) => {
-                // Alt+P: toggle Picture-in-Picture video.
-                if let Some(v) = app.active_view() {
-                    v.run_script_fire_and_forget(webview::PIP_TOGGLE_JS);
-                }
-                true
-            }
-            (true, false, 0x47) if shift => {
-                // Ctrl+Shift+G: putar warna Tab Group (0..=5).
-                if let Some(t) = app.tabs.get_mut(app.active) {
-                    t.group_color = (t.group_color + 1) % 6;
-                    app.dirty = true;
-                    app.invalidate_chrome();
-                }
-                true
-            }
-            (true, false, 0x55) if shift => {
-                // Ctrl+Shift+U: buka Burn Tab sementara.
-                app.new_burn_tab();
-                true
-            }
-            (true, false, 0x48) if !shift => {
-                // Ctrl+H: buka/tutup panel Riwayat & Jejak.
-                if app.panel_open && app.panel_tab == PanelTab::Jejak {
-                    app.hide_panel();
+            true
+        }
+        (true, false, 0x09) => {
+            // Ctrl+Tab / Ctrl+Shift+Tab: putar tab di Ruang aktif.
+            let vis = app.visible_tabs();
+            if vis.len() > 1 {
+                let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
+                let next = if shift {
+                    (pos + vis.len() - 1) % vis.len()
                 } else {
-                    app.show_panel(PanelTab::Jejak);
-                }
-                true
+                    (pos + 1) % vis.len()
+                };
+                app.switch_tab(vis[next]);
             }
-            (true, false, 0x45) if shift => {
-                // Ctrl+Shift+E: buka/tutup panel Ekstensi.
-                if app.panel_open && app.panel_tab == PanelTab::Ekstensi {
-                    app.panel_open = false;
-                    app.layout_children();
-                    app.invalidate();
+            true
+        }
+        (false, false, 0x1B) if !shift && webview::is_zap_picker_armed() => {
+            // Esc saat Zap Mode aktif: batalkan Element Picker dari WebView2/iframe.
+            app.cancel_element_picker();
+            true
+        }
+        (false, false, 0x1B) if !shift && app.is_fullscreen() => {
+            // Esc saat fullscreen browser/HTML aktif dari dalam WebView2/iframe.
+            app.exit_all_fullscreen();
+            true
+        }
+        (true, false, 0x21) => {
+            // Ctrl+PgUp: tab sebelumnya.
+            let vis = app.visible_tabs();
+            if vis.len() > 1 {
+                let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
+                let next = (pos + vis.len() - 1) % vis.len();
+                app.switch_tab(vis[next]);
+            }
+            true
+        }
+        (true, false, 0x22) => {
+            // Ctrl+PgDn: tab berikutnya.
+            let vis = app.visible_tabs();
+            if vis.len() > 1 {
+                let pos = vis.iter().position(|&i| i == app.active).unwrap_or(0);
+                let next = (pos + 1) % vis.len();
+                app.switch_tab(vis[next]);
+            }
+            true
+        }
+        (true, false, 0x31..=0x39) => {
+            // Ctrl+1..8 lompat ke tab ke-N; Ctrl+9 lompat ke tab terakhir.
+            let vis = app.visible_tabs();
+            if !vis.is_empty() {
+                let idx = if vk == 0x39 {
+                    vis.len() - 1
                 } else {
-                    app.show_panel(PanelTab::Ekstensi);
-                }
-                true
+                    ((vk - 0x31) as usize).min(vis.len() - 1)
+                };
+                app.switch_tab(vis[idx]);
             }
-            (true, false, 0x54) if shift => {
-                // Ctrl+Shift+T: buka kembali tab tertutup terakhir.
-                app.reopen_closed_tab();
-                true
+            true
+        }
+        (true, false, 0x53) if shift => {
+            // Ctrl+Shift+S: toggle Split View (2 tab berdampingan).
+            app.toggle_split_view();
+            true
+        }
+        (true, false, 0x50) if shift => {
+            // Ctrl+Shift+P: buka/tutup Command Palette.
+            app.show_command_palette();
+            true
+        }
+        (true, false, 0x50) => {
+            // Ctrl+P: dialog cetak bawaan browser.
+            if let Some(v) = app.active_view() {
+                v.show_print_ui();
             }
-            (true, false, 0x54) => {
-                // Ctrl+T
-                app.refresh_edit_font();
-                let home = app.home_url();
-                app.new_tab(&home, Origin::Manual, 0);
-                true
+            true
+        }
+        (true, false, 0x4B) if !shift => {
+            // Ctrl+K: fokus address bar.
+            app.focus_address_bar();
+            true
+        }
+        (false, true, 0x44) if !shift => {
+            // Alt+D: fokus address bar.
+            app.focus_address_bar();
+            true
+        }
+        (false, true, 0x52) => {
+            // Alt+R: toggle Reader Mode (bebas distraksi).
+            if let Some(v) = app.active_view() {
+                v.run_script_fire_and_forget(webview::READER_MODE_JS);
             }
-            (true, false, 0xBB | 0x6B) => {
-                // Ctrl++ / Ctrl+Numpad+
-                app.adjust_zoom(1);
-                true
+            true
+        }
+        (false, true, 0x50) => {
+            // Alt+P: toggle Picture-in-Picture video.
+            if let Some(v) = app.active_view() {
+                v.run_script_fire_and_forget(webview::PIP_TOGGLE_JS);
             }
-            (true, false, 0xBD | 0x6D) => {
-                // Ctrl+- / Ctrl+Numpad-
-                app.adjust_zoom(-1);
-                true
+            true
+        }
+        (true, false, 0x47) if shift => {
+            // Ctrl+Shift+G: putar warna Tab Group (0..=5).
+            if let Some(t) = app.tabs.get_mut(app.active) {
+                t.group_color = (t.group_color + 1) % 6;
+                app.dirty = true;
+                app.invalidate_chrome();
             }
-            (true, false, 0x30 | 0x60) => {
-                // Ctrl+0 / Ctrl+Numpad0
-                app.adjust_zoom(0);
-                true
+            true
+        }
+        (true, false, 0x55) if shift => {
+            // Ctrl+Shift+U: buka Burn Tab sementara.
+            app.new_burn_tab();
+            true
+        }
+        (true, false, 0x48) if !shift => {
+            // Ctrl+H: buka/tutup panel Riwayat & Jejak.
+            if app.panel_open && app.panel_tab == PanelTab::Jejak {
+                app.hide_panel();
+            } else {
+                app.show_panel(PanelTab::Jejak);
             }
-            (true, false, 0xBC) => {
-                // Ctrl+, : panel Pengaturan.
-                app.settings_open = !app.settings_open;
-                app.ruang_menu_open = false;
+            true
+        }
+        (true, false, 0x45) if shift => {
+            // Ctrl+Shift+E: buka/tutup panel Ekstensi.
+            if app.panel_open && app.panel_tab == PanelTab::Ekstensi {
+                app.panel_open = false;
                 app.layout_children();
                 app.invalidate();
-                true
+            } else {
+                app.show_panel(PanelTab::Ekstensi);
             }
-            (true, false, 0x4B) if shift => {
-                // Ctrl+Shift+K: kapsul bukti dari teks terpilih.
-                app.buat_kapsul();
-                true
-            }
-            (true, false, 0x42) if shift => {
-                // Ctrl+Shift+B: toggle mode FullScreen (sembunyikan penuh rel kiri 46px + sidebar).
-                let next = !app.zen_mode;
-                app.set_zen_mode(next);
-                true
-            }
-            (true, false, 0x42) => {
-                // Ctrl+B: buka/tutup sidebar kiri (keluar FullScreen bila sedang aktif).
-                if app.zen_mode {
-                    app.sidebar_open = true;
-                    app.set_zen_mode(false);
-                } else {
-                    app.sidebar_open = !app.sidebar_open;
-                    app.ruang_menu_open = false;
-                    app.sync_peek_timer();
-                    app.sync_peek();
-                    app.layout_children();
-                    app.invalidate();
-                }
-                true
-            }
-            (true, false, 0x44) => {
-                // Ctrl+D: bookmark halaman tab aktif.
-                app.add_current_bookmark();
-                true
-            }
-            (true, false, 0x46) => {
-                // Ctrl+F: cari di halaman.
-                app.open_find();
-                true
-            }
-            (true, false, 0x4A) => {
-                // Ctrl+J: panel samping buka/tutup
-                app.toggle_panel();
-                true
-            }
-            (true, false, 0x41) if shift => {
-                // Ctrl+Shift+A: Panel AI
-                if app.panel_open && app.panel_tab == PanelTab::Ai {
-                    app.hide_panel();
-                } else {
-                    app.show_panel(PanelTab::Ai);
-                }
-                true
-            }
-            (true, false, 0x4E) if shift => {
-                // Ctrl+Shift+N: Jendela Privat (InPrivate) baru
-                app.launch_private_window();
-                true
-            }
-            (true, false, 0x57) => {
-                // Ctrl+W
-                app.close_tab(app.active);
-                true
-            }
-            (true, false, 0x4C) => {
-                // Ctrl+L: fokus address bar dan pilih semua teks (keluar FullScreen bila aktif).
-                if app.zen_mode {
-                    app.set_zen_mode(false);
-                }
-                let _ = SetFocus(Some(app.edit));
-                SendMessageW(app.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                true
-            }
-            (true, false, 0x52) => {
-                // Ctrl+R
-                app.reload_active();
-                true
-            }
-            (false, true, v) if v == VK_LEFT.0 => {
-                if let Some(tab) = app.tabs.get_mut(app.active) {
-                    tab.showing_error = false;
-                }
-                if let Some(view) = app.active_view() {
-                    view.go_back();
-                }
-                true
-            }
-            (false, true, v) if v == VK_RIGHT.0 => {
-                if let Some(tab) = app.tabs.get_mut(app.active) {
-                    tab.showing_error = false;
-                }
-                if let Some(view) = app.active_view() {
-                    view.go_forward();
-                }
-                true
-            }
-            _ => false,
+            true
         }
+        (true, false, 0x54) if shift => {
+            // Ctrl+Shift+T: buka kembali tab tertutup terakhir.
+            app.reopen_closed_tab();
+            true
+        }
+        (true, false, 0x54) => {
+            // Ctrl+T
+            app.refresh_edit_font();
+            let home = app.home_url();
+            app.new_tab(&home, Origin::Manual, 0);
+            true
+        }
+        (true, false, 0xBB | 0x6B) => {
+            // Ctrl++ / Ctrl+Numpad+
+            app.adjust_zoom(1);
+            true
+        }
+        (true, false, 0xBD | 0x6D) => {
+            // Ctrl+- / Ctrl+Numpad-
+            app.adjust_zoom(-1);
+            true
+        }
+        (true, false, 0x30 | 0x60) => {
+            // Ctrl+0 / Ctrl+Numpad0
+            app.adjust_zoom(0);
+            true
+        }
+        (true, false, 0xBC) if !shift => {
+            // Ctrl+, : panel Pengaturan.
+            app.settings_open = !app.settings_open;
+            app.ruang_menu_open = false;
+            app.layout_children();
+            app.invalidate();
+            true
+        }
+        (true, false, 0x4B) if shift => {
+            // Ctrl+Shift+K: kapsul bukti dari teks terpilih.
+            app.buat_kapsul();
+            true
+        }
+        (true, false, 0x42) if shift => {
+            // Ctrl+Shift+B: toggle mode FullScreen (sembunyikan penuh rel kiri 46px + sidebar).
+            let next = !app.zen_mode;
+            app.set_zen_mode(next);
+            true
+        }
+        (true, false, 0x42) => {
+            // Ctrl+B: buka/tutup sidebar kiri (keluar FullScreen bila sedang aktif).
+            if app.zen_mode {
+                app.sidebar_open = true;
+                app.set_zen_mode(false);
+            } else {
+                app.sidebar_open = !app.sidebar_open;
+                app.ruang_menu_open = false;
+                app.sync_peek_timer();
+                app.sync_peek();
+                app.layout_children();
+                app.invalidate();
+            }
+            true
+        }
+        (true, false, 0x44) if !shift => {
+            // Ctrl+D: bookmark halaman tab aktif.
+            app.add_current_bookmark();
+            true
+        }
+        (true, false, 0x46) if !shift => {
+            // Ctrl+F: cari di halaman.
+            app.open_find();
+            true
+        }
+        (true, false, 0x4A) if !shift => {
+            // Ctrl+J: panel samping buka/tutup
+            app.toggle_panel();
+            true
+        }
+        (true, false, 0x41) if shift => {
+            // Ctrl+Shift+A: Panel AI
+            if app.panel_open && app.panel_tab == PanelTab::Ai {
+                app.hide_panel();
+            } else {
+                app.show_panel(PanelTab::Ai);
+            }
+            true
+        }
+        (true, false, 0x4E) if shift => {
+            // Ctrl+Shift+N: Jendela Privat (InPrivate) baru
+            app.launch_private_window();
+            true
+        }
+        (true, false, 0x57) if !shift => {
+            // Ctrl+W
+            app.close_tab(app.active);
+            true
+        }
+        (true, false, 0x4C) if !shift => {
+            // Ctrl+L: fokus address bar dan pilih semua teks (keluar FullScreen/peek bila aktif).
+            app.focus_address_bar();
+            true
+        }
+        (true, false, 0x52) if !shift => {
+            // Ctrl+R
+            app.reload_active();
+            true
+        }
+        (false, true, v) if v == VK_LEFT.0 => {
+            if let Some(tab) = app.tabs.get_mut(app.active) {
+                tab.showing_error = false;
+            }
+            if let Some(view) = app.active_view() {
+                view.go_back();
+            }
+            true
+        }
+        (false, true, v) if v == VK_RIGHT.0 => {
+            if let Some(tab) = app.tabs.get_mut(app.active) {
+                tab.showing_error = false;
+            }
+            if let Some(view) = app.active_view() {
+                view.go_forward();
+            }
+            true
+        }
+        _ => false,
     }
 }
 

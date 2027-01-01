@@ -1858,24 +1858,24 @@ fn render_ekstensi(app: &App, en: bool) -> String {
         ));
     }
 
-    let ubol_id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
-    let has_ubol = app
+    let adguard_id = "bgnkhhnnamicmpeenaelnjfhikgbkllg";
+    let has_adguard = app
         .extensions
         .iter()
-        .any(|e| e.id.eq_ignore_ascii_case(ubol_id));
-    if !has_ubol {
+        .any(|e| e.id.eq_ignore_ascii_case(adguard_id));
+    if !has_adguard {
         out.push_str(&format!(
             r#"<div class="card" style="padding:10px;gap:6px;display:flex;align-items:center;justify-content:space-between;flex-direction:row">
   <div style="min-width:0">
-    <div style="font-size:12.5px;font-weight:700">uBlock Origin Lite (MV3)</div>
+    <div style="font-size:12.5px;font-weight:700">AdGuard AdBlocker</div>
     <div class="sub">{}</div>
   </div>
-  <button class="btn-primary" style="flex:none;width:auto;padding:6px 10px" onclick="send('ext:install_cws:{ubol_id}')">{}</button>
+  <button class="btn-primary" style="flex:none;width:auto;padding:6px 10px" onclick="send('ext:install_cws:{adguard_id}')">{}</button>
 </div>"#,
             if en {
-                "Extra EasyList / YouTube ad protection"
+                "Extra ad & YouTube tracker protection"
             } else {
-                "Lapisan filter EasyList & YouTube ekstra"
+                "Lapisan blokir iklan & YouTube ekstra"
             },
             if en { "Install" } else { "Pasang" },
         ));

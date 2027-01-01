@@ -751,6 +751,16 @@ fn theme_card(p: &mut Painter, app: &App, r: &RECT, i: usize, c: &Colors, name_b
             preview.top + s(44),
         );
         p.gradient_round(&block, tst.r(7.0), tc.grad_a, tc.grad_b);
+        if i == crate::theme::ADAPTIVE_THEME_IDX {
+            p.text(
+                tr(app, "AUTO SITUS", "AUTO SITE"),
+                &block,
+                0xffffff,
+                9.0,
+                Weight::SemiBold,
+                Align::Center,
+            );
+        }
 
         // Dua kartu kecil di bawah bar gradien
         let mid = (preview.left + preview.right) / 2;
@@ -1483,8 +1493,8 @@ pub(super) fn draw_settings(p: &mut Painter, app: &App, lay: &Layout, c: &Colors
                 r,
                 tr(
                     app,
-                    "Butuh blokir ekstra? Pasang uBlock Origin Lite",
-                    "Need extra blocking? Install uBlock Origin Lite",
+                    "Butuh blokir ekstra? Pasang AdGuard AdBlocker",
+                    "Need extra blocking? Install AdGuard AdBlocker",
                 ),
                 tr(app, "Buka Ekstensi", "Open Extensions"),
                 hover,

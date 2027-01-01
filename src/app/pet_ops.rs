@@ -693,6 +693,9 @@ impl App {
     }
 
     pub(super) fn on_clipboard_update(&mut self) {
+        if !self.pet.enabled {
+            return;
+        }
         let active_burn = self.tabs.get(self.active).is_some_and(|t| t.burn);
         if self.is_private || active_burn || clipboard_is_excluded(self.hwnd) {
             return;

@@ -1587,6 +1587,34 @@ pub fn tooltip_text(app: &App, hit: Hit) -> Option<String> {
             "Menu cepat (Burn Tab, Grup Warna, Mode Baca, PiP)",
             "Quick menu (Burn Tab, Tab Groups, Reader, PiP)",
         ),
+        Hit::ThemeCard(i) => match i {
+            0 => tr(
+                app,
+                "Nyx — Monokrom gelap arang netral",
+                "Nyx — Neutral charcoal monochrome",
+            ),
+            1 => tr(
+                app,
+                "Proteus — Adaptif, menyatu otomatis dengan warna situs",
+                "Proteus — Adaptive, blends seamlessly with website color",
+            ),
+            2 => tr(
+                app,
+                "Arcadia — Hijau zaitun tenang",
+                "Arcadia — Calm olive green",
+            ),
+            3 => tr(
+                app,
+                "Apollo — Terakota bara hangat",
+                "Apollo — Warm terracotta ember",
+            ),
+            4 => tr(
+                app,
+                "Aegean — Giok toska laut dalam",
+                "Aegean — Deep sea jade teal",
+            ),
+            _ => return None,
+        },
         Hit::ThemeButton => tr(app, "Tema tampilan", "Appearance theme"),
         Hit::SettingsButton => tr(app, "Pengaturan (Ctrl+,)", "Settings (Ctrl+,)"),
         Hit::Back => tr(app, "Mundur (Alt+←)", "Back (Alt+←)"),

@@ -173,6 +173,9 @@ pub struct Suggestion {
 }
 
 /// Timer Mode Hemat: meter RAM + cek idle tiap 2 detik.
+/// Timer satu-tembak 60ms menunda pembacaan clipboard Pet agar tidak bentrok
+/// dengan proses Ctrl+C Chromium/WebView2 atau aplikasi lain.
+const CLIPBOARD_DEFER_TIMER_ID: usize = 9;
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const TIMER_ID: usize = 1;
 /// Timer tunda tooltip hover (450 ms).
@@ -1324,6 +1327,23 @@ impl App {
         self.zen_edge_ticks = 0;
         self.zen_leave_ticks = 0;
         self.sync_peek_top_bar();
+    }
+
+    /// Fokuskan address bar dengan aman (keluar FullScreen/tutup peek & pastikan Win32 EDIT terlihat).
+    pub(super) fn focus_address_bar(&mut self) {
+        if self.zen_mode {
+            self.set_zen_mode(false);
+        }
+        if self.peek_shown && !self.sidebar_open {
+            self.hide_peek_immediate();
+        }
+        self.address_focused = true;
+        unsafe {
+            let _ = ShowWindow(self.edit, SW_SHOW);
+            let _ = SetFocus(Some(self.edit));
+            SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+        self.invalidate_chrome();
     }
 
     /// Sembunyikan/tampilkan Win32 EDIT di baris atas utama saat overlay peek aktif
@@ -8162,8 +8182,9 @@ extern "system" fn edit_proc(
     unsafe {
         if msg == WM_KEYDOWN {
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
             let alt = GetKeyState(VK_MENU.0 as i32) < 0;
-            if ctrl && !alt {
+            if ctrl && !alt && !shift {
                 match wparam.0 {
                     // Ctrl+A: blok semua teks (EDIT Win32 bawaan tidak mendukung Ctrl+A).
                     0x41 => {
@@ -8293,8 +8314,9 @@ extern "system" fn multi_edit_proc(
     unsafe {
         if msg == WM_KEYDOWN {
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
             let alt = GetKeyState(VK_MENU.0 as i32) < 0;
-            if ctrl && !alt {
+            if ctrl && !alt && !shift {
                 match wparam.0 {
                     0x41 => {
                         SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
@@ -9254,7 +9276,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_CLIPBOARDUPDATE => {
-                app.on_clipboard_update();
+                // Tunda 60ms agar Chromium/WebView2 selesai menulis seluruh format
+                // clipboard & melepas kunci clipboard sebelum Pet membacanya.
+                if app.pet.enabled {
+                    let _ = SetTimer(Some(hwnd), CLIPBOARD_DEFER_TIMER_ID, 60, None);
+                }
                 LRESULT(0)
             }
             WM_COMMAND => {
@@ -9853,6 +9879,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     app.on_link_peek_leave_timer();
                 } else if wparam.0 == pet_ops::PET_ANIM_TIMER_ID {
                     app.on_pet_anim_timer();
+                } else if wparam.0 == CLIPBOARD_DEFER_TIMER_ID {
+                    let _ = KillTimer(Some(hwnd), CLIPBOARD_DEFER_TIMER_ID);
+                    app.on_clipboard_update();
                 } else {
                     app.on_timer();
                 }
@@ -9913,6 +9942,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = KillTimer(Some(hwnd), TOOLTIP_TIMER_ID);
                 let _ = KillTimer(Some(hwnd), ZEN_TIMER_ID);
                 let _ = KillTimer(Some(hwnd), PEEK_ANIM_TIMER_ID);
+                let _ = KillTimer(Some(hwnd), CLIPBOARD_DEFER_TIMER_ID);
                 if app.clipboard_listener_ok {
                     let _ = RemoveClipboardFormatListener(hwnd);
                     app.clipboard_listener_ok = false;
