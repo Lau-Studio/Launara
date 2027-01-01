@@ -2,6 +2,18 @@
 
 All notable changes to **Launara** are documented in this file.
 
+## v2.2.3
+
+### Bug Fixes
+- **GitHub Issue Form Auto-Fill (`src/bug_report.rs`):** Replaced the ignored `&body=` query parameter with form field IDs (`&title=`, `&steps=`, `&diagnostics=`) matching `.github/ISSUE_TEMPLATE/bug_report.yml`, so auto-detected crash/freeze reports pre-fill the required description and diagnostics cleanly without empty-field validation errors. Removed duplicate markdown fencing around `diagnostics` (the form already uses `render: text`) and added specific issue titles per incident kind (`ui_freeze`, `webview_crash`, `d2d_recreate`, `panic`).
+- **UI Freeze Watchdog False-Positive Fix (`src/bug_report.rs`, `src/app.rs`):** Fixed an off-by-one bug where the watchdog could report `ui_freeze` after only 5 seconds of busyness, added a 15-second startup grace period, added an `IsWindow` guard before posting heartbeat pings, required 3 consecutive missed pings (>=15s continuous unresponsiveness), and removed `last_crash.txt` when a recovered freeze popup is shown so reopening Launara does not show a duplicate popup.
+
+### Verification
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --all-targets -- -D warnings`: 0 warnings
+- `cargo test --bin launara`: 115/115 PASS
+- Standalone installer: `launara-setup.exe` + `SHA256SUMS.txt` (SHA-256 verified, zero ZIP archives)
+
 ## v2.2.2
 
 ### Bug Fixes

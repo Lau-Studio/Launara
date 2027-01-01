@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW};
 
 const MAX_BREADCRUMBS: usize = 30;
 const MAX_CRASH_LOG_BYTES: usize = 64 * 1024;
@@ -207,13 +207,20 @@ pub fn pong() {
     PONG_SEQ.store(PING_SEQ.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
-/// Ambil ringkasan UI freeze yang sudah pulih (jika ada).
-pub fn take_freeze_recovered() -> Option<String> {
+/// Ambil ringkasan UI freeze yang sudah pulih (jika ada) dan hapus `last_crash.txt`
+/// agar popup tidak muncul ulang saat browser dibuka kembali nanti.
+pub fn take_freeze_recovered(data_dir: Option<&Path>) -> Option<String> {
     let slot = FREEZE_RECOVERED.get_or_init(|| Mutex::new(None));
-    slot.lock().ok().and_then(|mut opt| opt.take())
+    let entry = slot.lock().ok().and_then(|mut opt| opt.take());
+    if entry.is_some() {
+        if let Some(dir) = data_dir {
+            let _ = std::fs::remove_file(dir.join("last_crash.txt"));
+        }
+    }
+    entry
 }
 
-/// Jalankan thread watchdog ringan untuk mendeteksi UI thread macet >10 detik.
+/// Jalankan thread watchdog ringan untuk mendeteksi UI thread macet >15 detik.
 pub fn start_freeze_watchdog(hwnd_raw: isize, ping_msg: u32, data_dir: PathBuf) {
     if WATCHDOG_STARTED.swap(true, Ordering::SeqCst) {
         return;
@@ -226,6 +233,17 @@ pub fn start_freeze_watchdog(hwnd_raw: isize, ping_msg: u32, data_dir: PathBuf) 
         .name("launara-watchdog".to_string())
         .spawn(move || {
             let mut last_reported: Option<Instant> = None;
+            let mut consecutive_missed: u32 = 0;
+            let mut last_ping: u64 = 0;
+
+            // Masa tenggang 15 detik saat startup agar inisialisasi awal tidak memicu false positive.
+            for _ in 0..30 {
+                if WATCHDOG_STOP.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+
             loop {
                 for _ in 0..10 {
                     if WATCHDOG_STOP.load(Ordering::Relaxed) {
@@ -236,32 +254,39 @@ pub fn start_freeze_watchdog(hwnd_raw: isize, ping_msg: u32, data_dir: PathBuf) 
                 if WATCHDOG_STOP.load(Ordering::Relaxed) {
                     return;
                 }
-                let ping = PING_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-                let pong = PONG_SEQ.load(Ordering::Relaxed);
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_raw as *mut core::ffi::c_void)),
-                        ping_msg,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
+                let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+                if unsafe { !IsWindow(Some(hwnd)).as_bool() } {
+                    return;
                 }
-                if ping.saturating_sub(pong) >= 2 {
-                    let allow = last_reported
-                        .map(|t| t.elapsed() >= ERROR_COOLDOWN)
-                        .unwrap_or(true);
-                    if allow {
-                        last_reported = Some(Instant::now());
-                        let entry = format_incident(
-                            "ui_freeze",
-                            "UI thread unresponsive for more than 10 seconds",
-                        );
-                        write_last_crash(&data_dir, &entry);
-                        let slot = FREEZE_RECOVERED.get_or_init(|| Mutex::new(None));
-                        if let Ok(mut guard) = slot.lock() {
-                            *guard = Some(entry);
-                        }
+                if last_ping > 0 {
+                    let pong = PONG_SEQ.load(Ordering::Relaxed);
+                    if pong < last_ping {
+                        consecutive_missed = consecutive_missed.saturating_add(1);
+                    } else {
+                        consecutive_missed = 0;
                     }
+                    if consecutive_missed >= 3 {
+                        let allow = last_reported
+                            .map(|t| t.elapsed() >= ERROR_COOLDOWN)
+                            .unwrap_or(true);
+                        if allow {
+                            last_reported = Some(Instant::now());
+                            let entry = format_incident(
+                                "ui_freeze",
+                                "UI thread unresponsive for more than 15 seconds",
+                            );
+                            write_last_crash(&data_dir, &entry);
+                            let slot = FREEZE_RECOVERED.get_or_init(|| Mutex::new(None));
+                            if let Ok(mut guard) = slot.lock() {
+                                *guard = Some(entry);
+                            }
+                        }
+                        consecutive_missed = 0;
+                    }
+                }
+                last_ping = PING_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), ping_msg, WPARAM(0), LPARAM(0));
                 }
             }
         });
@@ -325,30 +350,74 @@ fn hex_upper(v: u8) -> char {
     }
 }
 
-/// Bangun URL GitHub Issue baru dengan body diagnostik terisi otomatis.
+fn parse_incident_fields(incident: &str) -> (Option<String>, Option<String>) {
+    let mut kind = None;
+    let mut detail = None;
+    for line in incident.lines() {
+        let trimmed = line.trim();
+        if kind.is_none() {
+            if let Some(v) = trimmed.strip_prefix("Kind:") {
+                let v = v.trim();
+                if !v.is_empty() {
+                    kind = Some(v.to_string());
+                }
+            }
+        }
+        if detail.is_none() {
+            if let Some(v) = trimmed.strip_prefix("Detail:") {
+                let v = v.trim();
+                if !v.is_empty() {
+                    detail = Some(v.to_string());
+                }
+            }
+        }
+    }
+    (kind, detail)
+}
+
+/// Bangun URL GitHub Issue Form baru dengan kolom `title`, `steps`, dan `diagnostics`
+/// terisi otomatis sesuai `.github/ISSUE_TEMPLATE/bug_report.yml`.
 pub fn build_github_issue_url(ctx: &DiagContext) -> String {
-    let title = if ctx.incident.is_some() {
-        format!("[Bug v{}] Crash / runtime issue", ctx.version)
-    } else {
-        format!("[Bug v{}] ", ctx.version)
-    };
-    let mut body = format!(
-        "### Diagnostics\n```text\n{}\n```\n\n### Steps to Reproduce\n1. \n",
-        build_diagnostic_text(ctx).trim()
-    );
-    if body.len() > MAX_ISSUE_BODY_RAW {
+    let mut diagnostics = build_diagnostic_text(ctx).trim().to_string();
+    if diagnostics.len() > MAX_ISSUE_BODY_RAW {
         let mut cut = MAX_ISSUE_BODY_RAW;
-        while cut > 0 && !body.is_char_boundary(cut) {
+        while cut > 0 && !diagnostics.is_char_boundary(cut) {
             cut -= 1;
         }
-        body.truncate(cut);
-        body.push_str("\n...");
+        diagnostics.truncate(cut);
+        diagnostics.push_str("\n...");
     }
-    format!(
-        "{GITHUB_ISSUES_NEW}?template=bug_report.yml&title={}&body={}",
-        percent_encode(&title),
-        percent_encode(&body)
-    )
+
+    if let Some(ref inc) = ctx.incident {
+        let (kind, detail) = parse_incident_fields(inc);
+        let title = match kind.as_deref() {
+            Some("ui_freeze") => format!("[Bug v{}] UI freeze (>15s unresponsive)", ctx.version),
+            Some("webview_crash") => {
+                format!("[Bug v{}] WebView2 renderer process crashed", ctx.version)
+            }
+            Some("d2d_recreate") => format!("[Bug v{}] Direct2D render target lost", ctx.version),
+            Some("panic") => format!("[Bug v{}] Application panic crash", ctx.version),
+            _ => format!("[Bug v{}] Crash / runtime issue", ctx.version),
+        };
+        let kind_text = kind.as_deref().unwrap_or("runtime_error");
+        let detail_text = detail.as_deref().unwrap_or("See diagnostics below");
+        let steps = format!(
+            "Auto-detected by Launara:\n- Issue: {kind_text}\n- Detail: {detail_text}\n\n(Optional: add what you were doing right before this happened)"
+        );
+        format!(
+            "{GITHUB_ISSUES_NEW}?template=bug_report.yml&title={}&steps={}&diagnostics={}",
+            percent_encode(&title),
+            percent_encode(&steps),
+            percent_encode(&diagnostics)
+        )
+    } else {
+        let title = format!("[Bug v{}] ", ctx.version);
+        format!(
+            "{GITHUB_ISSUES_NEW}?template=bug_report.yml&title={}&diagnostics={}",
+            percent_encode(&title),
+            percent_encode(&diagnostics)
+        )
+    }
 }
 
 #[cfg(test)]
@@ -405,18 +474,60 @@ mod tests {
     }
 
     #[test]
-    fn github_issue_url_contains_encoded_version() {
+    fn github_issue_url_autofills_form_fields_for_incident() {
         let ctx = DiagContext {
-            version: "2.2.2",
+            version: "2.2.3",
             dpi: 120,
             theme: "Monokrom",
             tab_count: 3,
             ram_mb: 240,
-            incident: Some("Kind: webview_crash".to_string()),
+            incident: Some(
+                "Launara v2.2.3 (x86_64)\nKind: ui_freeze\nDetail: UI thread unresponsive for more than 15 seconds"
+                    .to_string(),
+            ),
         };
         let url = build_github_issue_url(&ctx);
         assert!(url.starts_with(GITHUB_ISSUES_NEW));
-        assert!(url.contains("v2.2.2"));
         assert!(url.contains("template=bug_report.yml"));
+        assert!(url.contains("&title="));
+        assert!(url.contains("&steps="));
+        assert!(url.contains("&diagnostics="));
+        assert!(!url.contains("&body="));
+        assert!(url.contains("v2.2.3"));
+        assert!(url.contains("ui_freeze"));
+    }
+
+    #[test]
+    fn github_issue_url_uses_specific_title_for_webview_crash() {
+        let ctx = DiagContext {
+            version: "2.2.3",
+            dpi: 96,
+            theme: "Monokrom",
+            tab_count: 2,
+            ram_mb: 180,
+            incident: Some(
+                "Kind: webview_crash\nDetail: WebView2 renderer process failed".to_string(),
+            ),
+        };
+        let url = build_github_issue_url(&ctx);
+        assert!(url.contains("WebView2%20renderer%20process%20crashed"));
+    }
+
+    #[test]
+    fn github_issue_url_omits_steps_for_manual_report() {
+        let ctx = DiagContext {
+            version: "2.2.3",
+            dpi: 96,
+            theme: "Monokrom",
+            tab_count: 1,
+            ram_mb: 120,
+            incident: None,
+        };
+        let url = build_github_issue_url(&ctx);
+        assert!(url.contains("template=bug_report.yml"));
+        assert!(url.contains("&title="));
+        assert!(url.contains("&diagnostics="));
+        assert!(!url.contains("&steps="));
+        assert!(!url.contains("&body="));
     }
 }

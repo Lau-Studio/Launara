@@ -4341,7 +4341,8 @@ return window.__lnrFindIdx+"/"+count;
     /// Denyut berkala 2 detik: perbarui meter RAM, tidurkan tab idle
     /// bila Mode Hemat aktif, dan selesaikan laporan hemat tertunda.
     fn on_timer(&mut self) {
-        if let Some(freeze) = crate::bug_report::take_freeze_recovered() {
+        let data_dir = launara_data_dir();
+        if let Some(freeze) = crate::bug_report::take_freeze_recovered(data_dir.as_deref()) {
             crate::bug_report::record_breadcrumb("ui_freeze_recovered");
             self.show_bug_report_popover(Some(freeze));
         }
