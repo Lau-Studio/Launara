@@ -2,6 +2,34 @@
 
 All notable changes to **Launara** are documented in this file.
 
+## v2.3.0
+
+### Highlights
+- **5 Ancient Greek Studio Themes + `Proteus` Seamless Adaptive Mode (`src/theme.rs`, `src/webview.rs`, `src/ui.rs`, `src/app.rs`):**
+  - 5 comfortable, OKLCH/WCAG/APCA-verified Studio themes: **Nyx**, **Proteus** (`AUTO SITE`), **Arcadia**, **Apollo**, and **Aegean**.
+  - **Proteus** samples the actual painted top/left viewport background color per tab (event-driven, 0 polling, ~0 RAM) and seamlessly blends the top bar, sidebar, translucent peek overlay, address bar, panels, Music UI, Link Peek, and Pet with zero chrome divider lines and automatic WCAG `>= 4.5:1` contrast.
+  - Enabled **ClearType** text rendering on opaque Direct2D surfaces, **pixel-snapped Lucide vector icons** (`tiered_stroke` `1.35 / 1.65 / 2.0`), full **Windows color emoji** (`D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT`), ComCtl32 v6 manifest (`EM_SETCUEBANNER`), `frame_inactive`, and `reduced_motion`.
+- **Collapsible Tab Folders, Rich UI & Middle-Click Background Tabs (`src/ui.rs`, `src/app.rs`, `src/store.rs`, `src/panel_ui.rs`):**
+  - Collapsible Tab Folders per Space with **10 Lucide vector icons + 10 color emojis**, subtle folder containers, color-matched tree guides, collapsed 3-favicon stacks, active-tab & audio indicators, hover `+` quick new-tab button, double-click inline rename, and 60 FPS FLIP drag-and-drop.
+  - Rich folder right-click menu: *New tab in folder*, *Sleep tabs in folder (Save RAM)*, *Mute/Unmute folder audio*, *Rename*, *Move to Space*, *Color*, *Icon/Emoji*, *Ungroup*, and *Close all tabs*.
+  - 1-click **Auto-Group Tabs by Domain** button in the Open Tabs header and Command Palette.
+  - **Middle-Click (`Scroll Click`) / `Ctrl+Click`** opens links (including inside `<iframe>`s) and sidebar bookmarks in the background without stealing focus, inheriting the parent tab's folder.
+- **Compact Zero-WebView2 Link Peek (*Intip Tautan*) (`src/ui/link_peek_view.rs`, `src/app.rs`):**
+  - Hover external text links (or `Shift+Hover` for instant same-domain previews, or right-click → *Peek Link*) to open a compact native preview card with **0 WebView2 instances**, 64-URL LRU cache, Quick Read, Pin (thumbtack), security badges (Dead Link 404 / HTTP / Download), and SSRF protection (blocking private/loopback/CGNAT/alternate IPv4 notations).
+- **Launara Pet Companion (`src/pet/`, `src/app/pet_ops.rs`):**
+  - Optional browser-only 2D anime companion (`< 1.2 MB` RAM, `0% CPU` when idle/Calm Mode, strictly blocked in Private/Burn Tabs) with **5 skins × 12 poses** (*Chibi Sora*, *Chibi Ren*, *Kai Skater* with skateboard cruise physics, *Sera Angel* with wing-flap levitation, *Noel*) + custom `<data_dir>/pet/*.png` skin override.
+  - Frosted-glass **Radial Arc Menu**, **Edge-Peek**, **Magic Pocket** (Pomodoro timer, reminders, local clipboard history with smart math/URL detection, quick scratchpad with blur flush), and smart sentinels (downloads, RAM, audio tab mute, file drag-and-drop).
+- **AdGuard AdBlocker Recommendation & Shortcut Hardening (`src/panel_ui.rs`, `src/ui/settings_view.rs`, `src/app/shortcuts.rs`):**
+  - Replaced uBlock Origin Lite recommendation with **AdGuard AdBlocker** (`bgnkhhnnamicmpeenaelnjfhikgbkllg`).
+  - Deferred Pet `WM_CLIPBOARDUPDATE` reading by 60ms to eliminate `Ctrl+C` clipboard contention with Chromium/WebView2, added `!shift` guards to single-`Ctrl` shortcuts, fixed `Ctrl+L/K`/`Alt+D`/`F6` from Find/Rename/Peek states, and prioritized `Esc` to close Find/Rename before exiting fullscreen.
+  - Includes all `v2.2.1`–`v2.2.3` hotfixes (sidebar peek reliability, fullscreen lockup fix, zero-telemetry bug reporter & watchdog fix).
+
+### Verification
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --all-targets -- -D warnings`: 0 warnings
+- `cargo test --bin launara`: 134/134 PASS
+- Standalone installer: `launara-setup.exe` + SHA-256 verified, zero ZIP archives
+
 ## v2.2.3
 
 ### Bug Fixes

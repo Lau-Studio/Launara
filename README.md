@@ -39,14 +39,16 @@ Windows Native · Rust · Zero Telemetry · 100% Clean-Room
 ## Key Features
 
 ### Interface & Reading Experience
-- **Compact Vertical Sidebar:** A slim left icon rail paired with a collapsible tab sidebar that stays out of your way when you need more screen space.
+- **5 Ancient Greek Studio Themes + Proteus Seamless Mode:** Choose from **Nyx** (neutral charcoal), **Proteus** (seamless adaptive theme that automatically blends the top bar, sidebar, and translucent peek overlay with the active website's color—borderless with automatic WCAG-verified contrast), **Arcadia**, **Apollo**, and **Aegean**.
+- **Crisp Native Rendering:** Direct2D ClearType text on opaque surfaces, pixel-snapped Lucide vector icons, full Windows color emoji support, and ComCtl32 v6 bilingual placeholders.
+- **Compact Vertical Sidebar & Collapsible Tab Folders:** Group tabs into color-coded collapsible folders with **10 Lucide vector icons + 10 color emojis**, subtle folder containers, collapsed 3-favicon previews, hover `+` new-tab button, double-click inline rename, 1-click **Auto-Group by Domain**, smooth 60 FPS FLIP drag-and-drop, and batch folder actions (*Sleep Tabs*, *Mute Audio*, *Move to Space*, *Ungroup*, *Close All*). Middle-click (`Scroll Click`) or `Ctrl+Click` opens links in the background while inheriting the parent tab's folder.
+- **Zero-WebView2 Link Peek (*Intip Tautan*):** Hover external text links (or `Shift+Hover` for instant same-domain previews, or right-click → *Peek Link*) to inspect page title, summary, security badges (Dead Link / HTTP / Download), Quick Read, and Pin—all in a compact native card using **0 WebView2 instances**, SSRF protection, and a 64-URL LRU cache.
+- **Launara Pet (Optional Browser Companion):** A lightweight (`< 1.2 MB` RAM, `0% CPU` when idle/Calm Mode, strictly blocked in Private/Burn Tabs) 2D anime desktop companion featuring **5 skins × 12 poses** (*Sora*, *Ren*, *Kai Skater*, *Sera Angel*, *Noel*) + custom `<data_dir>/pet/*.png` skin folder support, a frosted-glass **Radial Arc Menu**, **Edge-Peek**, **Magic Pocket** (Pomodoro timer, reminders, local clipboard history with smart math/URL detection, and quick scratchpad), and smart sentinels (downloads, RAM, audio tab mute).
+- **Launara Music (Ad-Free Built-In Player):** Built-in YouTube Music Innertube player with Side Panel, Full Tab (`launara://music`), Dynamic Island v2 pill & popover, live search suggestions, 3-band Web Audio EQ, Sleep Timer, lazy synced lyrics (LRCLIB), Auto-Radio, and 60s Auto-Sleep RAM.
 - **Split View (`Ctrl+Shift+S`):** View two tabs side-by-side in one window with a theme-synced draggable divider (double-click divider to reset 50/50) and one-click **Open in Split View** from the tab right-click menu.
-- **Command Palette (`Ctrl+Shift+P`):** Instant keyboard launcher to jump between tabs, switch workspaces or themes, toggle Split View / FullScreen / Reader / PiP, and run actions without touching menus.
+- **Command Palette (`Ctrl+Shift+P`):** Instant keyboard launcher to jump between tabs, switch workspaces or themes, auto-group tabs by domain, toggle Split View / FullScreen / Reader / PiP, quick-play music, and run actions without touching menus.
 - **FullScreen Mode with Translucent Peek:** Hide the entire sidebar for distraction-free browsing; move your cursor to the left edge of the screen to reveal a frosted translucent peek sidebar.
-- **Visual Comfort:** Customizable color themes, optional **Force Dark Mode** for bright websites, and theme-matched backgrounds that prevent harsh white flashes while pages load.
-- **Default Page Zoom:** Set your preferred default zoom level from `60%` to `200%` in Settings. Temporary zoom adjustments on a tab automatically reset to your default when switching or opening tabs.
-- **Speed Dial Home:** A customizable start page (`launara://home`) featuring a search bar, quick-access shortcuts, local activity stats, and support for a custom background image at `<data_dir>/wallpaper.{png,jpg,jpeg,webp}`.
-- **Bilingual UI:** Defaults to **English**, with instant switching to **Bahasa Indonesia** in **Settings → Appearance**.
+- **Visual Comfort & Default Page Zoom:** Optional **Force Dark Mode**, anti-white-flash backgrounds, default zoom `60%–200%`, customizable Speed Dial (`launara://home` + custom wallpaper), and instant **English / Bahasa Indonesia** switching.
 
 ### Performance & Memory Management
 - **Instant Startup:** The native window appears immediately while the browser engine initializes asynchronously in the background.
@@ -55,8 +57,8 @@ Windows Native · Rust · Zero Telemetry · 100% Clean-Room
 - **Engine Optimizations:** Tuned media buffers, automatic garbage collection after navigation, plus opt-in **RAM-only cache** and **Disable GPU** modes.
 
 ### Privacy & Ad Blocking
-- **Fast Per-Domain Ad & Tracker Blocker:** Blocks ad and tracker domains directly at the network request layer, with **1-click per-site whitelisting** and first-party protection.
-- **Cleaner Web Pages:** Lightweight cosmetic ad hiding, anti-autoplay protection, automatic blocking of unrequested popups, and a native OAuth sign-in popup window that preserves `window.opener` for smooth SSO logins.
+- **Fast Per-Domain Ad & Tracker Blocker + Zap Mode:** Blocks ad and tracker domains directly at the network request layer, with **1-click per-site whitelisting**, interactive **Element Picker (Zap Mode)**, first-party protection, and 1-click **AdGuard AdBlocker** recommendation in the Extensions panel for extra blocking.
+- **Cleaner Web Pages & Zero-Telemetry Bug Reporter:** Lightweight cosmetic ad hiding, anti-autoplay protection, automatic blocking of unrequested popups, native OAuth sign-in popups, and a local sanitized crash/freeze bug reporter (`Report Bug` in Quick Menu & Command Palette).
 - **Data Control & Security:** DNS over HTTPS (DoH), automatic tracking-parameter stripping from URLs, local password storage, cross-workspace browsing data clearing, and optional clear-on-exit.
 
 ### Workspaces, Research & Productivity
@@ -96,6 +98,7 @@ Windows Native · Rust · Zero Telemetry · 100% Clean-Room
 | `Ctrl+P` | Print page |
 | `Alt+R` | Toggle Reader Mode |
 | `Alt+P` | Toggle Picture-in-Picture |
+| `Shift+Hover` / `Middle-Click` | Instant Link Peek (same-domain) / Open link in background tab |
 | `Ctrl+Shift+E` | Toggle Extensions panel |
 
 > All major features (Tab Groups, Burn Tabs, Private Window, Reader Mode, PiP, FullScreen, and Settings) are also directly accessible by mouse via the **Quick Menu (`...`)** at the top of the sidebar or by right-clicking any tab.
@@ -150,7 +153,10 @@ Launara keeps dependencies strictly minimal—relying only on `windows` and `web
 |---|---|
 | `src/main.rs` | Application entry point, COM initialization, and per-monitor DPI setup |
 | `src/app.rs` + `src/app/` | Application state, Win32 message loop, Split View, Command Palette (`palette.rs`), shortcuts (`shortcuts.rs`), panel bridge (`panel_bridge.rs`), extension ops (`ext_ops.rs`), and I/O ops (`io_ops.rs`) |
-| `src/ui.rs` + `src/ui/` | Main chrome layout, sidebar, hit testing, full-page Settings UI (`settings_view.rs`), and popovers (`popup_view.rs`) |
+| `src/ui.rs` + `src/ui/` | Main chrome layout, sidebar, tab folders, hit testing, Link Peek (`link_peek_view.rs`), full-page Settings UI (`settings_view.rs`), and popovers (`popup_view.rs`) |
+| `src/pet/` | Launara Pet companion (`mod.rs`, `render.rs`, `store.rs`, `ui_html.rs`) with 5 anime 12-pose skins, Radial Arc Menu, Magic Pocket, and sentinels |
+| `src/music/` | Ad-free built-in Launara Music player (`mod.rs`, `innertube.rs`, `store.rs`, `ui_html.rs`) |
+| `src/bug_report.rs` | Zero-telemetry local crash/freeze watchdog and sanitized GitHub issue reporter |
 | `src/render.rs` | Direct2D/DirectWrite renderer and translucent composition for the peek sidebar |
 | `src/panel_ui.rs` | Theme-synced HTML/CSS interface for the side panel |
 | `src/webview.rs` | WebView2 lifecycle, engine flags, ad blocker, downloads, context menus, and error pages |
