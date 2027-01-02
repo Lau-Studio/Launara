@@ -1232,6 +1232,7 @@ fn render_hemat(app: &App, en: bool) -> String {
         let total_f = bd.total.max(1) as f64;
         let parts = [
             (
+                "main",
                 if en {
                     "Main (Launara UI)"
                 } else {
@@ -1240,6 +1241,7 @@ fn render_hemat(app: &App, en: bool) -> String {
                 bd.main,
             ),
             (
+                "pages",
                 if en {
                     "Pages (Renderers)"
                 } else {
@@ -1247,8 +1249,9 @@ fn render_hemat(app: &App, en: bool) -> String {
                 },
                 bd.pages,
             ),
-            ("GPU", bd.gpu),
+            ("gpu", "GPU", bd.gpu),
             (
+                "util",
                 if en {
                     "Utility & Network"
                 } else {
@@ -1257,17 +1260,15 @@ fn render_hemat(app: &App, en: bool) -> String {
                 bd.utility,
             ),
         ];
-        for (lbl, bytes) in parts {
-            if bytes == 0 {
-                continue;
-            }
+        for (key, lbl, bytes) in parts {
+            let disp = if bytes == 0 { "none" } else { "flex" };
             let pct = ((bytes as f64 / total_f) * 100.0).round().clamp(3.0, 100.0) as u32;
             let val_s = hemat::format_ram(bytes);
             rows.push_str(&format!(
-                r#"<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border);color:var(--dim)">
+                r#"<div id="row-{key}" style="display:{disp};align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border);color:var(--dim)">
   <span style="flex:1;font-size:12px">{lbl}</span>
-  <span style="width:62px;height:4px;border-radius:99px;background:var(--bar);overflow:hidden;flex:none"><i style="display:block;width:{pct}%;height:100%;background:linear-gradient(90deg,var(--grad-a),var(--grad-b))"></i></span>
-  <span style="width:58px;text-align:right;font-size:11.5px;flex:none">{val_s}</span>
+  <span style="width:62px;height:4px;border-radius:99px;background:var(--bar);overflow:hidden;flex:none"><i id="bar-{key}" style="display:block;width:{pct}%;height:100%;background:linear-gradient(90deg,var(--grad-a),var(--grad-b))"></i></span>
+  <span id="ram-{key}" style="width:58px;text-align:right;font-size:11.5px;flex:none">{val_s}</span>
 </div>"#
             ));
         }
@@ -1441,10 +1442,11 @@ fn render_hemat(app: &App, en: bool) -> String {
   {rows}
   <div style="display:flex;justify-content:space-between;align-items:baseline;border-top:1px solid var(--border-strong);padding-top:10px;margin-top:4px;margin-bottom:10px">
     <span style="font-size:13px;font-weight:600">{}</span>
-    <span style="font-size:16px;font-weight:700">±{ram_str}</span>
+    <span id="ram-total" style="font-size:16px;font-weight:700">±{ram_str}</span>
   </div>
   <button class="btn-primary" onclick="send('hemat:sleep_others')">🌙 {sleep_label}</button>
   <div class="btn-row" style="margin-top:6px">
+    <button class="btn-sec" onclick="send('hemat:trim_ram')">⚡ Trim RAM</button>
     <button class="btn-sec" onclick="send('hemat:discard_sleeping')">{}</button>
     <button class="btn-sec" onclick="send('hemat:open_settings')">{}</button>
   </div>

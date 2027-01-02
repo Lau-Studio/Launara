@@ -2233,6 +2233,69 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
+    /// Lepaskan working set idle dari Launara & proses anak WebView2 (GPU/Renderer/Utility),
+    /// jalankan GC ringan di tab aktif, lalu ukur ulang RAM secara langsung.
+    pub(super) fn trim_ram_now(&mut self) -> (Option<u64>, Option<u64>) {
+        let before = self.ram_bytes.or_else(|| self.measure_ram());
+        for tab in &self.tabs {
+            if tab.state == TabState::Awake {
+                if let Some(view) = &tab.view {
+                    view.collect_garbage();
+                }
+            }
+        }
+        let procs = self
+            .env
+            .as_ref()
+            .map(webview::process_infos)
+            .unwrap_or_default();
+        let _ = hemat::measure::trim_working_sets(&procs);
+        let after = self.measure_ram();
+        if let Some(total) = after {
+            self.ram_bytes = Some(total);
+        }
+        self.invalidate_chrome();
+        self.sync_hemat_panel_ram();
+        (before, after)
+    }
+
+    /// Sinkronkan angka & bar RAM di panel Memory Saver secara in-place (tanpa kedip/reset scroll).
+    fn sync_hemat_panel_ram(&self) {
+        if !self.panel_open || self.panel_tab != PanelTab::Hemat {
+            return;
+        }
+        let Some(pv) = &self.panel_view else { return };
+        let Some(bd) = self.ram_breakdown else {
+            return;
+        };
+        let total_f = bd.total.max(1) as f64;
+        let total_s = hemat::format_ram(bd.total);
+        let main_s = hemat::format_ram(bd.main);
+        let pages_s = hemat::format_ram(bd.pages);
+        let gpu_s = hemat::format_ram(bd.gpu);
+        let util_s = hemat::format_ram(bd.utility);
+        let pct = |b: u64| ((b as f64 / total_f) * 100.0).round().clamp(3.0, 100.0) as u32;
+        let js = format!(
+            "(function(){{\
+var t=document.getElementById('ram-total');if(t)t.textContent='\u{00B1}{total_s}';\
+var u=function(k,v,p,z){{var r=document.getElementById('row-'+k),b=document.getElementById('bar-'+k),x=document.getElementById('ram-'+k);if(r)r.style.display=z?'none':'flex';if(b)b.style.width=p+'%';if(x)x.textContent=v;}};\
+u('main','{main_s}',{mp},{mz});\
+u('pages','{pages_s}',{pp},{pz});\
+u('gpu','{gpu_s}',{gp},{gz});\
+u('util','{util_s}',{up},{uz});\
+}})();",
+            mp = pct(bd.main),
+            mz = bd.main == 0,
+            pp = pct(bd.pages),
+            pz = bd.pages == 0,
+            gp = pct(bd.gpu),
+            gz = bd.gpu == 0,
+            up = pct(bd.utility),
+            uz = bd.utility == 0,
+        );
+        pv.run_script(&js);
+    }
+
     fn measure_ram(&mut self) -> Option<u64> {
         let procs = self
             .env
@@ -5798,10 +5861,14 @@ return window.__lnrFindIdx+"/"+count;
             self.on_download_events();
         }
         let mut changed = false;
+        let mut ram_changed = false;
+        let mut tab_state_changed = false;
+        let prev_bd = self.ram_breakdown;
         if let Some(total) = self.measure_ram() {
-            if self.ram_bytes != Some(total) {
+            if self.ram_bytes != Some(total) || self.ram_breakdown != prev_bd {
                 self.ram_bytes = Some(total);
                 changed = true;
+                ram_changed = true;
             }
             // Batas RAM otomatis: tidurkan 1 tab bangun terlama saat RAM melewati ambang.
             if hemat::exceeds_mem_limit(self.hemat_enabled, self.mem_limit_mb, total) {
@@ -5816,6 +5883,7 @@ return window.__lnrFindIdx+"/"+count;
                     }
                     self.sleep_tab(idx);
                     changed = true;
+                    tab_state_changed = true;
                 }
             }
         }
@@ -5837,6 +5905,7 @@ return window.__lnrFindIdx+"/"+count;
             ) {
                 self.sleep_tab(i);
                 changed = true;
+                tab_state_changed = true;
             }
             // Discard: hanya tab yang sudah benar-benar Sleeping (bukan Awake/LowMemory)
             // dan tidak dilindungi melewati ambang ditutup controller-nya penuh.
@@ -5849,12 +5918,21 @@ return window.__lnrFindIdx+"/"+count;
             {
                 self.discard_tab(i);
                 changed = true;
+                tab_state_changed = true;
             }
         }
         if let Some((before, due)) = self.pending_savings {
             if now >= due {
                 self.pending_savings = None;
-                if let Some(after) = hemat::measure::total_working_set() {
+                let procs = self
+                    .env
+                    .as_ref()
+                    .map(webview::process_infos)
+                    .unwrap_or_default();
+                let _ = hemat::measure::trim_working_sets(&procs);
+                if let Some(after) = self.measure_ram() {
+                    self.ram_bytes = Some(after);
+                    ram_changed = true;
                     self.savings = Some((
                         hemat::savings_text(before, after),
                         now + Duration::from_secs(15),
@@ -5881,6 +5959,13 @@ return window.__lnrFindIdx+"/"+count;
         }
         if changed {
             self.invalidate_chrome();
+        }
+        if self.panel_open && self.panel_tab == PanelTab::Hemat {
+            if tab_state_changed {
+                self.refresh_panel_ui();
+            } else if ram_changed {
+                self.sync_hemat_panel_ram();
+            }
         }
     }
 

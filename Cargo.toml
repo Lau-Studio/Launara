@@ -1,6 +1,6 @@
 [package]
 name = "launara"
-version = "2.3.1"
+version = "2.3.2"
 edition = "2021"
 description = "Launara — native Windows browser by Lau Studio (v2.3: Proteus Seamless Adaptive Theme, Tab Folders + Emoji, Zero-WebView2 Link Peek, Launara Pet, Launara Music, Ad Blocker & Zap Mode, 0-warning clean-room Rust)"
 license = "MIT"

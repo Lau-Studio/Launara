@@ -134,12 +134,12 @@ pub mod measure {
         TH32CS_SNAPPROCESS,
     };
     use windows::Win32::System::ProcessStatus::{
-        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
-        PROCESS_MEMORY_COUNTERS_EX2,
+        GetProcessMemoryInfo, K32EmptyWorkingSet, PROCESS_MEMORY_COUNTERS,
+        PROCESS_MEMORY_COUNTERS_EX, PROCESS_MEMORY_COUNTERS_EX2,
     };
     use windows::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_QUERY_INFORMATION,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_VM_READ,
     };
 
     /// Rincian pemakaian RAM per kategori proses (Launara + WebView2).
@@ -246,6 +246,41 @@ pub mod measure {
             }
         }
         Some(out)
+    }
+
+    /// Minta Windows Memory Manager melepaskan halaman working set tak terpakai
+    /// dari proses shell Launara dan seluruh proses anak WebView2 (GPU/Renderer/Utility).
+    /// Aman: tidak menutup tab atau membuang state, hanya mengembalikan halaman idle ke OS.
+    pub fn trim_working_sets(wv_procs: &[(u32, i32)]) -> usize {
+        let mut trimmed = 0usize;
+        unsafe {
+            if K32EmptyWorkingSet(GetCurrentProcess()).as_bool() {
+                trimmed += 1;
+            }
+            let own_pid = GetCurrentProcessId();
+            let mut seen: Vec<u32> = vec![own_pid];
+            for &(pid, _) in wv_procs {
+                if pid == 0 || seen.contains(&pid) {
+                    continue;
+                }
+                seen.push(pid);
+                let handle = OpenProcess(
+                    PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                    false,
+                    pid,
+                )
+                .or_else(|_| {
+                    OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, false, pid)
+                });
+                if let Ok(h) = handle {
+                    if K32EmptyWorkingSet(h).as_bool() {
+                        trimmed += 1;
+                    }
+                    let _ = CloseHandle(h);
+                }
+            }
+        }
+        trimmed
     }
 
     /// Private Working Set proses shell Launara sendiri (tanpa WebView2).

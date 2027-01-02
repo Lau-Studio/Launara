@@ -857,7 +857,22 @@ impl App {
             }
             return;
         }
+        if msg == "hemat:trim_ram" {
+            let (before, after) = self.trim_ram_now();
+            if let (Some(b), Some(a)) = (before, after) {
+                if b > a {
+                    self.toast(hemat::savings_text(b, a));
+                } else {
+                    self.toast(
+                        self.tr("RAM sudah paling ringkas", "RAM already trimmed")
+                            .to_string(),
+                    );
+                }
+            }
+            return;
+        }
         if msg == "hemat:discard_sleeping" {
+            let before = self.ram_bytes;
             let mut count = 0usize;
             for i in 0..self.tabs.len() {
                 if self.is_tab_sleep_protected(i) {
@@ -869,6 +884,12 @@ impl App {
                 }
             }
             if count > 0 {
+                if let Some(b) = before {
+                    self.pending_savings = Some((
+                        b,
+                        std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    ));
+                }
                 self.toast(format!(
                     "{count} {}",
                     self.tr("tab tidur di-discard", "sleeping tabs discarded")
@@ -902,7 +923,14 @@ impl App {
             .and_then(|s| s.parse::<usize>().ok())
         {
             if idx < self.tabs.len() && !self.is_tab_sleep_protected(idx) {
+                let before = self.ram_bytes;
                 self.discard_tab(idx);
+                if let Some(b) = before {
+                    self.pending_savings = Some((
+                        b,
+                        std::time::Instant::now() + std::time::Duration::from_secs(2),
+                    ));
+                }
                 self.invalidate_chrome();
                 self.refresh_panel_ui();
             }

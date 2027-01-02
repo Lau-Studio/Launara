@@ -2,6 +2,19 @@
 
 All notable changes to **Launara** are documented in this file.
 
+## v2.3.2
+
+### Fixes & Improvements
+- **Live Memory Saver Sync (`src/app.rs`, `src/panel_ui.rs`):**
+  - Synchronized the Memory Saver panel (`Main`, `Pages`, `GPU`, `Utility & Network`, and `Total now`) live every 2 seconds via zero-flicker in-place DOM updates so it always matches the bottom sidebar RAM meter.
+- **Auto-Trim & 1-Click `Trim RAM` (`src/hemat.rs`, `src/app.rs`, `src/app/panel_bridge.rs`):**
+  - Added Win32 `K32EmptyWorkingSet` (`trim_working_sets`) + V8 `collect_garbage()` to immediately reclaim idle GPU/WebView2 working-set pages back to Windows — triggered automatically 2 seconds after sleeping/discarding tabs and on-demand via the new **⚡ Trim RAM** button in the Memory Saver panel.
+
+### Verification
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --all-targets -- -D warnings`: 0 warnings
+- `cargo test --bin launara`: 134/134 PASS
+
 ## v2.3.1
 
 ### Fixes
