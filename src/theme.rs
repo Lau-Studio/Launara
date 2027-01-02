@@ -333,6 +333,24 @@ pub fn colors(theme: usize) -> Colors {
     }
 }
 
+/// Ubah warna latar situs terang menjadi permukaan gelap setara Blink Auto Dark Mode
+/// (`Emulation.setAutoDarkModeOverride`), sambil membiarkan situs yang sudah gelap tetap utuh.
+pub fn apply_force_dark_bg(rgb: u32) -> u32 {
+    let rgb = rgb & 0x00ff_ffff;
+    if rel_luminance(rgb) < 0.179 {
+        return rgb;
+    }
+    let r = ((rgb >> 16) & 0xff) as i32;
+    let g = ((rgb >> 8) & 0xff) as i32;
+    let b = (rgb & 0xff) as i32;
+    let avg = (r + g + b) / 3;
+    let base = 22 + ((255 - avg) * 52) / 255;
+    let nr = (base + ((r - avg) * 45) / 100).clamp(12, 64) as u32;
+    let ng = (base + ((g - avg) * 45) / 100).clamp(12, 64) as u32;
+    let nb = (base + ((b - avg) * 45) / 100).clamp(12, 64) as u32;
+    (nr << 16) | (ng << 8) | nb
+}
+
 /// Hitung warna tema dengan dukungan warna situs aktif untuk tema `Adaptif`.
 pub fn colors_for_site(theme: usize, site_bg: Option<u32>) -> Colors {
     if !is_adaptive(theme) {
@@ -586,6 +604,19 @@ mod tests {
                 cr_acc >= 4.5,
                 "adaptive bg={bg:#08x} on_accent/accent={cr_acc:.2} < 4.5"
             );
+        }
+
+        // Uji pemetaan Force Dark untuk situs terang vs sudah gelap.
+        assert_eq!(apply_force_dark_bg(0x0f0f0f), 0x0f0f0f);
+        assert_eq!(apply_force_dark_bg(0x0d1117), 0x0d1117);
+        for &light_bg in &[0xffffff, 0xf4f4f4, 0xdbeafe, 0xfef3c7] {
+            let dark_bg = apply_force_dark_bg(light_bg);
+            let c = colors_for_site(ADAPTIVE_THEME_IDX, Some(dark_bg));
+            assert!(
+                !c.is_light,
+                "force_dark bg={light_bg:#08x} harus jadi gelap"
+            );
+            assert!(wcag_contrast_ratio(c.text, c.bar) >= 4.5);
         }
     }
 

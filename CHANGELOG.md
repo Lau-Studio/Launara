@@ -2,6 +2,19 @@
 
 All notable changes to **Launara** are documented in this file.
 
+## v2.3.1
+
+### Fixes
+- **Proteus Adaptive Theme + Force Dark / Dark Extensions (`src/theme.rs`, `src/app.rs`, `src/app/palette.rs`, `src/webview.rs`):**
+  - Fixed Proteus (`AUTO SITE`) rendering bright white (`#FFFFFF`) chrome on light sites darkened by **Force Dark Mode** (`Emulation.setAutoDarkModeOverride`) by mapping light site backgrounds to Blink Auto Dark dark surfaces (`apply_force_dark_bg`) while preserving already-dark site colors and WCAG `>= 4.5:1` contrast.
+  - Refreshed DWM titlebar, address bar brush, side panels, Music UI, and Pet immediately when toggling Force Dark Mode (`toggle_force_dark`).
+  - Hardened `build_site_color_init_js()` to handle CSS `filter: invert(...)` extensions, `color-scheme: dark` transparent canvases, Dark Reader / Bootstrap theme attributes, and late `<style>`/`<link>` insertions in `<head>` (0 polling).
+
+### Verification
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --all-targets -- -D warnings`: 0 warnings
+- `cargo test --bin launara`: 134/134 PASS
+
 ## v2.3.0
 
 ### Highlights

@@ -412,6 +412,31 @@ function samplePoint(x,y){{
   }}
   return null;
 }}
+function isRootInverted(){{
+  try{{
+    var f=getComputedStyle(document.documentElement).filter||'';
+    var m=f.match(/invert\(\s*([0-9.]+)(%?)\s*\)/i);
+    if(!m)return false;
+    var v=parseFloat(m[1]);
+    return m[2]==='%'?v>=60:v>=0.6;
+  }}catch(_e){{return false;}}
+}}
+function invertHex(hex){{
+  var r=255-parseInt(hex.slice(0,2),16);
+  var g=255-parseInt(hex.slice(2,4),16);
+  var b=255-parseInt(hex.slice(4,6),16);
+  return ((1<<24)|(r<<16)|(g<<8)|b).toString(16).slice(1);
+}}
+function isDarkCanvas(){{
+  try{{
+    var cs=(getComputedStyle(document.documentElement).colorScheme||'').toLowerCase();
+    if(cs.indexOf('dark')!==-1){{
+      if(cs.indexOf('light')===-1)return true;
+      return !!(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);
+    }}
+  }}catch(_e){{}}
+  return false;
+}}
 function detect(force){{
   try{{
     if(!document.documentElement)return;
@@ -424,8 +449,9 @@ function detect(force){{
     // 2. Fallback: computed background body -> html.
     if(!hex&&document.body)hex=parseRgb(getComputedStyle(document.body).backgroundColor);
     if(!hex)hex=parseRgb(getComputedStyle(document.documentElement).backgroundColor);
-    // 3. Fallback kanvas standar browser (putih) untuk dokumen web tanpa background eksplisit.
-    if(!hex&&document.body&&location.protocol!=='about:')hex='ffffff';
+    // 3. Fallback kanvas standar browser (ikuti color-scheme dark/light) untuk dokumen tanpa background eksplisit.
+    if(!hex&&document.body&&location.protocol!=='about:')hex=isDarkCanvas()?'121212':'ffffff';
+    if(hex&&isRootInverted())hex=invertHex(hex);
     if(hex&&(force||hex!==last)&&window.chrome&&window.chrome.webview){{
       last=hex;
       window.chrome.webview.postMessage('sitecolor:{nonce:016x}:'+hex);
@@ -440,8 +466,20 @@ function sched(ms){{
 function attachObservers(){{
   try{{
     var mo=new MutationObserver(function(){{sched(200);}});
-    if(document.documentElement)mo.observe(document.documentElement,{{attributes:true,attributeFilter:['class','style','data-theme','data-color-mode','dark']}});
-    if(document.body)mo.observe(document.body,{{attributes:true,attributeFilter:['class','style','data-theme']}});
+    if(document.documentElement)mo.observe(document.documentElement,{{attributes:true,attributeFilter:['class','style','data-theme','data-color-mode','data-bs-theme','data-mode','data-darkreader-scheme','data-darkreader-mode','dark']}});
+    if(document.body)mo.observe(document.body,{{attributes:true,attributeFilter:['class','style','data-theme','data-mode']}});
+    if(document.head){{
+      var hmo=new MutationObserver(function(muts){{
+        for(var i=0;i<muts.length;i++){{
+          var nodes=muts[i].addedNodes;
+          for(var j=0;j<nodes.length;j++){{
+            var tag=nodes[j].tagName;
+            if(tag==='STYLE'||tag==='LINK'){{sched(250);return;}}
+          }}
+        }}
+      }});
+      hmo.observe(document.head,{{childList:true}});
+    }}
   }}catch(_e){{}}
 }}
 if(document.readyState==='loading'){{

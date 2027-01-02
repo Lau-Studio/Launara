@@ -849,6 +849,13 @@ impl App {
                 .get(self.active)
                 .filter(|t| !t.burn && !t.showing_error && !t.url.starts_with("launara://"))
                 .and_then(|t| t.site_color)
+                .map(|rgb| {
+                    if self.force_dark {
+                        theme::apply_force_dark_bg(rgb)
+                    } else {
+                        rgb
+                    }
+                })
         };
         theme::colors_for_site(self.theme, site_bg)
     }
@@ -6618,6 +6625,25 @@ return window.__lnrFindIdx+"/"+count;
         }
     }
 
+    pub(super) fn toggle_force_dark(&mut self) {
+        self.force_dark = !self.force_dark;
+        self.sync_webview_themes();
+        self.save_config();
+        if theme::is_adaptive(self.theme) {
+            self.apply_dwm();
+            self.refresh_edit_brush();
+            if self.panel_open {
+                self.refresh_panel_ui();
+            }
+            self.music_refresh_views();
+            self.pet_sync_and_paint();
+            unsafe {
+                let _ = InvalidateRect(Some(self.content_host), None, false);
+            }
+        }
+        self.invalidate();
+    }
+
     fn set_theme(&mut self, index: usize) {
         self.theme = index.min(theme::THEMES.len() - 1);
         // Selama first-run pilihan belum disimpan; tombol Mulai
@@ -6932,10 +6958,7 @@ return window.__lnrFindIdx+"/"+count;
                 self.set_zen_mode(next);
             }
             Hit::ForceDarkToggle => {
-                self.force_dark = !self.force_dark;
-                self.sync_webview_themes();
-                self.save_config();
-                self.invalidate();
+                self.toggle_force_dark();
             }
             Hit::PetToggle => {
                 self.pet.enabled = !self.pet.enabled;

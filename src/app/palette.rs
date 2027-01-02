@@ -653,10 +653,7 @@ impl App {
             "act:panel_downloads" => self.show_panel(PanelTab::Unduhan),
             "act:panel_hemat" => self.show_panel(PanelTab::Hemat),
             "act:force_dark" => {
-                self.force_dark = !self.force_dark;
-                self.sync_webview_themes();
-                self.save_config();
-                self.invalidate();
+                self.toggle_force_dark();
             }
             "act:autogroup" => self.auto_group_tabs_by_domain(),
             "act:sleep_others" => self.sleep_others(),
