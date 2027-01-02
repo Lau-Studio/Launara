@@ -29,6 +29,12 @@ Zero Electron · Zero Telemetry · 2 Cargo Crates · 100% Clean-Room
 
 <img src="assets/demo/launara-intro-preview.webp" alt="Launara Desktop Browser Preview" width="100%" />
 
+<br /><br />
+
+<a href="https://ko-fi.com/laustudio_">
+  <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Lau Studio on Ko-fi" height="38" />
+</a>
+
 </div>
 
 ---
@@ -234,12 +240,6 @@ cargo build --release --bin launara-setup
 <div align="center">
 
 **100% Clean-Room Rust · Zero Telemetry · MIT License**  
-Official brand identity: **Launara** with the monochrome **Orbit Wheel** mark (`#000000` & `#FFFFFF`) — see [`LAUNARA-AI-BRAND-BRIEF.md`](assets/brand/launara-logo/LAUNARA-AI-BRAND-BRIEF.md).
-
-<br />
-
-<a href="https://ko-fi.com/laustudio_">
-  <img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support Lau Studio on Ko-fi" height="36" />
-</a>
+Official brand identity: **Launara** with the monochrome **Orbit Wheel** mark (`#000000` & `#FFFFFF`) — see [`LAUNARA-BRAND-GUIDELINES.md`](assets/brand/launara-logo/LAUNARA-BRAND-GUIDELINES.md).
 
 </div>

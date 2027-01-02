@@ -3,8 +3,7 @@
 Browser desktop dari **Lau Studio**. Tagline: *“Jelajahi dunia, ingat jalan pulangnya.”*
 
 > **Mulai dari sini:**
-> - Panduan lengkap untuk manusia/desainer: [`LAUNARA-BRAND-GUIDELINES.md`](LAUNARA-BRAND-GUIDELINES.md)
-> - Panduan lengkap siap kirim ke agen AI (termasuk SVG inline): [`LAUNARA-AI-BRAND-BRIEF.md`](LAUNARA-AI-BRAND-BRIEF.md)
+> - Panduan lengkap identitas & penggunaan logo: [`LAUNARA-BRAND-GUIDELINES.md`](LAUNARA-BRAND-GUIDELINES.md)
 
 ## Makna
 Roda minimal di dalam spiral tipis: tab yang terus bergerak menjelajah, orbit yang mengingat jalan kembali ke sumber, dan satu node satelit di kanan atas sebagai tab/bukti yang lahir dari pusat niat.

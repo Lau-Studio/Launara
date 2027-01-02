@@ -10,8 +10,7 @@
 ## 2. Varian & Struktur File
 ```text
 launara-logo/
-├── LAUNARA-BRAND-GUIDELINES.md   # Panduan resmi ini (untuk manusia/desainer)
-├── LAUNARA-AI-BRAND-BRIEF.md     # Panduan mandiri khusus agen AI (+ kode SVG inline)
+├── LAUNARA-BRAND-GUIDELINES.md   # Panduan resmi identitas & logo
 ├── README.md                     # Ringkasan cepat
 ├── masters/                      # 11 file SVG sumber (monokrom murni #000000 & #FFFFFF)
 │   ├── launara-symbol.svg                  # Hitam murni (#000000)
